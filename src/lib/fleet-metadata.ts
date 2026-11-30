@@ -764,7 +764,22 @@ export interface FleetDriver {
   next_of_kin_name: string | null;
   next_of_kin_relation: string | null;
   next_of_kin_phone: string | null;
+  next_of_kin_address?: string | null;
   next_of_kin_nida: string | null;
+  next_of_kin_photo_url?: string | null;
+
+  // Next of Kin 2 (Secondary / Alternative NOK)
+  next_of_kin_2_name?: string | null;
+  next_of_kin_2_relation?: string | null;
+  next_of_kin_2_phone?: string | null;
+  next_of_kin_2_address?: string | null;
+  next_of_kin_2_nida?: string | null;
+  next_of_kin_2_photo_url?: string | null;
+
+  // Driver Residential / Physical Address
+  residential_address?: string | null;
+  address?: string | null;
+
   assigned_vehicle?: string | null;
   source?: string | null;
   user_notes: string | null;
@@ -791,11 +806,19 @@ export function parseDriver(raw: any, index?: number): FleetDriver {
   let passport_number: string | null = raw.passport_number ?? null;
   let other_id_type: string | null = raw.other_id_type ?? null;
   let other_id_number: string | null = raw.other_id_number ?? null;
+  let residential_address: string | null = raw.residential_address ?? raw.address ?? null;
   let next_of_kin_name: string | null = raw.next_of_kin_name ?? null;
   let next_of_kin_relation: string | null = raw.next_of_kin_relation ?? null;
   let next_of_kin_phone: string | null = raw.next_of_kin_phone ?? null;
+  let next_of_kin_address: string | null = raw.next_of_kin_address ?? null;
   let next_of_kin_nida: string | null = raw.next_of_kin_nida ?? null;
   let next_of_kin_photo_url: string | null = raw.next_of_kin_photo_url ?? null;
+  let next_of_kin_2_name: string | null = raw.next_of_kin_2_name ?? null;
+  let next_of_kin_2_relation: string | null = raw.next_of_kin_2_relation ?? null;
+  let next_of_kin_2_phone: string | null = raw.next_of_kin_2_phone ?? null;
+  let next_of_kin_2_address: string | null = raw.next_of_kin_2_address ?? null;
+  let next_of_kin_2_nida: string | null = raw.next_of_kin_2_nida ?? null;
+  let next_of_kin_2_photo_url: string | null = raw.next_of_kin_2_photo_url ?? null;
   let assigned_vehicle: string | null = raw.assigned_vehicle ?? null;
   let source: string | null = raw.source ?? null;
   let user_notes: string | null = null;
@@ -821,11 +844,19 @@ export function parseDriver(raw: any, index?: number): FleetDriver {
       if (parsed.passport_number) passport_number = parsed.passport_number;
       if (parsed.other_id_type) other_id_type = parsed.other_id_type;
       if (parsed.other_id_number) other_id_number = parsed.other_id_number;
+      if (parsed.residential_address || parsed.address) residential_address = parsed.residential_address || parsed.address;
       if (parsed.next_of_kin_name) next_of_kin_name = parsed.next_of_kin_name;
       if (parsed.next_of_kin_relation) next_of_kin_relation = parsed.next_of_kin_relation;
       if (parsed.next_of_kin_phone) next_of_kin_phone = parsed.next_of_kin_phone;
+      if (parsed.next_of_kin_address) next_of_kin_address = parsed.next_of_kin_address;
       if (parsed.next_of_kin_nida) next_of_kin_nida = parsed.next_of_kin_nida;
       if (parsed.next_of_kin_photo_url) next_of_kin_photo_url = parsed.next_of_kin_photo_url;
+      if (parsed.next_of_kin_2_name) next_of_kin_2_name = parsed.next_of_kin_2_name;
+      if (parsed.next_of_kin_2_relation) next_of_kin_2_relation = parsed.next_of_kin_2_relation;
+      if (parsed.next_of_kin_2_phone) next_of_kin_2_phone = parsed.next_of_kin_2_phone;
+      if (parsed.next_of_kin_2_address) next_of_kin_2_address = parsed.next_of_kin_2_address;
+      if (parsed.next_of_kin_2_nida) next_of_kin_2_nida = parsed.next_of_kin_2_nida;
+      if (parsed.next_of_kin_2_photo_url) next_of_kin_2_photo_url = parsed.next_of_kin_2_photo_url;
       if (parsed.assigned_vehicle) assigned_vehicle = parsed.assigned_vehicle;
       if (parsed.source) source = parsed.source;
       if (parsed.login_pin || parsed.pin) login_pin = String(parsed.login_pin || parsed.pin).trim();
@@ -870,11 +901,20 @@ export function parseDriver(raw: any, index?: number): FleetDriver {
     passport_number,
     other_id_type,
     other_id_number,
+    residential_address,
+    address: residential_address,
     next_of_kin_name,
     next_of_kin_relation,
     next_of_kin_phone,
+    next_of_kin_address,
     next_of_kin_nida,
     next_of_kin_photo_url,
+    next_of_kin_2_name,
+    next_of_kin_2_relation,
+    next_of_kin_2_phone,
+    next_of_kin_2_address,
+    next_of_kin_2_nida,
+    next_of_kin_2_photo_url,
     assigned_vehicle,
     source,
     user_notes,
@@ -1038,11 +1078,20 @@ export function serializeDriverPayload(data: {
   passport_number?: string | null;
   other_id_type?: string | null;
   other_id_number?: string | null;
+  residential_address?: string | null;
+  address?: string | null;
   next_of_kin_name?: string | null;
   next_of_kin_relation?: string | null;
   next_of_kin_phone?: string | null;
+  next_of_kin_address?: string | null;
   next_of_kin_nida?: string | null;
   next_of_kin_photo_url?: string | null;
+  next_of_kin_2_name?: string | null;
+  next_of_kin_2_relation?: string | null;
+  next_of_kin_2_phone?: string | null;
+  next_of_kin_2_address?: string | null;
+  next_of_kin_2_nida?: string | null;
+  next_of_kin_2_photo_url?: string | null;
   user_notes?: string | null;
 }) {
   const code = data.driver_code && data.driver_code.trim() ? data.driver_code.trim().toUpperCase() : generateDriverCode();
@@ -1058,11 +1107,20 @@ export function serializeDriverPayload(data: {
     passport_number: data.passport_number ?? null,
     other_id_type: data.other_id_type ?? null,
     other_id_number: data.other_id_number ?? null,
+    residential_address: data.residential_address ?? data.address ?? null,
+    address: data.residential_address ?? data.address ?? null,
     next_of_kin_name: data.next_of_kin_name ?? null,
     next_of_kin_relation: data.next_of_kin_relation ?? null,
     next_of_kin_phone: data.next_of_kin_phone ?? null,
+    next_of_kin_address: data.next_of_kin_address ?? null,
     next_of_kin_nida: data.next_of_kin_nida ?? null,
     next_of_kin_photo_url: data.next_of_kin_photo_url ?? null,
+    next_of_kin_2_name: data.next_of_kin_2_name ?? null,
+    next_of_kin_2_relation: data.next_of_kin_2_relation ?? null,
+    next_of_kin_2_phone: data.next_of_kin_2_phone ?? null,
+    next_of_kin_2_address: data.next_of_kin_2_address ?? null,
+    next_of_kin_2_nida: data.next_of_kin_2_nida ?? null,
+    next_of_kin_2_photo_url: data.next_of_kin_2_photo_url ?? null,
     text: data.user_notes ?? "",
   };
 

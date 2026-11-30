@@ -1,0 +1,1025 @@
+/**
+ * Human Resources (HR) & Personnel Management Service
+ * Supports:
+ * - Employee & Driver Master Registration (Dual NOK + Residential Addresses)
+ * - Statutory Leave Tracking Matrix (Annual 28 days, Compassionate 7 days, Sick Leave 126 days, Paternity/Maternity)
+ * - Staff Leave Application Workflow & Approvals
+ * - 5-Section Probationary Period Evaluation
+ * - Staff Loan & Salary Advance Repayment Tracking
+ */
+
+export interface NextOfKinInfo {
+  name: string;
+  relation: string;
+  phone: string;
+  address: string;
+  nida?: string;
+  photo_url?: string;
+}
+
+export interface HrEmployee {
+  id: string;
+  organisation_id?: string;
+  employee_id: string;
+  full_name: string;
+  department: string;
+  designation: string;
+  employment_type: "permanent" | "probation" | "contract" | "casual";
+  location: string;
+  phone: string;
+  email?: string;
+  nida_number?: string;
+  residential_address: string;
+  date_of_joining: string;
+  probation_end_date?: string;
+  base_salary_tzs: number;
+  payment_method: "bank" | "mpesa" | "airtel_money" | "cash";
+  bank_name?: string;
+  bank_account_no?: string;
+  mobile_money_no?: string;
+  status: "active" | "on_leave" | "probation" | "suspended" | "terminated";
+  next_of_kin_1: NextOfKinInfo;
+  next_of_kin_2?: NextOfKinInfo;
+  is_driver?: boolean;
+  driver_id?: string;
+  notes?: string;
+  created_at: string;
+}
+
+export interface LeaveBalanceRecord {
+  id: string;
+  employee_id: string;
+  employee_name: string;
+  job_name: string;
+  location_name: string;
+  vacpack_name: string; // e.g. "Tanzania Standard Holiday"
+  
+  // Annual Leave (Standard: 28 Days)
+  annual_due: number;
+  annual_taken: number;
+  annual_balance: number;
+
+  // Compassionate Leave (Standard: 7 Days)
+  compassionate_due: number;
+  compassionate_taken: number;
+  compassionate_balance: number;
+
+  // Sick Leave (Statutory ELRA Tanzania: 126 Days: 63 Full Pay, 63 Half Pay)
+  sick_due: number;
+  sick_taken: number;
+  sick_balance: number;
+
+  // Paternity Leave (Standard: 7 Days)
+  paternity_due: number;
+  paternity_taken: number;
+  paternity_balance: number;
+
+  // Maternity Leave (Standard: 84 Days)
+  maternity_due: number;
+  maternity_taken: number;
+  maternity_balance: number;
+
+  updated_at?: string;
+}
+
+export interface LeaveApplication {
+  id: string;
+  application_number: string;
+  employee_id: string;
+  employee_name: string;
+  department: string;
+  designation: string;
+  leave_type: "Annual leave" | "Sick leave" | "Maternity leave" | "Paternity leave" | "Compassionate leave";
+  start_date: string;
+  end_date: string;
+  number_of_days: number;
+  reason_for_leave: string;
+  phone_number: string;
+  email_address: string;
+  emergency_contact_name: string;
+  emergency_contact_phone: string;
+  supervisor_approval: {
+    supervisor_name: string;
+    signature?: string;
+    date?: string;
+    status: "pending" | "approved" | "rejected";
+    comments?: string;
+  };
+  hr_approval: {
+    hr_name: string;
+    signature?: string;
+    date?: string;
+    status: "pending" | "approved" | "rejected";
+    comments?: string;
+  };
+  status: "pending_supervisor" | "pending_hr" | "approved" | "rejected";
+  created_at: string;
+}
+
+export interface ProbationEvaluation {
+  id: string;
+  evaluation_number: string;
+  employee_id: string;
+  employee_name: string;
+  job_title: string;
+  department: string;
+  probation_start_date: string;
+  probation_end_date: string;
+  section_2_self_assessment: {
+    key_achievements: string;
+    challenges_encountered: string;
+    employee_signature?: string;
+    date?: string;
+  };
+  section_3_supervisor_evaluation: {
+    job_knowledge_rating: "Excellent" | "Satisfactory" | "Needs Improvement";
+    quality_of_work_rating: "Excellent" | "Satisfactory" | "Needs Improvement";
+    attendance_rating: "Excellent" | "Satisfactory" | "Needs Improvement";
+    teamwork_rating: "Excellent" | "Satisfactory" | "Needs Improvement";
+    recommendation: "Confirm Appointment (Permanent)" | "Extend Probation Period" | "Terminate Contract";
+    extension_duration_months?: number;
+    supervisor_comments: string;
+    supervisor_name: string;
+    supervisor_signature?: string;
+    date?: string;
+  };
+  section_4_hr_review: {
+    hr_officer_name: string;
+    compliance_comments: string;
+    hr_signature?: string;
+    date?: string;
+  };
+  section_5_ceo_approval: {
+    ceo_name: string;
+    final_decision: "Approved" | "Disapproved" | "Pending";
+    ceo_comments: string;
+    ceo_signature?: string;
+    date?: string;
+  };
+  status: "draft" | "under_review" | "confirmed_permanent" | "probation_extended" | "contract_terminated";
+  created_at: string;
+}
+
+export interface StaffLoanRecord {
+  id: string;
+  loan_reference: string;
+  employee_id: string;
+  employee_name: string;
+  department: string;
+  designation: string;
+  basic_salary_tzs: number;
+  loan_amount_tzs: number;
+  purpose_of_loan: string;
+  repayment_period_months: number;
+  monthly_deduction_tzs: number;
+  amount_repaid_tzs: number;
+  remaining_balance_tzs: number;
+  payment_disbursement_channel: "bank" | "mpesa" | "airtel_money" | "cash";
+  bank_or_mobile_account: string;
+  applicant_signature?: string;
+  applicant_date?: string;
+  supervisor_name?: string;
+  supervisor_status?: "pending" | "approved" | "rejected";
+  hr_name?: string;
+  hr_status?: "pending" | "approved" | "rejected";
+  finance_approver?: string;
+  finance_status?: "pending" | "approved" | "rejected";
+  status: "pending_approval" | "approved_active" | "rejected" | "fully_repaid";
+  created_at: string;
+}
+
+// -------------------------------------------------------------
+// Sample Initial Data (Matching User's Uploaded Operational Sheets)
+// -------------------------------------------------------------
+
+export const DEFAULT_HR_EMPLOYEES: HrEmployee[] = [
+  {
+    id: "emp-001",
+    employee_id: "EMP-001",
+    full_name: "Farida A. Mwaimu",
+    department: "Administration & HR",
+    designation: "HR Officer",
+    employment_type: "permanent",
+    location: "Dar-es-salaam",
+    phone: "+255 754 889 011",
+    email: "farida.mwaimu@logistixware.co.tz",
+    nida_number: "19890412-14110-00001-20",
+    residential_address: "Mikocheni B, Mwinyijuma Road, Plot 14, Dar es Salaam",
+    date_of_joining: "2023-01-15",
+    base_salary_tzs: 1450000,
+    payment_method: "bank",
+    bank_name: "CRDB Bank",
+    bank_account_no: "0152499182300",
+    status: "active",
+    next_of_kin_1: {
+      name: "Ahmed K. Mwaimu",
+      relation: "Spouse",
+      phone: "+255 784 112 334",
+      address: "Mikocheni B, Plot 14, Dar es Salaam",
+      nida: "19850611-14110-00003-18",
+    },
+    next_of_kin_2: {
+      name: "Salma A. Mwaimu",
+      relation: "Sibling",
+      phone: "+255 713 556 778",
+      address: "Sinza Mori, Dar es Salaam",
+    },
+    created_at: "2023-01-15T08:00:00Z",
+  },
+  {
+    id: "emp-002",
+    employee_id: "EMP-002",
+    full_name: "Gilseeda George Mkwama",
+    department: "Finance & Accounts",
+    designation: "Finance Manager",
+    employment_type: "permanent",
+    location: "Dar-es-salaam",
+    phone: "+255 767 990 221",
+    email: "gilseeda.mkwama@logistixware.co.tz",
+    nida_number: "19841103-21110-00002-14",
+    residential_address: "Mbezi Beach Africana, Plot 45, Dar es Salaam",
+    date_of_joining: "2022-06-01",
+    base_salary_tzs: 2800000,
+    payment_method: "bank",
+    bank_name: "NMB Bank",
+    bank_account_no: "20810055291",
+    status: "active",
+    next_of_kin_1: {
+      name: "Neema G. Mkwama",
+      relation: "Spouse",
+      phone: "+255 754 443 219",
+      address: "Mbezi Beach Africana, Plot 45, Dar es Salaam",
+      nida: "19870814-21110-00004-22",
+    },
+    next_of_kin_2: {
+      name: "George E. Mkwama",
+      relation: "Parent",
+      phone: "+255 784 667 889",
+      address: "Iringa Town, Gangilonga",
+    },
+    created_at: "2022-06-01T08:00:00Z",
+  },
+  {
+    id: "emp-003",
+    employee_id: "EMP-003",
+    full_name: "Mwajuma Seif",
+    department: "Fleet Operations",
+    designation: "Assistant Operation",
+    employment_type: "permanent",
+    location: "Dar-es-salaam",
+    phone: "+255 718 223 344",
+    email: "mwajuma.seif@logistixware.co.tz",
+    residential_address: "Kigamboni, Ferry Area, Dar es Salaam",
+    date_of_joining: "2023-09-01",
+    base_salary_tzs: 1100000,
+    payment_method: "mpesa",
+    mobile_money_no: "+255 718 223 344",
+    status: "active",
+    next_of_kin_1: {
+      name: "Seif Rashid",
+      relation: "Parent",
+      phone: "+255 754 990 011",
+      address: "Kigamboni, Dar es Salaam",
+    },
+    created_at: "2023-09-01T08:00:00Z",
+  },
+  {
+    id: "emp-004",
+    employee_id: "EMP-004",
+    full_name: "Godson Nyiti",
+    department: "Fleet Operations",
+    designation: "Operation Officer",
+    employment_type: "permanent",
+    location: "Dar-es-salaam",
+    phone: "+255 755 334 455",
+    residential_address: "Tabata Segerea, Dar es Salaam",
+    date_of_joining: "2023-03-10",
+    base_salary_tzs: 1300000,
+    payment_method: "bank",
+    bank_name: "CRDB Bank",
+    bank_account_no: "0152498711200",
+    status: "active",
+    next_of_kin_1: {
+      name: "Grace Nyiti",
+      relation: "Spouse",
+      phone: "+255 784 556 123",
+      address: "Tabata Segerea, Dar es Salaam",
+    },
+    created_at: "2023-03-10T08:00:00Z",
+  },
+  {
+    id: "emp-005",
+    employee_id: "EMP-005",
+    full_name: "Ernest Mkongo",
+    department: "Procurement & Stores",
+    designation: "Assistant Procure",
+    employment_type: "permanent",
+    location: "Dar-es-salaam",
+    phone: "+255 769 112 889",
+    residential_address: "Kimara Mwisho, Morogoro Road, Dar es Salaam",
+    date_of_joining: "2023-11-01",
+    base_salary_tzs: 950000,
+    payment_method: "mpesa",
+    mobile_money_no: "+255 769 112 889",
+    status: "active",
+    next_of_kin_1: {
+      name: "Beatrice Mkongo",
+      relation: "Sibling",
+      phone: "+255 754 223 990",
+      address: "Kimara Mwisho, Dar es Salaam",
+    },
+    created_at: "2023-11-01T08:00:00Z",
+  },
+  {
+    id: "emp-006",
+    employee_id: "EMP-006",
+    full_name: "Christopher Mtwoye",
+    department: "Fleet Operations",
+    designation: "Yard Supervisor",
+    employment_type: "permanent",
+    location: "Dar-es-salaam",
+    phone: "+255 782 445 678",
+    residential_address: "Kurasini, Shimo la Udongo, Dar es Salaam",
+    date_of_joining: "2022-01-20",
+    base_salary_tzs: 1250000,
+    payment_method: "bank",
+    bank_name: "CRDB Bank",
+    bank_account_no: "0152488390112",
+    status: "active",
+    next_of_kin_1: {
+      name: "Joyce Mtwoye",
+      relation: "Spouse",
+      phone: "+255 754 667 890",
+      address: "Kurasini, Dar es Salaam",
+    },
+    created_at: "2022-01-20T08:00:00Z",
+  },
+  {
+    id: "emp-007",
+    employee_id: "DRV-001",
+    full_name: "Ally Uledi",
+    department: "Fleet Operations",
+    designation: "Driver",
+    employment_type: "permanent",
+    location: "Dar-es-salaam",
+    phone: "+255 754 332 110",
+    nida_number: "19880214-11110-00002-19",
+    residential_address: "Mbagala Kuu, Plot 12, Dar es Salaam",
+    date_of_joining: "2021-04-10",
+    base_salary_tzs: 850000,
+    payment_method: "mpesa",
+    mobile_money_no: "+255 754 332 110",
+    status: "active",
+    is_driver: true,
+    next_of_kin_1: {
+      name: "Fatuma Ally",
+      relation: "Spouse",
+      phone: "+255 713 998 776",
+      address: "Mbagala Kuu, Plot 12, Dar es Salaam",
+      nida: "19910520-11110-00004-21",
+    },
+    next_of_kin_2: {
+      name: "Uledi Ramadhan",
+      relation: "Parent",
+      phone: "+255 784 112 009",
+      address: "Morogoro Town, Msamvu",
+    },
+    created_at: "2021-04-10T08:00:00Z",
+  },
+  {
+    id: "emp-008",
+    employee_id: "DRV-002",
+    full_name: "Bornphace Mwakorobo",
+    department: "Fleet Operations",
+    designation: "Driver",
+    employment_type: "permanent",
+    location: "Dar-es-salaam",
+    phone: "+255 768 554 433",
+    residential_address: "Gongo la Mboto, Ulongoni, Dar es Salaam",
+    date_of_joining: "2021-08-15",
+    base_salary_tzs: 850000,
+    payment_method: "bank",
+    bank_name: "NMB Bank",
+    bank_account_no: "20810044910",
+    status: "active",
+    is_driver: true,
+    next_of_kin_1: {
+      name: "Hilda Mwakorobo",
+      relation: "Spouse",
+      phone: "+255 755 221 345",
+      address: "Gongo la Mboto, Dar es Salaam",
+    },
+    created_at: "2021-08-15T08:00:00Z",
+  },
+  {
+    id: "emp-009",
+    employee_id: "EMP-009",
+    full_name: "Jeremiah Mwakibete",
+    department: "Workshop & Engineering",
+    designation: "Mechanic",
+    employment_type: "permanent",
+    location: "Dar-es-salaam",
+    phone: "+255 784 667 112",
+    residential_address: "Vingunguti Industrial Area, Dar es Salaam",
+    date_of_joining: "2022-03-01",
+    base_salary_tzs: 1150000,
+    payment_method: "bank",
+    bank_name: "CRDB Bank",
+    bank_account_no: "0152488910023",
+    status: "active",
+    next_of_kin_1: {
+      name: "Rehema Mwakibete",
+      relation: "Spouse",
+      phone: "+255 754 119 887",
+      address: "Vingunguti, Dar es Salaam",
+    },
+    created_at: "2022-03-01T08:00:00Z",
+  },
+  {
+    id: "emp-010",
+    employee_id: "EMP-010",
+    full_name: "Kelvin M. Mwita",
+    department: "Workshop & Engineering",
+    designation: "Junior Auto Electrician",
+    employment_type: "probation",
+    location: "Dar-es-salaam",
+    phone: "+255 756 778 990",
+    residential_address: "Yombo Vituka, Temeke, Dar es Salaam",
+    date_of_joining: "2026-09-01",
+    probation_end_date: "2026-12-01",
+    base_salary_tzs: 750000,
+    payment_method: "mpesa",
+    mobile_money_no: "+255 756 778 990",
+    status: "probation",
+    next_of_kin_1: {
+      name: "Mwita Marwa",
+      relation: "Parent",
+      phone: "+255 784 332 119",
+      address: "Tarime / Dar es Salaam",
+    },
+    next_of_kin_2: {
+      name: "Chacha Mwita",
+      relation: "Sibling",
+      phone: "+255 712 445 667",
+      address: "Yombo Vituka, Dar es Salaam",
+    },
+    created_at: "2026-09-01T08:00:00Z",
+  },
+];
+
+export const DEFAULT_LEAVE_BALANCES: LeaveBalanceRecord[] = [
+  {
+    id: "lb-001",
+    employee_id: "EMP-001",
+    employee_name: "Farida A. Mwaimu",
+    job_name: "HR Officer",
+    location_name: "Dar-es-salaam",
+    vacpack_name: "Tanzania Standard Holiday",
+    annual_due: 28,
+    annual_taken: 0,
+    annual_balance: 28,
+    compassionate_due: 7,
+    compassionate_taken: 0,
+    compassionate_balance: 7,
+    sick_due: 126,
+    sick_taken: 0,
+    sick_balance: 126,
+    paternity_due: 0,
+    paternity_taken: 0,
+    paternity_balance: 0,
+    maternity_due: 84,
+    maternity_taken: 0,
+    maternity_balance: 84,
+  },
+  {
+    id: "lb-002",
+    employee_id: "EMP-002",
+    employee_name: "Gilseeda George Mkwama",
+    job_name: "Finance Manager",
+    location_name: "Dar-es-salaam",
+    vacpack_name: "Tanzania Standard Holiday",
+    annual_due: 28,
+    annual_taken: 0,
+    annual_balance: 28,
+    compassionate_due: 7,
+    compassionate_taken: 0,
+    compassionate_balance: 7,
+    sick_due: 126,
+    sick_taken: 0,
+    sick_balance: 126,
+    paternity_due: 7,
+    paternity_taken: 0,
+    paternity_balance: 7,
+    maternity_due: 0,
+    maternity_taken: 0,
+    maternity_balance: 0,
+  },
+  {
+    id: "lb-003",
+    employee_id: "EMP-003",
+    employee_name: "Mwajuma Seif",
+    job_name: "Assistant Operation",
+    location_name: "Dar-es-salaam",
+    vacpack_name: "Tanzania Standard Holiday",
+    annual_due: 28,
+    annual_taken: 0,
+    annual_balance: 28,
+    compassionate_due: 7,
+    compassionate_taken: 0,
+    compassionate_balance: 7,
+    sick_due: 126,
+    sick_taken: 0,
+    sick_balance: 126,
+    paternity_due: 0,
+    paternity_taken: 0,
+    paternity_balance: 0,
+    maternity_due: 84,
+    maternity_taken: 0,
+    maternity_balance: 84,
+  },
+  {
+    id: "lb-004",
+    employee_id: "EMP-004",
+    employee_name: "Godson Nyiti",
+    job_name: "Operation Officer",
+    location_name: "Dar-es-salaam",
+    vacpack_name: "Tanzania Standard Holiday",
+    annual_due: 28,
+    annual_taken: 0,
+    annual_balance: 28,
+    compassionate_due: 7,
+    compassionate_taken: 0,
+    compassionate_balance: 7,
+    sick_due: 126,
+    sick_taken: 0,
+    sick_balance: 126,
+    paternity_due: 7,
+    paternity_taken: 0,
+    paternity_balance: 7,
+    maternity_due: 0,
+    maternity_taken: 0,
+    maternity_balance: 0,
+  },
+  {
+    id: "lb-005",
+    employee_id: "EMP-005",
+    employee_name: "Ernest Mkongo",
+    job_name: "Assistant Procure",
+    location_name: "Dar-es-salaam",
+    vacpack_name: "Tanzania Standard Holiday",
+    annual_due: 28,
+    annual_taken: 0,
+    annual_balance: 28,
+    compassionate_due: 7,
+    compassionate_taken: 0,
+    compassionate_balance: 7,
+    sick_due: 126,
+    sick_taken: 0,
+    sick_balance: 126,
+    paternity_due: 7,
+    paternity_taken: 0,
+    paternity_balance: 7,
+    maternity_due: 0,
+    maternity_taken: 0,
+    maternity_balance: 0,
+  },
+  {
+    id: "lb-006",
+    employee_id: "EMP-006",
+    employee_name: "Christopher Mtwoye",
+    job_name: "Yard Supervisor",
+    location_name: "Dar-es-salaam",
+    vacpack_name: "Tanzania Standard Holiday",
+    annual_due: 28,
+    annual_taken: 0,
+    annual_balance: 28,
+    compassionate_due: 7,
+    compassionate_taken: 0,
+    compassionate_balance: 7,
+    sick_due: 126,
+    sick_taken: 0,
+    sick_balance: 126,
+    paternity_due: 7,
+    paternity_taken: 0,
+    paternity_balance: 7,
+    maternity_due: 0,
+    maternity_taken: 0,
+    maternity_balance: 0,
+  },
+  {
+    id: "lb-007",
+    employee_id: "DRV-001",
+    employee_name: "Ally Uledi",
+    job_name: "Driver",
+    location_name: "Dar-es-salaam",
+    vacpack_name: "Tanzania Standard Holiday",
+    annual_due: 28,
+    annual_taken: 14,
+    annual_balance: 14,
+    compassionate_due: 7,
+    compassionate_taken: 0,
+    compassionate_balance: 7,
+    sick_due: 126,
+    sick_taken: 0,
+    sick_balance: 126,
+    paternity_due: 7,
+    paternity_taken: 0,
+    paternity_balance: 7,
+    maternity_due: 0,
+    maternity_taken: 0,
+    maternity_balance: 0,
+  },
+  {
+    id: "lb-008",
+    employee_id: "DRV-002",
+    employee_name: "Bornphace Mwakorobo",
+    job_name: "Driver",
+    location_name: "Dar-es-salaam",
+    vacpack_name: "Tanzania Standard Holiday",
+    annual_due: 28,
+    annual_taken: 28,
+    annual_balance: 0,
+    compassionate_due: 7,
+    compassionate_taken: 0,
+    compassionate_balance: 7,
+    sick_due: 126,
+    sick_taken: 0,
+    sick_balance: 126,
+    paternity_due: 7,
+    paternity_taken: 0,
+    paternity_balance: 7,
+    maternity_due: 0,
+    maternity_taken: 0,
+    maternity_balance: 0,
+  },
+  {
+    id: "lb-009",
+    employee_id: "EMP-009",
+    employee_name: "Jeremiah Mwakibete",
+    job_name: "Mechanic",
+    location_name: "Dar-es-salaam",
+    vacpack_name: "Tanzania Standard Holiday",
+    annual_due: 28,
+    annual_taken: 0,
+    annual_balance: 28,
+    compassionate_due: 7,
+    compassionate_taken: 7,
+    compassionate_balance: 0,
+    sick_due: 126,
+    sick_taken: 0,
+    sick_balance: 126,
+    paternity_due: 7,
+    paternity_taken: 0,
+    paternity_balance: 7,
+    maternity_due: 0,
+    maternity_taken: 0,
+    maternity_balance: 0,
+  },
+];
+
+export const DEFAULT_LEAVE_APPLICATIONS: LeaveApplication[] = [
+  {
+    id: "lapp-001",
+    application_number: "LAPP-2026-001",
+    employee_id: "DRV-001",
+    employee_name: "Ally Uledi",
+    department: "Fleet Operations",
+    designation: "Heavy Commercial Driver",
+    leave_type: "Annual leave",
+    start_date: "2026-12-05",
+    end_date: "2026-12-19",
+    number_of_days: 14,
+    reason_for_leave: "Family annual holiday and farm harvesting in Morogoro",
+    phone_number: "+255 754 332 110",
+    email_address: "ally.uledi@logistixware.co.tz",
+    emergency_contact_name: "Fatuma Ally",
+    emergency_contact_phone: "+255 713 998 776",
+    supervisor_approval: {
+      supervisor_name: "Christopher Mtwoye",
+      signature: "C. Mtwoye",
+      date: "2026-11-28",
+      status: "approved",
+      comments: "Recommended. Relief driver assigned to T 915 DBM.",
+    },
+    hr_approval: {
+      hr_name: "Farida A. Mwaimu",
+      signature: "F. Mwaimu",
+      date: "2026-11-29",
+      status: "approved",
+      comments: "Leave balance verified: 14 days deducted from 28 statutory entitlement.",
+    },
+    status: "approved",
+    created_at: "2026-11-27T10:15:00Z",
+  },
+  {
+    id: "lapp-002",
+    application_number: "LAPP-2026-002",
+    employee_id: "EMP-003",
+    employee_name: "Mwajuma Seif",
+    department: "Fleet Operations",
+    designation: "Assistant Operation",
+    leave_type: "Compassionate leave",
+    start_date: "2026-12-01",
+    end_date: "2026-12-04",
+    number_of_days: 4,
+    reason_for_leave: "Bereavement in immediate family",
+    phone_number: "+255 718 223 344",
+    email_address: "mwajuma.seif@logistixware.co.tz",
+    emergency_contact_name: "Seif Rashid",
+    emergency_contact_phone: "+255 754 990 011",
+    supervisor_approval: {
+      supervisor_name: "Godson Nyiti",
+      signature: "G. Nyiti",
+      date: "2026-11-30",
+      status: "approved",
+      comments: "Approved with sympathy. Urgent release.",
+    },
+    hr_approval: {
+      hr_name: "Farida A. Mwaimu",
+      status: "pending",
+    },
+    status: "pending_hr",
+    created_at: "2026-11-30T09:00:00Z",
+  },
+];
+
+export const DEFAULT_PROBATION_EVALUATIONS: ProbationEvaluation[] = [
+  {
+    id: "prb-001",
+    evaluation_number: "PRB-2026-001",
+    employee_id: "EMP-010",
+    employee_name: "Kelvin M. Mwita",
+    job_title: "Junior Auto Electrician",
+    department: "Workshop & Engineering",
+    probation_start_date: "2026-09-01",
+    probation_end_date: "2026-12-01",
+    section_2_self_assessment: {
+      key_achievements: "Overhauled wiring harnesses on 4 Howo prime movers, diagnosed ECU telematics drops on 6 fleet assets, and maintained 100% attendance during shift rosters.",
+      challenges_encountered: "Required additional technical guidance on CAN-bus diagnostic scanners for Euro 4/5 Mercedes Actros.",
+      employee_signature: "K. Mwita",
+      date: "2026-11-25",
+    },
+    section_3_supervisor_evaluation: {
+      job_knowledge_rating: "Excellent",
+      quality_of_work_rating: "Satisfactory",
+      attendance_rating: "Excellent",
+      teamwork_rating: "Excellent",
+      recommendation: "Confirm Appointment (Permanent)",
+      supervisor_comments: "Demonstrated remarkable discipline, rapid technical learning, and strong synergy with senior diesel mechanics. Highly recommended for permanent appointment.",
+      supervisor_name: "Jeremiah Mwakibete",
+      supervisor_signature: "J. Mwakibete",
+      date: "2026-11-27",
+    },
+    section_4_hr_review: {
+      hr_officer_name: "Farida A. Mwaimu",
+      compliance_comments: "Evaluation conducted within statutory 3-month probation window under Tanzania Employment and Labour Relations Act (ELRA) 2004. Compliance fully certified.",
+      hr_signature: "F. Mwaimu",
+      date: "2026-11-28",
+    },
+    section_5_ceo_approval: {
+      ceo_name: "Managing Director",
+      final_decision: "Approved",
+      ceo_comments: "Approved. Issue formal letter of permanent appointment with standard health insurance enrollment.",
+      ceo_signature: "MD / CEO",
+      date: "2026-11-29",
+    },
+    status: "confirmed_permanent",
+    created_at: "2026-11-25T14:30:00Z",
+  },
+];
+
+export const DEFAULT_STAFF_LOANS: StaffLoanRecord[] = [
+  {
+    id: "loan-001",
+    loan_reference: "LN-2026-001",
+    employee_id: "DRV-001",
+    employee_name: "Ally Uledi",
+    department: "Fleet Operations",
+    designation: "Heavy Commercial Driver",
+    basic_salary_tzs: 850000,
+    loan_amount_tzs: 600000,
+    purpose_of_loan: "School fees advance for children starting high school term",
+    repayment_period_months: 3,
+    monthly_deduction_tzs: 200000,
+    amount_repaid_tzs: 400000,
+    remaining_balance_tzs: 200000,
+    payment_disbursement_channel: "mpesa",
+    bank_or_mobile_account: "+255 754 332 110",
+    applicant_signature: "A. Uledi",
+    applicant_date: "2026-09-02",
+    supervisor_name: "Christopher Mtwoye",
+    supervisor_status: "approved",
+    hr_name: "Farida A. Mwaimu",
+    hr_status: "approved",
+    finance_approver: "Gilseeda George Mkwama",
+    finance_status: "approved",
+    status: "approved_active",
+    created_at: "2026-09-02T11:00:00Z",
+  },
+];
+
+// -------------------------------------------------------------
+// Data Access & Synchronization APIs
+// -------------------------------------------------------------
+
+export function getHrEmployees(orgId: string): HrEmployee[] {
+  if (typeof window === "undefined") return DEFAULT_HR_EMPLOYEES;
+  const key = `mc_hr_employees_${orgId || "default"}`;
+  try {
+    const raw = localStorage.getItem(key);
+    if (raw) return JSON.parse(raw);
+  } catch {}
+  localStorage.setItem(key, JSON.stringify(DEFAULT_HR_EMPLOYEES));
+  return DEFAULT_HR_EMPLOYEES;
+}
+
+export function saveHrEmployee(orgId: string, emp: HrEmployee): void {
+  const current = getHrEmployees(orgId);
+  const idx = current.findIndex((e) => e.id === emp.id || e.employee_id === emp.employee_id);
+  let updated: HrEmployee[];
+  if (idx >= 0) {
+    updated = [...current];
+    updated[idx] = emp;
+  } else {
+    updated = [emp, ...current];
+  }
+  localStorage.setItem(`mc_hr_employees_${orgId || "default"}`, JSON.stringify(updated));
+
+  // Sync with leave balances if new employee
+  const leaves = getLeaveBalances(orgId);
+  if (!leaves.some((l) => l.employee_id === emp.employee_id)) {
+    const newLeave: LeaveBalanceRecord = {
+      id: `lb-${emp.employee_id.toLowerCase()}`,
+      employee_id: emp.employee_id,
+      employee_name: emp.full_name,
+      job_name: emp.designation,
+      location_name: emp.location || "Dar-es-salaam",
+      vacpack_name: "Tanzania Standard Holiday",
+      annual_due: 28,
+      annual_taken: 0,
+      annual_balance: 28,
+      compassionate_due: 7,
+      compassionate_taken: 0,
+      compassionate_balance: 7,
+      sick_due: 126,
+      sick_taken: 0,
+      sick_balance: 126,
+      paternity_due: 7,
+      paternity_taken: 0,
+      paternity_balance: 7,
+      maternity_due: 84,
+      maternity_taken: 0,
+      maternity_balance: 84,
+    };
+    saveLeaveBalance(orgId, newLeave);
+  }
+}
+
+export function deleteHrEmployee(orgId: string, id: string): void {
+  const current = getHrEmployees(orgId);
+  const filtered = current.filter((e) => e.id !== id && e.employee_id !== id);
+  localStorage.setItem(`mc_hr_employees_${orgId || "default"}`, JSON.stringify(filtered));
+}
+
+export function getLeaveBalances(orgId: string): LeaveBalanceRecord[] {
+  if (typeof window === "undefined") return DEFAULT_LEAVE_BALANCES;
+  const key = `mc_hr_leaves_${orgId || "default"}`;
+  try {
+    const raw = localStorage.getItem(key);
+    if (raw) return JSON.parse(raw);
+  } catch {}
+  localStorage.setItem(key, JSON.stringify(DEFAULT_LEAVE_BALANCES));
+  return DEFAULT_LEAVE_BALANCES;
+}
+
+export function saveLeaveBalance(orgId: string, balance: LeaveBalanceRecord): void {
+  const current = getLeaveBalances(orgId);
+  const idx = current.findIndex((b) => b.id === balance.id || b.employee_id === balance.employee_id);
+  let updated: LeaveBalanceRecord[];
+  if (idx >= 0) {
+    updated = [...current];
+    updated[idx] = balance;
+  } else {
+    updated = [...current, balance];
+  }
+  localStorage.setItem(`mc_hr_leaves_${orgId || "default"}`, JSON.stringify(updated));
+}
+
+export function getLeaveApplications(orgId: string): LeaveApplication[] {
+  if (typeof window === "undefined") return DEFAULT_LEAVE_APPLICATIONS;
+  const key = `mc_hr_leave_apps_${orgId || "default"}`;
+  try {
+    const raw = localStorage.getItem(key);
+    if (raw) return JSON.parse(raw);
+  } catch {}
+  localStorage.setItem(key, JSON.stringify(DEFAULT_LEAVE_APPLICATIONS));
+  return DEFAULT_LEAVE_APPLICATIONS;
+}
+
+export function saveLeaveApplication(orgId: string, app: LeaveApplication): void {
+  const current = getLeaveApplications(orgId);
+  const idx = current.findIndex((a) => a.id === app.id);
+  let updated: LeaveApplication[];
+  if (idx >= 0) {
+    updated = [...current];
+    updated[idx] = app;
+  } else {
+    updated = [app, ...current];
+  }
+  localStorage.setItem(`mc_hr_leave_apps_${orgId || "default"}`, JSON.stringify(updated));
+
+  // If approved by HR, deduct from leave balances
+  if (app.status === "approved") {
+    const balances = getLeaveBalances(orgId);
+    const bIdx = balances.findIndex((b) => b.employee_id === app.employee_id || b.employee_name.toLowerCase() === app.employee_name.toLowerCase());
+    if (bIdx >= 0) {
+      const b = { ...balances[bIdx] };
+      if (app.leave_type === "Annual leave") {
+        b.annual_taken = (b.annual_taken || 0) + app.number_of_days;
+        b.annual_balance = Math.max(0, b.annual_due - b.annual_taken);
+      } else if (app.leave_type === "Compassionate leave") {
+        b.compassionate_taken = (b.compassionate_taken || 0) + app.number_of_days;
+        b.compassionate_balance = Math.max(0, b.compassionate_due - b.compassionate_taken);
+      } else if (app.leave_type === "Sick leave") {
+        b.sick_taken = (b.sick_taken || 0) + app.number_of_days;
+        b.sick_balance = Math.max(0, b.sick_due - b.sick_taken);
+      }
+      saveLeaveBalance(orgId, b);
+    }
+  }
+}
+
+export function getProbationEvaluations(orgId: string): ProbationEvaluation[] {
+  if (typeof window === "undefined") return DEFAULT_PROBATION_EVALUATIONS;
+  const key = `mc_hr_probations_${orgId || "default"}`;
+  try {
+    const raw = localStorage.getItem(key);
+    if (raw) return JSON.parse(raw);
+  } catch {}
+  localStorage.setItem(key, JSON.stringify(DEFAULT_PROBATION_EVALUATIONS));
+  return DEFAULT_PROBATION_EVALUATIONS;
+}
+
+export function saveProbationEvaluation(orgId: string, evalRecord: ProbationEvaluation): void {
+  const current = getProbationEvaluations(orgId);
+  const idx = current.findIndex((e) => e.id === evalRecord.id);
+  let updated: ProbationEvaluation[];
+  if (idx >= 0) {
+    updated = [...current];
+    updated[idx] = evalRecord;
+  } else {
+    updated = [evalRecord, ...current];
+  }
+  localStorage.setItem(`mc_hr_probations_${orgId || "default"}`, JSON.stringify(updated));
+
+  // If confirmed permanent, update employee record status
+  if (evalRecord.status === "confirmed_permanent") {
+    const employees = getHrEmployees(orgId);
+    const empIdx = employees.findIndex((e) => e.employee_id === evalRecord.employee_id);
+    if (empIdx >= 0) {
+      const emp = { ...employees[empIdx], employment_type: "permanent" as const, status: "active" as const };
+      saveHrEmployee(orgId, emp);
+    }
+  }
+}
+
+export function getStaffLoans(orgId: string): StaffLoanRecord[] {
+  if (typeof window === "undefined") return DEFAULT_STAFF_LOANS;
+  const key = `mc_hr_loans_${orgId || "default"}`;
+  try {
+    const raw = localStorage.getItem(key);
+    if (raw) return JSON.parse(raw);
+  } catch {}
+  localStorage.setItem(key, JSON.stringify(DEFAULT_STAFF_LOANS));
+  return DEFAULT_STAFF_LOANS;
+}
+
+export function saveStaffLoan(orgId: string, loan: StaffLoanRecord): void {
+  const current = getStaffLoans(orgId);
+  const idx = current.findIndex((l) => l.id === loan.id);
+  let updated: StaffLoanRecord[];
+  if (idx >= 0) {
+    updated = [...current];
+    updated[idx] = loan;
+  } else {
+    updated = [loan, ...current];
+  }
+  localStorage.setItem(`mc_hr_loans_${orgId || "default"}`, JSON.stringify(updated));
+}
+
+export const hrService = {
+  getEmployees: getHrEmployees,
+  saveEmployee: saveHrEmployee,
+  deleteEmployee: deleteHrEmployee,
+  getLeaveBalances,
+  saveLeaveBalance,
+  getLeaveApplications,
+  saveLeaveApplication,
+  getProbationEvaluations,
+  saveProbationEvaluation,
+  getStaffLoans,
+  saveStaffLoan,
+};
+
+export default hrService;
+

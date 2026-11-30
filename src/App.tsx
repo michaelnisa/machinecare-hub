@@ -191,6 +191,11 @@ const FinanceCashFlow = lazy(() => import("./pages/finance/FinanceCashFlow"));
 const FinanceVehicleProfitability = lazy(() => import("./pages/finance/FinanceVehicleProfitability"));
 const FinanceReports = lazy(() => import("./pages/finance/FinanceReports"));
 
+const HrDashboard = lazy(() => import("./pages/hr/HrDashboard"));
+const HrLeaveApplicationPrint = lazy(() => import("./pages/hr/HrLeaveApplicationPrint"));
+const HrProbationEvaluationPrint = lazy(() => import("./pages/hr/HrProbationEvaluationPrint"));
+const HrLoanApplicationPrint = lazy(() => import("./pages/hr/HrLoanApplicationPrint"));
+
 import { isNetworkError } from "@/lib/offlineQueue";
 
 const queryClient = new QueryClient({
@@ -240,6 +245,9 @@ const App = () => (
                 <Route path="/checklist-templates/:id/print" element={<ChecklistTemplatePrint />} />
                 <Route path="/fleet/trips/:id/receipt" element={<TripReceiptPrint />} />
                 <Route path="/accounting/receipts/:id/print" element={<AccountantReceiptPrint />} />
+                <Route path="/hr/leave/:id/print" element={<HrLeaveApplicationPrint />} />
+                <Route path="/hr/probation/:id/print" element={<HrProbationEvaluationPrint />} />
+                <Route path="/hr/loans/:id/print" element={<HrLoanApplicationPrint />} />
                 <Route path="/induction/run/:recordId" element={<InductionRun />} />
                 <Route path="/induction/certificate/:recordId" element={<InductionCertificate />} />
                 <Route path="/induction/qr/:programmeId" element={<InductionPublicRun />} />
@@ -403,6 +411,8 @@ const App = () => (
                   <Route path="/maintenance/calendar" element={<MaintenanceCalendar />} />
                   <Route path="/maintenance/downtime" element={<Downtime />} />
                   <Route path="/maintenance/history" element={<ServiceHistory />} />
+                  {/* Human Resources Department */}
+                  <Route path="/hr" element={<HrDashboard />} />
                   <Route path="/team" element={<Team />} />
                   <Route path="/induction/dashboard" element={<InductionDashboard />} />
                   <Route path="/induction/programmes" element={<InductionProgrammes />} />

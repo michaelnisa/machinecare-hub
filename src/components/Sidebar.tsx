@@ -66,6 +66,8 @@ import {
   Smartphone,
   PiggyBank,
   Banknote,
+  FileSpreadsheet,
+  Clock,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { initials } from "@/lib/format";
@@ -162,6 +164,21 @@ export function Sidebar() {
         { to: "/finance/ap-ar", label: "AP & AR Aging", icon: Calendar },
         { to: "/finance/cash-flow", label: "Cash Flow", icon: Wallet },
         { to: "/finance/reports", label: "Financial Reports", icon: BarChart3 },
+      ],
+    }),
+    [],
+  );
+
+  const hrNavGroup: NavGroup = useMemo(
+    () => ({
+      id: "dept-hr",
+      label: "HR Department",
+      items: [
+        { to: "/hr", label: "Staff & Drivers Directory", icon: Users },
+        { to: "/hr?tab=leave-matrix", label: "Statutory Leave Matrix", icon: FileSpreadsheet },
+        { to: "/hr?tab=leave-applications", label: "Leave Applications", icon: ClipboardCheck },
+        { to: "/hr?tab=probation", label: "Probation Evaluations", icon: Clock },
+        { to: "/hr?tab=loans", label: "Staff Loans & Advances", icon: Banknote },
       ],
     }),
     [],
@@ -290,6 +307,7 @@ export function Sidebar() {
         : []),
       inventoryNavGroup,
       manufacturingFinanceNavGroup,
+      hrNavGroup,
       ...(!isLite
         ? [
             {
@@ -328,7 +346,7 @@ export function Sidebar() {
         ],
       },
     ],
-    [t, isLite, profile?.department, isManager, isAdmin, inventoryNavGroup, manufacturingFinanceNavGroup],
+    [t, isLite, profile?.department, isManager, isAdmin, inventoryNavGroup, manufacturingFinanceNavGroup, hrNavGroup],
   );
 
   // Fleet & Logistics nav — pages not yet built (Phases 2-6) route to a
@@ -399,6 +417,7 @@ export function Sidebar() {
         ],
       },
       fleetFinanceNavGroup,
+      hrNavGroup,
       {
         id: "fleet-insights",
         label: "Insights",
@@ -431,7 +450,7 @@ export function Sidebar() {
         ],
       },
     ],
-    [t, isAdmin, inventoryNavGroup, fleetFinanceNavGroup, isLogistix],
+    [t, isAdmin, inventoryNavGroup, fleetFinanceNavGroup, hrNavGroup, isLogistix],
   );
 
   // Enterprise Fleet 6-Department Architecture (Mega Beverages & Logistixware Blueprint)
@@ -508,6 +527,17 @@ export function Sidebar() {
           { to: "/finance/suppliers", label: "Supplier AP & Bills", icon: Building2 },
           { to: "/finance/invoices", label: "Customer Billing & AR", icon: FileText },
           { to: "/finance/reports", label: "Cost & Audit Statements", icon: BarChart3 },
+        ],
+      },
+      {
+        id: "dept-hr",
+        label: "HR Department",
+        items: [
+          { to: "/hr", label: "Staff & Drivers Directory", icon: Users },
+          { to: "/hr?tab=leave-matrix", label: "Statutory Leave Matrix", icon: FileSpreadsheet },
+          { to: "/hr?tab=leave-applications", label: "Leave Applications", icon: ClipboardCheck },
+          { to: "/hr?tab=probation", label: "Probation Evaluations", icon: Clock },
+          { to: "/hr?tab=loans", label: "Staff Loans & Advances", icon: Banknote },
         ],
       },
       {

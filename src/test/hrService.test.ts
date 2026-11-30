@@ -1,0 +1,318 @@
+import { describe, it, expect, beforeEach } from "vitest";
+import {
+  hrService,
+  HrEmployee,
+  LeaveBalanceRecord,
+  LeaveApplication,
+  ProbationEvaluation,
+  StaffLoanRecord,
+} from "@/services/hrService";
+import { parseDriver, serializeDriverPayload } from "@/lib/fleet-metadata";
+
+describe("HR Department Service & Driver Registration Tests", () => {
+  const orgId = "org_test_123";
+
+  beforeEach(() => {
+    localStorage.clear();
+  });
+
+  describe("hrService.getEmployees & saveEmployee", () => {
+    it("returns seeded employees initially", () => {
+      const employees = hrService.getEmployees(orgId);
+      expect(employees.length).toBeGreaterThan(0);
+      expect(employees[0].employee_id).toBeDefined();
+      expect(employees[0].full_name).toBeDefined();
+      expect(employees[0].status).toBeDefined();
+    });
+
+    it("saves and persists a new employee with residential and dual next of kin details", () => {
+      const newEmp: HrEmployee = {
+        id: "emp-test-1",
+        employee_id: "EMP-2026-999",
+        full_name: "Amina Bakari",
+        email: "amina.bakari@logistixware.co.tz",
+        phone: "+255 754 112 233",
+        department: "Fleet Operations",
+        designation: "Heavy Goods Vehicle Driver",
+        employment_type: "permanent",
+        location: "Dar es Salaam Depot",
+        residential_address: "Plot 88, Kurasini Port Area, Dar es Salaam",
+        date_of_joining: "2026-02-01",
+        base_salary_tzs: 1200000,
+        payment_method: "bank",
+        bank_name: "CRDB Bank",
+        bank_account_no: "01509988776600",
+        status: "active",
+        next_of_kin_1: {
+          name: "Juma Bakari",
+          relation: "Spouse",
+          phone: "+255 754 998 877",
+          address: "Plot 88, Kurasini Port Area, Dar es Salaam",
+        },
+        next_of_kin_2: {
+          name: "Fatma Bakari",
+          relation: "Sister",
+          phone: "+255 713 554 433",
+          address: "Majengo Ward, Morogoro Urban",
+        },
+        is_driver: true,
+        created_at: new Date().toISOString(),
+      };
+
+      hrService.saveEmployee(orgId, newEmp);
+
+      const list = hrService.getEmployees(orgId);
+      const found = list.find((e) => e.id === "emp-test-1");
+      expect(found).toBeDefined();
+      expect(found?.full_name).toBe("Amina Bakari");
+      expect(found?.residential_address).toBe("Plot 88, Kurasini Port Area, Dar es Salaam");
+      expect(found?.next_of_kin_1.name).toBe("Juma Bakari");
+      expect(found?.next_of_kin_2?.name).toBe("Fatma Bakari");
+      expect(found?.next_of_kin_2?.address).toBe("Majengo Ward, Morogoro Urban");
+    });
+  });
+
+  describe("Leave Balances & Statutory Tracking (ELRA 2004)", () => {
+    it("returns statutory leave balances with correct defaults", () => {
+      const balances = hrService.getLeaveBalances(orgId);
+      expect(balances.length).toBeGreaterThan(0);
+      const record = balances[0];
+      expect(record.annual_due).toBe(28); // 28 days statutory annual leave
+      expect(record.compassionate_due).toBe(7); // 7 days compassionate leave
+      expect(record.sick_due).toBe(126); // 126 days statutory sick leave under Tanzania ELRA
+      expect(record.annual_balance).toBe(record.annual_due - record.annual_taken);
+    });
+
+    it("correctly saves and recalculates closing balance", () => {
+      const balances = hrService.getLeaveBalances(orgId);
+      const first = { ...balances[0] };
+      first.annual_taken += 5;
+      first.annual_balance = first.annual_due - first.annual_taken;
+
+      hrService.saveLeaveBalance(orgId, first);
+
+      const updatedBalances = hrService.getLeaveBalances(orgId);
+      const updatedFirst = updatedBalances.find((b) => b.id === first.id);
+      expect(updatedFirst?.annual_taken).toBe(first.annual_taken);
+      expect(updatedFirst?.annual_balance).toBe(first.annual_balance);
+    });
+  });
+
+  describe("Leave Applications Workflow", () => {
+    it("submits leave application and deducts balance upon approval", () => {
+      const app: LeaveApplication = {
+        id: "app-test-101",
+        application_number: "LA-2026-101",
+        employee_id: "EMP-001",
+        employee_name: "Juma Hamisi Mwinyi",
+        department: "Fleet Operations",
+        designation: "Heavy Commercial Truck Driver",
+        leave_type: "Annual leave",
+        start_date: "2026-06-01",
+        end_date: "2026-06-14",
+        number_of_days: 14,
+        reason_for_leave: "Scheduled annual rest leave",
+        phone_number: "+255 754 112 233",
+        email_address: "juma.mwinyi@logistixware.co.tz",
+        emergency_contact_name: "Fatuma Mwinyi",
+        emergency_contact_phone: "+255 754 998 877",
+        supervisor_approval: {
+          supervisor_name: "James Mwamba",
+          status: "approved",
+          signature: "J. Mwamba",
+          date: "2026-05-25",
+        },
+        hr_approval: {
+          hr_name: "Patricia Tarimo",
+          status: "approved",
+          signature: "P. Tarimo",
+          date: "2026-05-26",
+        },
+        status: "approved",
+        created_at: new Date().toISOString(),
+      };
+
+      const initialBalances = hrService.getLeaveBalances(orgId);
+      const targetEmp = initialBalances.find((b) => b.employee_id === "EMP-001");
+      const initialTaken = targetEmp?.annual_taken || 0;
+
+      hrService.saveLeaveApplication(orgId, app);
+
+      const apps = hrService.getLeaveApplications(orgId);
+      const savedApp = apps.find((a) => a.id === "app-test-101");
+      expect(savedApp).toBeDefined();
+      expect(savedApp?.status).toBe("approved");
+
+      // Verify that approved leave deducted from balance
+      const newBalances = hrService.getLeaveBalances(orgId);
+      const updatedEmp = newBalances.find((b) => b.employee_id === "EMP-001");
+      expect(updatedEmp?.annual_taken).toBe(initialTaken + 14);
+    });
+  });
+
+  describe("Probation Evaluations (5-Section Structure)", () => {
+    it("saves and retrieves complete probation evaluation with CEO signoff", () => {
+      const evaluation: ProbationEvaluation = {
+        id: "prob-test-201",
+        evaluation_number: "PE-2026-001",
+        employee_id: "EMP-005",
+        employee_name: "David Kiprono",
+        job_title: "Junior Auto Electrician",
+        department: "Workshop Department",
+        probation_start_date: "2026-01-01",
+        probation_end_date: "2026-07-01",
+        section_2_self_assessment: {
+          key_achievements: "Overhauled 12 alternator systems with zero comeback defects.",
+          challenges_encountered: "Diagnostics scanner software update required.",
+          employee_signature: "D. Kiprono",
+          date: "2026-06-15",
+        },
+        section_3_supervisor_evaluation: {
+          job_knowledge_rating: "Excellent",
+          quality_of_work_rating: "Excellent",
+          attendance_rating: "Satisfactory",
+          teamwork_rating: "Excellent",
+          recommendation: "Confirm Appointment (Permanent)",
+          supervisor_comments: "Demonstrated exceptional technical diligence.",
+          supervisor_name: "Hamza Bakari",
+          supervisor_signature: "H. Bakari",
+          date: "2026-06-18",
+        },
+        section_4_hr_review: {
+          hr_officer_name: "Patricia Tarimo",
+          compliance_comments: "6 months probation completed satisfactorily.",
+          hr_signature: "P. Tarimo",
+          date: "2026-06-20",
+        },
+        section_5_ceo_approval: {
+          ceo_name: "Dr. Alistair Finch",
+          final_decision: "Approved",
+          ceo_comments: "Permanent appointment confirmed. Issue revised contract.",
+          ceo_signature: "A. Finch",
+          date: "2026-06-22",
+        },
+        status: "confirmed_permanent",
+        created_at: new Date().toISOString(),
+      };
+
+      hrService.saveProbationEvaluation(orgId, evaluation);
+
+      const evaluations = hrService.getProbationEvaluations(orgId);
+      const found = evaluations.find((e) => e.id === "prob-test-201");
+      expect(found).toBeDefined();
+      expect(found?.section_3_supervisor_evaluation.recommendation).toBe("Confirm Appointment (Permanent)");
+      expect(found?.section_5_ceo_approval.final_decision).toBe("Approved");
+    });
+  });
+
+  describe("Staff Loans & Salary Advances", () => {
+    it("saves loan, checks balance and approvals", () => {
+      const loan: StaffLoanRecord = {
+        id: "loan-test-301",
+        loan_reference: "LN-2026-050",
+        employee_id: "EMP-001",
+        employee_name: "Juma Hamisi Mwinyi",
+        department: "Fleet Operations",
+        designation: "Heavy Commercial Truck Driver",
+        basic_salary_tzs: 1450000,
+        loan_type: "salary_advance",
+        amount_requested_tzs: 500000,
+        repayment_period_months: 2,
+        monthly_deduction_tzs: 250000,
+        purpose_of_loan: "Urgent family medical fees",
+        status: "approved",
+        total_repaid_tzs: 0,
+        balance_remaining_tzs: 500000,
+        requested_date: "2026-05-10",
+        repayment_start_month: "2026-06",
+        supervisor_recommendation: {
+          status: "recommended",
+          name: "James Mwamba",
+          date: "2026-05-10",
+        },
+        hr_recommendation: {
+          status: "recommended",
+          name: "Patricia Tarimo",
+          date: "2026-05-11",
+        },
+        finance_approval: {
+          status: "approved",
+          name: "Amina Swai",
+          date: "2026-05-12",
+        },
+        created_at: new Date().toISOString(),
+      };
+
+      hrService.saveStaffLoan(orgId, loan);
+
+      const loans = hrService.getStaffLoans(orgId);
+      const savedLoan = loans.find((l) => l.id === "loan-test-301");
+      expect(savedLoan).toBeDefined();
+      expect(savedLoan?.amount_requested_tzs).toBe(500000);
+      expect(savedLoan?.monthly_deduction_tzs).toBe(250000);
+      expect(savedLoan?.finance_approval.status).toBe("approved");
+    });
+  });
+
+  describe("Driver Dual Next of Kin & Residential Address Metadata", () => {
+    it("serializes and parses residential address and 2 next of kin correctly", () => {
+      const rawDbRow = {
+        id: "drv-999",
+        organisation_id: orgId,
+        full_name: "Hassan Rashid Mwita",
+        phone: "+255 714 555 444",
+        license_number: "TZ-DL-98231",
+        license_class: "E",
+        license_expiry: "2028-12-31",
+        status: "active",
+        assigned_vehicle_id: null,
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+        notes: JSON.stringify({
+          residential_address: "Plot 12B, Tabata Relini, Dar es Salaam",
+          next_of_kin_name: "Zainab Mwita",
+          next_of_kin_relation: "Spouse",
+          next_of_kin_phone: "+255 715 001 002",
+          next_of_kin_address: "Plot 12B, Tabata Relini, Dar es Salaam",
+          next_of_kin_2_name: "Salim Mwita",
+          next_of_kin_2_relation: "Brother",
+          next_of_kin_2_phone: "+255 768 221 334",
+          next_of_kin_2_address: "Mbagala Rangi Tatu, Dar es Salaam",
+        }),
+      };
+
+      const parsed = parseDriver(rawDbRow);
+      expect(parsed.residential_address).toBe("Plot 12B, Tabata Relini, Dar es Salaam");
+      expect(parsed.next_of_kin_name).toBe("Zainab Mwita");
+      expect(parsed.next_of_kin_address).toBe("Plot 12B, Tabata Relini, Dar es Salaam");
+      expect(parsed.next_of_kin_2_name).toBe("Salim Mwita");
+      expect(parsed.next_of_kin_2_relation).toBe("Brother");
+      expect(parsed.next_of_kin_2_phone).toBe("+255 768 221 334");
+      expect(parsed.next_of_kin_2_address).toBe("Mbagala Rangi Tatu, Dar es Salaam");
+
+      // Verify serialization backwards compatibility in notes JSON
+      const serialized = serializeDriverPayload({
+        full_name: parsed.full_name,
+        phone: parsed.phone,
+        license_number: parsed.license_number,
+        license_class: parsed.license_class,
+        license_expiry: parsed.license_expiry,
+        status: parsed.status,
+        residential_address: parsed.residential_address,
+        next_of_kin_name: parsed.next_of_kin_name,
+        next_of_kin_relation: parsed.next_of_kin_relation,
+        next_of_kin_phone: parsed.next_of_kin_phone,
+        next_of_kin_address: parsed.next_of_kin_address,
+        next_of_kin_2_name: parsed.next_of_kin_2_name,
+        next_of_kin_2_relation: parsed.next_of_kin_2_relation,
+        next_of_kin_2_phone: parsed.next_of_kin_2_phone,
+        next_of_kin_2_address: parsed.next_of_kin_2_address,
+      });
+
+      const parsedNotes = JSON.parse(serialized.notes || "{}");
+      expect(parsedNotes.residential_address).toBe("Plot 12B, Tabata Relini, Dar es Salaam");
+      expect(parsedNotes.next_of_kin_2_name).toBe("Salim Mwita");
+      expect(parsedNotes.next_of_kin_2_address).toBe("Mbagala Rangi Tatu, Dar es Salaam");
+    });
+  });
+});

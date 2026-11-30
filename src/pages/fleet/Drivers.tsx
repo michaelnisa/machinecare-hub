@@ -95,11 +95,19 @@ const EMPTY_FORM = {
   other_id_type: "Voter ID",
   other_id_number: "",
   photo_url: "",
+  residential_address: "",
   next_of_kin_name: "",
   next_of_kin_relation: "Spouse",
   next_of_kin_phone: "",
+  next_of_kin_address: "",
   next_of_kin_nida: "",
   next_of_kin_photo_url: "",
+  next_of_kin_2_name: "",
+  next_of_kin_2_relation: "Sibling",
+  next_of_kin_2_phone: "",
+  next_of_kin_2_address: "",
+  next_of_kin_2_nida: "",
+  next_of_kin_2_photo_url: "",
   status: "active",
   notes: "",
 };
@@ -765,11 +773,19 @@ function DriverDialog({ open, onOpenChange, driver, onSaved, existingDrivers = [
           other_id_type: driver.other_id_type ?? "Voter ID",
           other_id_number: driver.other_id_number ?? "",
           photo_url: driver.photo_url ?? "",
+          residential_address: driver.residential_address ?? driver.address ?? "",
           next_of_kin_name: driver.next_of_kin_name ?? "",
           next_of_kin_relation: driver.next_of_kin_relation ?? "Spouse",
           next_of_kin_phone: driver.next_of_kin_phone ?? "",
+          next_of_kin_address: driver.next_of_kin_address ?? "",
           next_of_kin_nida: driver.next_of_kin_nida ?? "",
           next_of_kin_photo_url: driver.next_of_kin_photo_url ?? "",
+          next_of_kin_2_name: driver.next_of_kin_2_name ?? "",
+          next_of_kin_2_relation: driver.next_of_kin_2_relation ?? "Sibling",
+          next_of_kin_2_phone: driver.next_of_kin_2_phone ?? "",
+          next_of_kin_2_address: driver.next_of_kin_2_address ?? "",
+          next_of_kin_2_nida: driver.next_of_kin_2_nida ?? "",
+          next_of_kin_2_photo_url: driver.next_of_kin_2_photo_url ?? "",
           status: driver.status,
           notes: driver.user_notes ?? "",
         });
@@ -869,12 +885,21 @@ function DriverDialog({ open, onOpenChange, driver, onSaved, existingDrivers = [
         nida_number: form.nida_number.trim() || null,
         other_id_type: form.other_id_number.trim() ? form.other_id_type : null,
         other_id_number: form.other_id_number.trim() || null,
+        residential_address: form.residential_address.trim() || null,
+        address: form.residential_address.trim() || null,
         photo_url: driverPhotoUrl,
         next_of_kin_name: form.next_of_kin_name.trim() || null,
         next_of_kin_relation: form.next_of_kin_name.trim() ? form.next_of_kin_relation : null,
         next_of_kin_phone: form.next_of_kin_phone.trim() || null,
+        next_of_kin_address: form.next_of_kin_address.trim() || null,
         next_of_kin_nida: form.next_of_kin_nida.trim() || null,
         next_of_kin_photo_url: nokPhotoUrl,
+        next_of_kin_2_name: form.next_of_kin_2_name.trim() || null,
+        next_of_kin_2_relation: form.next_of_kin_2_name.trim() ? form.next_of_kin_2_relation : null,
+        next_of_kin_2_phone: form.next_of_kin_2_phone.trim() || null,
+        next_of_kin_2_address: form.next_of_kin_2_address.trim() || null,
+        next_of_kin_2_nida: form.next_of_kin_2_nida.trim() || null,
+        next_of_kin_2_photo_url: driver?.next_of_kin_2_photo_url || null,
         status: form.status,
         user_notes: form.notes.trim() || null,
       });
@@ -1032,6 +1057,16 @@ function DriverDialog({ open, onOpenChange, driver, onSaved, existingDrivers = [
             </div>
 
             <div className="space-y-1.5 sm:col-span-2">
+              <Label>Driver Residential / Physical Address</Label>
+              <Input
+                value={form.residential_address}
+                onChange={(e) => setForm({ ...form, residential_address: e.target.value })}
+                placeholder="e.g. Mbagala Kuu, Plot 42, Dar es Salaam / Dodoma Depot"
+              />
+              <p className="text-[10px] text-muted-foreground">Permanent residence, street, house number or home village for HR & emergency filing</p>
+            </div>
+
+            <div className="space-y-1.5 sm:col-span-2">
               <div className="flex items-center justify-between">
                 <Label>Licence Class (Tanzania)</Label>
                 {form.licence_class && (
@@ -1163,86 +1198,170 @@ function DriverDialog({ open, onOpenChange, driver, onSaved, existingDrivers = [
             </div>
           </div>
 
-          {/* Next of Kin Information Section */}
-          <div className="rounded-xl border border-rose-500/20 bg-rose-500/5 p-4 space-y-3">
-            <div className="flex items-center justify-between">
+          {/* Next of Kin Information Section (Dual NOK with Physical Addresses) */}
+          <div className="rounded-xl border border-rose-500/20 bg-rose-500/5 p-4 space-y-4">
+            <div className="flex items-center justify-between border-b border-rose-500/10 pb-2">
               <h4 className="text-sm font-semibold text-foreground flex items-center gap-2">
-                <HeartHandshake className="h-4 w-4 text-rose-500" /> Next of Kin Emergency Information
+                <HeartHandshake className="h-4 w-4 text-rose-500" /> Next of Kin Contacts (Two Emergency Contacts Required)
               </h4>
-              <span className="text-[10px] text-muted-foreground uppercase font-semibold">Emergency Contact</span>
+              <span className="text-[10px] text-muted-foreground uppercase font-semibold">Dual Emergency KYC</span>
             </div>
 
-            <div className="flex items-center gap-4 p-2.5 rounded-lg border border-border bg-background">
-              <div className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-full border border-border bg-muted">
-                {nokPhotoPreview ? (
-                  <img src={nokPhotoPreview} alt="Next of Kin Preview" className="h-full w-full object-cover" />
-                ) : (
-                  <CoverImage
-                    value={form.next_of_kin_photo_url || driver?.next_of_kin_photo_url}
-                    alt={form.next_of_kin_name || "Next of Kin"}
-                    className="h-full w-full object-cover"
-                    fallback={<User className="h-6 w-6 text-muted-foreground" />}
-                  />
-                )}
+            {/* Next of Kin 1 (Primary) */}
+            <div className="space-y-3 rounded-lg border border-rose-500/10 bg-background/60 p-3">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-rose-600 flex items-center gap-1.5">
+                  <User className="h-3.5 w-3.5" /> Next of Kin 1 (Primary Emergency Contact) *
+                </span>
+                <span className="text-[10px] bg-rose-500/10 text-rose-600 px-2 py-0.5 rounded font-medium">Primary</span>
               </div>
-              <div>
-                <Label className="text-xs font-semibold">Next of Kin Photo</Label>
-                <div className="flex items-center gap-2 mt-0.5">
-                  <label className="flex cursor-pointer items-center gap-1.5 rounded border border-input bg-muted/40 px-2.5 py-1 text-xs hover:bg-accent">
-                    <Upload className="h-3 w-3" />
-                    <span>{nokPhotoFile ? nokPhotoFile.name : "Attach photo"}</span>
-                    <input
-                      type="file"
-                      accept="image/*"
-                      className="hidden"
-                      onChange={(e) => onNokPhotoSelected(e.target.files?.[0] ?? null)}
+
+              <div className="flex items-center gap-4 p-2 rounded-md border border-border bg-background">
+                <div className="flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-full border border-border bg-muted">
+                  {nokPhotoPreview ? (
+                    <img src={nokPhotoPreview} alt="Next of Kin Preview" className="h-full w-full object-cover" />
+                  ) : (
+                    <CoverImage
+                      value={form.next_of_kin_photo_url || driver?.next_of_kin_photo_url}
+                      alt={form.next_of_kin_name || "Next of Kin"}
+                      className="h-full w-full object-cover"
+                      fallback={<User className="h-5 w-5 text-muted-foreground" />}
                     />
-                  </label>
+                  )}
+                </div>
+                <div>
+                  <Label className="text-[11px] font-semibold">Next of Kin 1 Photo</Label>
+                  <div className="flex items-center gap-2 mt-0.5">
+                    <label className="flex cursor-pointer items-center gap-1.5 rounded border border-input bg-muted/40 px-2 py-0.5 text-xs hover:bg-accent">
+                      <Upload className="h-3 w-3" />
+                      <span>{nokPhotoFile ? nokPhotoFile.name : "Attach photo"}</span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        className="hidden"
+                        onChange={(e) => onNokPhotoSelected(e.target.files?.[0] ?? null)}
+                      />
+                    </label>
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="space-y-1">
+                  <Label className="text-xs">Full Name *</Label>
+                  <Input
+                    value={form.next_of_kin_name}
+                    onChange={(e) => setForm({ ...form, next_of_kin_name: e.target.value })}
+                    placeholder="e.g. Rehema Said Bakari"
+                    className="h-9 text-sm"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <Label className="text-xs">Relationship</Label>
+                  <Select value={form.next_of_kin_relation} onValueChange={(v) => setForm({ ...form, next_of_kin_relation: v })}>
+                    <SelectTrigger className="h-9 text-xs"><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      {NOK_RELATIONS.map((r) => (
+                        <SelectItem key={r} value={r}>{r}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+
+                <div className="space-y-1">
+                  <Label className="text-xs">Phone Number *</Label>
+                  <Input
+                    value={form.next_of_kin_phone}
+                    onChange={(e) => setForm({ ...form, next_of_kin_phone: e.target.value })}
+                    placeholder="e.g. +255 754 112 233"
+                    className="h-9 text-sm"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <Label className="text-xs">NIDA Number</Label>
+                  <Input
+                    value={form.next_of_kin_nida}
+                    onChange={(e) => setForm({ ...form, next_of_kin_nida: e.target.value })}
+                    placeholder="e.g. 19900820-21345-00002-18"
+                    className="h-9 text-sm font-mono"
+                  />
+                </div>
+
+                <div className="space-y-1 sm:col-span-2">
+                  <Label className="text-xs">Physical / Residential Address *</Label>
+                  <Input
+                    value={form.next_of_kin_address}
+                    onChange={(e) => setForm({ ...form, next_of_kin_address: e.target.value })}
+                    placeholder="e.g. House No. 12B, Mbezi Beach, Kinondoni, Dar es Salaam"
+                    className="h-9 text-sm"
+                  />
                 </div>
               </div>
             </div>
 
-            <div className="grid gap-3 sm:grid-cols-2">
-              <div className="space-y-1.5">
-                <Label className="text-xs">Next of Kin Full Name *</Label>
-                <Input
-                  value={form.next_of_kin_name}
-                  onChange={(e) => setForm({ ...form, next_of_kin_name: e.target.value })}
-                  placeholder="e.g. Rehema Said Bakari"
-                  className="h-9 text-sm"
-                />
+            {/* Next of Kin 2 (Secondary) */}
+            <div className="space-y-3 rounded-lg border border-border bg-background/60 p-3">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-foreground flex items-center gap-1.5">
+                  <User className="h-3.5 w-3.5 text-muted-foreground" /> Next of Kin 2 (Secondary Emergency Contact)
+                </span>
+                <span className="text-[10px] bg-muted text-muted-foreground px-2 py-0.5 rounded font-medium">Alternative</span>
               </div>
 
-              <div className="space-y-1.5">
-                <Label className="text-xs">Relationship</Label>
-                <Select value={form.next_of_kin_relation} onValueChange={(v) => setForm({ ...form, next_of_kin_relation: v })}>
-                  <SelectTrigger className="h-9 text-xs"><SelectValue /></SelectTrigger>
-                  <SelectContent>
-                    {NOK_RELATIONS.map((r) => (
-                      <SelectItem key={r} value={r}>{r}</SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="space-y-1">
+                  <Label className="text-xs">Full Name</Label>
+                  <Input
+                    value={form.next_of_kin_2_name}
+                    onChange={(e) => setForm({ ...form, next_of_kin_2_name: e.target.value })}
+                    placeholder="e.g. Juma Said Bakari"
+                    className="h-9 text-sm"
+                  />
+                </div>
 
-              <div className="space-y-1.5">
-                <Label className="text-xs">Next of Kin Phone Number *</Label>
-                <Input
-                  value={form.next_of_kin_phone}
-                  onChange={(e) => setForm({ ...form, next_of_kin_phone: e.target.value })}
-                  placeholder="e.g. +255 754 112 233"
-                  className="h-9 text-sm"
-                />
-              </div>
+                <div className="space-y-1">
+                  <Label className="text-xs">Relationship</Label>
+                  <Select value={form.next_of_kin_2_relation} onValueChange={(v) => setForm({ ...form, next_of_kin_2_relation: v })}>
+                    <SelectTrigger className="h-9 text-xs"><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      {NOK_RELATIONS.map((r) => (
+                        <SelectItem key={r} value={r}>{r}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
 
-              <div className="space-y-1.5">
-                <Label className="text-xs">Next of Kin NIDA Number</Label>
-                <Input
-                  value={form.next_of_kin_nida}
-                  onChange={(e) => setForm({ ...form, next_of_kin_nida: e.target.value })}
-                  placeholder="e.g. 19900820-21345-00002-18"
-                  className="h-9 text-sm font-mono"
-                />
+                <div className="space-y-1">
+                  <Label className="text-xs">Phone Number</Label>
+                  <Input
+                    value={form.next_of_kin_2_phone}
+                    onChange={(e) => setForm({ ...form, next_of_kin_2_phone: e.target.value })}
+                    placeholder="e.g. +255 784 990 112"
+                    className="h-9 text-sm"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <Label className="text-xs">NIDA Number</Label>
+                  <Input
+                    value={form.next_of_kin_2_nida}
+                    onChange={(e) => setForm({ ...form, next_of_kin_2_nida: e.target.value })}
+                    placeholder="e.g. 19930412-32110-00003-22"
+                    className="h-9 text-sm font-mono"
+                  />
+                </div>
+
+                <div className="space-y-1 sm:col-span-2">
+                  <Label className="text-xs">Physical / Residential Address</Label>
+                  <Input
+                    value={form.next_of_kin_2_address}
+                    onChange={(e) => setForm({ ...form, next_of_kin_2_address: e.target.value })}
+                    placeholder="e.g. Plot 88, Kijichi, Temeke, Dar es Salaam"
+                    className="h-9 text-sm"
+                  />
+                </div>
               </div>
             </div>
           </div>
@@ -1292,63 +1411,102 @@ function NextOfKinModal({
         </DialogHeader>
 
         <div className="space-y-4 pt-2">
-          <div className="flex items-center gap-4 p-3 rounded-xl border border-border bg-muted/30">
-            <div className="flex h-16 w-16 shrink-0 items-center justify-center overflow-hidden rounded-full border border-border bg-muted">
-              <CoverImage
-                value={driver.next_of_kin_photo_url}
-                alt={driver.next_of_kin_name || "Next of Kin"}
-                className="h-full w-full object-cover"
-                fallback={<User className="h-8 w-8 text-muted-foreground" />}
-              />
-            </div>
-            <div>
-              <div className="text-base font-bold text-foreground">{driver.next_of_kin_name || "—"}</div>
-              <div className="text-xs text-muted-foreground flex items-center gap-1.5">
-                <span>Relationship:</span>
-                <span className="font-semibold text-foreground rounded bg-primary/10 text-primary px-1.5 py-0.2">
-                  {driver.next_of_kin_relation || "Next of Kin"}
-                </span>
+          {/* Driver Residential Address Banner */}
+          {(driver.residential_address || driver.address) && (
+            <div className="rounded-lg border border-primary/20 bg-primary/5 p-2.5 text-xs flex items-start gap-2">
+              <MapPin className="h-4 w-4 text-primary shrink-0 mt-0.5" />
+              <div>
+                <span className="font-semibold text-foreground">Driver Permanent Residence:</span>
+                <p className="text-muted-foreground">{driver.residential_address || driver.address}</p>
               </div>
-              <div className="text-xs text-muted-foreground mt-0.5">
-                Driver: <span className="font-medium text-foreground">{driver.full_name}</span>
+            </div>
+          )}
+
+          {/* Next of Kin 1 (Primary) */}
+          <div className="rounded-xl border border-rose-500/20 bg-rose-500/5 p-3.5 space-y-3">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold text-rose-600 uppercase flex items-center gap-1.5">
+                <User className="h-3.5 w-3.5" /> Next of Kin 1 (Primary)
+              </span>
+              <span className="text-[10px] bg-rose-500/10 text-rose-600 px-2 py-0.5 rounded font-semibold">
+                {driver.next_of_kin_relation || "Next of Kin"}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-3">
+              <div className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-full border border-border bg-muted">
+                <CoverImage
+                  value={driver.next_of_kin_photo_url}
+                  alt={driver.next_of_kin_name || "Next of Kin"}
+                  className="h-full w-full object-cover"
+                  fallback={<User className="h-6 w-6 text-muted-foreground" />}
+                />
+              </div>
+              <div>
+                <div className="text-sm font-bold text-foreground">{driver.next_of_kin_name || "—"}</div>
+                {driver.next_of_kin_phone ? (
+                  <a
+                    href={`tel:${driver.next_of_kin_phone}`}
+                    className="font-bold text-primary hover:underline flex items-center gap-1 text-xs"
+                  >
+                    <Phone className="h-3 w-3" /> {driver.next_of_kin_phone}
+                  </a>
+                ) : (
+                  <span className="text-xs text-muted-foreground">No phone recorded</span>
+                )}
+              </div>
+            </div>
+
+            <div className="space-y-1 text-xs pt-1 border-t border-rose-500/10">
+              <div className="flex justify-between">
+                <span className="text-muted-foreground">NIDA Number:</span>
+                <span className="font-mono font-medium">{driver.next_of_kin_nida || "Not recorded"}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-muted-foreground">Address:</span>
+                <span className="font-medium text-right max-w-[200px]">{driver.next_of_kin_address || "Not recorded"}</span>
               </div>
             </div>
           </div>
 
-          <div className="space-y-2.5 rounded-lg border border-border bg-card p-3.5 text-sm">
-            <div className="flex justify-between items-center py-1 border-b border-border">
-              <span className="text-xs text-muted-foreground flex items-center gap-1">
-                <Phone className="h-3.5 w-3.5 text-primary" /> Phone Number:
+          {/* Next of Kin 2 (Secondary) */}
+          <div className="rounded-xl border border-border bg-card p-3.5 space-y-3">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold text-foreground uppercase flex items-center gap-1.5">
+                <User className="h-3.5 w-3.5 text-muted-foreground" /> Next of Kin 2 (Alternative)
               </span>
-              {driver.next_of_kin_phone ? (
-                <a
-                  href={`tel:${driver.next_of_kin_phone}`}
-                  className="font-bold text-primary hover:underline flex items-center gap-1"
-                >
-                  {driver.next_of_kin_phone}
-                </a>
-              ) : (
-                <span className="text-muted-foreground">—</span>
-              )}
-            </div>
-
-            <div className="flex justify-between items-center py-1 border-b border-border">
-              <span className="text-xs text-muted-foreground flex items-center gap-1">
-                <Shield className="h-3.5 w-3.5 text-primary" /> NIDA Number:
-              </span>
-              <span className="font-mono font-medium text-xs text-foreground">
-                {driver.next_of_kin_nida || "Not recorded"}
+              <span className="text-[10px] bg-muted text-muted-foreground px-2 py-0.5 rounded font-semibold">
+                {driver.next_of_kin_2_relation || "Alternative Contact"}
               </span>
             </div>
 
-            <div className="flex justify-between items-center py-1">
-              <span className="text-xs text-muted-foreground flex items-center gap-1">
-                <User className="h-3.5 w-3.5 text-primary" /> Driver Contact:
-              </span>
-              <span className="font-medium text-foreground text-xs">
-                {driver.phone || "—"}
-              </span>
-            </div>
+            {driver.next_of_kin_2_name ? (
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <div className="text-sm font-bold text-foreground">{driver.next_of_kin_2_name}</div>
+                  {driver.next_of_kin_2_phone && (
+                    <a
+                      href={`tel:${driver.next_of_kin_2_phone}`}
+                      className="font-bold text-primary hover:underline flex items-center gap-1 text-xs"
+                    >
+                      <Phone className="h-3 w-3" /> {driver.next_of_kin_2_phone}
+                    </a>
+                  )}
+                </div>
+                <div className="space-y-1 text-xs pt-1 border-t border-border">
+                  <div className="flex justify-between">
+                    <span className="text-muted-foreground">NIDA Number:</span>
+                    <span className="font-mono font-medium">{driver.next_of_kin_2_nida || "Not recorded"}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-muted-foreground">Address:</span>
+                    <span className="font-medium text-right max-w-[200px]">{driver.next_of_kin_2_address || "Not recorded"}</span>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <p className="text-xs text-muted-foreground italic">No secondary next of kin registered.</p>
+            )}
           </div>
         </div>
 
@@ -1623,35 +1781,50 @@ function DriverDetailModal({
                   {driver.other_id_number || "Not recorded"}
                 </div>
               </div>
+
+              {(driver.residential_address || driver.address) && (
+                <div className="p-3 rounded-lg border border-primary/20 bg-primary/5 space-y-1 sm:col-span-2">
+                  <span className="text-xs text-primary uppercase font-bold flex items-center gap-1">
+                    <MapPin className="h-3.5 w-3.5" /> Driver Permanent Residence / Address
+                  </span>
+                  <div className="font-medium text-xs text-foreground">
+                    {driver.residential_address || driver.address}
+                  </div>
+                </div>
+              )}
             </div>
           </div>
 
-          {/* Next of Kin Emergency Profile */}
+          {/* Next of Kin Emergency Profile (Dual NOK) */}
           <div className="rounded-xl border border-rose-500/20 bg-rose-500/5 p-4 space-y-3">
             <div className="flex items-center justify-between">
               <h4 className="text-sm font-semibold text-foreground flex items-center gap-2">
-                <HeartHandshake className="h-4 w-4 text-rose-500" /> Next of Kin (Emergency Contact)
+                <HeartHandshake className="h-4 w-4 text-rose-500" /> Next of Kin Contacts (Emergency KYC)
               </h4>
-              {driver.next_of_kin_name && (
-                <span className="text-[10px] uppercase font-bold text-rose-600 bg-rose-500/10 px-2 py-0.5 rounded">
-                  {driver.next_of_kin_relation || "Emergency Contact"}
-                </span>
-              )}
+              <span className="text-[10px] uppercase font-bold text-rose-600 bg-rose-500/10 px-2 py-0.5 rounded">
+                Dual Contacts
+              </span>
             </div>
 
+            {/* NOK 1 */}
             {driver.next_of_kin_name ? (
-              <div className="flex items-center gap-4 p-3 rounded-lg border border-border bg-background">
-                <div className="flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-full border border-border bg-muted">
+              <div className="flex items-start gap-4 p-3 rounded-lg border border-border bg-background">
+                <div className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-full border border-border bg-muted">
                   <CoverImage
                     value={driver.next_of_kin_photo_url}
                     alt={driver.next_of_kin_name}
                     className="h-full w-full object-cover"
-                    fallback={<User className="h-7 w-7 text-muted-foreground" />}
+                    fallback={<User className="h-6 w-6 text-muted-foreground" />}
                   />
                 </div>
-                <div className="space-y-1 flex-1">
-                  <div className="font-bold text-foreground text-sm">{driver.next_of_kin_name}</div>
-                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+                <div className="space-y-1.5 flex-1">
+                  <div className="flex items-center justify-between">
+                    <div className="font-bold text-foreground text-sm">{driver.next_of_kin_name}</div>
+                    <span className="text-[10px] bg-rose-500/10 text-rose-600 px-1.5 py-0.5 rounded font-semibold">
+                      Primary ({driver.next_of_kin_relation || "Next of Kin"})
+                    </span>
+                  </div>
+                  <div className="grid gap-1 sm:grid-cols-2 text-xs text-muted-foreground">
                     {driver.next_of_kin_phone && (
                       <span className="flex items-center gap-1">
                         <Phone className="h-3 w-3 text-primary" />
@@ -1665,12 +1838,56 @@ function DriverDetailModal({
                         NIDA: {driver.next_of_kin_nida}
                       </span>
                     )}
+                    {driver.next_of_kin_address && (
+                      <span className="sm:col-span-2 flex items-center gap-1 text-[11px]">
+                        <MapPin className="h-3 w-3 text-muted-foreground shrink-0" />
+                        Address: {driver.next_of_kin_address}
+                      </span>
+                    )}
                   </div>
                 </div>
               </div>
             ) : (
               <div className="text-xs text-muted-foreground italic p-2">
-                No next of kin recorded. You can register emergency contacts by editing this driver.
+                No primary next of kin recorded.
+              </div>
+            )}
+
+            {/* NOK 2 */}
+            {driver.next_of_kin_2_name && (
+              <div className="flex items-start gap-4 p-3 rounded-lg border border-border bg-background">
+                <div className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-full border border-border bg-muted">
+                  <User className="h-6 w-6 text-muted-foreground" />
+                </div>
+                <div className="space-y-1.5 flex-1">
+                  <div className="flex items-center justify-between">
+                    <div className="font-bold text-foreground text-sm">{driver.next_of_kin_2_name}</div>
+                    <span className="text-[10px] bg-muted text-muted-foreground px-1.5 py-0.5 rounded font-semibold">
+                      Alternative ({driver.next_of_kin_2_relation || "Secondary"})
+                    </span>
+                  </div>
+                  <div className="grid gap-1 sm:grid-cols-2 text-xs text-muted-foreground">
+                    {driver.next_of_kin_2_phone && (
+                      <span className="flex items-center gap-1">
+                        <Phone className="h-3 w-3 text-primary" />
+                        <a href={`tel:${driver.next_of_kin_2_phone}`} className="font-semibold text-primary hover:underline">
+                          {driver.next_of_kin_2_phone}
+                        </a>
+                      </span>
+                    )}
+                    {driver.next_of_kin_2_nida && (
+                      <span className="font-mono text-[11px]">
+                        NIDA: {driver.next_of_kin_2_nida}
+                      </span>
+                    )}
+                    {driver.next_of_kin_2_address && (
+                      <span className="sm:col-span-2 flex items-center gap-1 text-[11px]">
+                        <MapPin className="h-3 w-3 text-muted-foreground shrink-0" />
+                        Address: {driver.next_of_kin_2_address}
+                      </span>
+                    )}
+                  </div>
+                </div>
               </div>
             )}
           </div>
