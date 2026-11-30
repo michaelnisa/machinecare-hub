@@ -177,13 +177,30 @@ export function purgeLogistixwareMockData(orgId?: string | null): void {
 
   try {
     // 1. HR Mock Employees, Leaves, Probation, and Loans
+    const mockEmpIds = new Set(["emp-001", "emp-002", "emp-003", "emp-004", "emp-005", "emp-006", "emp-007", "emp-008"]);
+    const mockEmpNames = new Set([
+      "Farida A. Mwaimu",
+      "Rashid S. Mwinyi",
+      "Mwajuma Seif",
+      "Godson Nyiti",
+      "Ernest Mkongo",
+      "Christopher Mtwoye",
+      "Jumanne Khalfan",
+      "Beatrice Lema",
+      "Mock Farida",
+    ]);
+    const mockLeaveAppIds = new Set(["lapp-001", "lapp-002", "lv-app-001", "lv-app-002"]);
+    const mockProbationIds = new Set(["prb-001", "prb-002"]);
+    const mockLoanIds = new Set(["loan-001", "loan-002"]);
+    const mockBalIds = new Set(["lb-001", "lb-002", "lb-003", "lb-004", "lb-005", "lb-006", "lb-007", "lb-008"]);
+
     const hrEmpKey = `mc_hr_employees_${targetOrgId}`;
     const rawEmp = localStorage.getItem(hrEmpKey);
     if (rawEmp) {
       try {
         const list = JSON.parse(rawEmp);
         if (Array.isArray(list)) {
-          const cleaned = list.filter((e: any) => !String(e.id || "").startsWith("emp-00") && !String(e.employee_id || "").startsWith("EMP-00"));
+          const cleaned = list.filter((e: any) => !mockEmpIds.has(e.id) && !mockEmpNames.has(e.full_name));
           localStorage.setItem(hrEmpKey, JSON.stringify(cleaned));
         }
       } catch (_) {
@@ -200,10 +217,9 @@ export function purgeLogistixwareMockData(orgId?: string | null): void {
           if (Array.isArray(list)) {
             const cleaned = list.filter(
               (b: any) =>
+                !mockBalIds.has(b.id) &&
                 !String(b.id || "").startsWith("lv-bal-") &&
-                !String(b.id || "").startsWith("lb-00") &&
-                !String(b.id || "").startsWith("lb-0") &&
-                !String(b.employee_id || "").startsWith("EMP-00")
+                !mockEmpNames.has(b.employee_name)
             );
             localStorage.setItem(key, JSON.stringify(cleaned));
           }
@@ -222,12 +238,10 @@ export function purgeLogistixwareMockData(orgId?: string | null): void {
           if (Array.isArray(list)) {
             const cleaned = list.filter(
               (a: any) =>
+                !mockLeaveAppIds.has(a.id) &&
                 !String(a.id || "").startsWith("lv-app-") &&
-                !String(a.id || "").startsWith("lapp-00") &&
-                !String(a.id || "").startsWith("la-00") &&
-                !String(a.application_number || "").startsWith("LAPP-2026-00") &&
-                !String(a.employee_id || "").startsWith("EMP-00") &&
-                !String(a.employee_id || "").startsWith("DRV-00")
+                !(a.id === "lapp-001" && a.employee_name === "Ally Uledi") &&
+                !(a.id === "lapp-002" && a.employee_name === "Mwajuma Seif")
             );
             localStorage.setItem(key, JSON.stringify(cleaned));
           }
@@ -237,33 +251,46 @@ export function purgeLogistixwareMockData(orgId?: string | null): void {
       }
     });
 
-    const hrPrbKey = `mc_probation_evaluations_${targetOrgId}`;
-    const rawPrb = localStorage.getItem(hrPrbKey);
-    if (rawPrb) {
-      try {
-        const list = JSON.parse(rawPrb);
-        if (Array.isArray(list)) {
-          const cleaned = list.filter((p: any) => !String(p.id || "").startsWith("prb-00") && !String(p.evaluation_number || "").startsWith("PRB-2026-00"));
-          localStorage.setItem(hrPrbKey, JSON.stringify(cleaned));
+    const hrPrbKeys = [`mc_probation_evaluations_${targetOrgId}`, `mc_hr_probations_${targetOrgId}`];
+    hrPrbKeys.forEach((key) => {
+      const rawPrb = localStorage.getItem(key);
+      if (rawPrb) {
+        try {
+          const list = JSON.parse(rawPrb);
+          if (Array.isArray(list)) {
+            const cleaned = list.filter(
+              (p: any) =>
+                !mockProbationIds.has(p.id) &&
+                !(p.id === "prb-001" && p.employee_name === "Kelvin M. Mwita")
+            );
+            localStorage.setItem(key, JSON.stringify(cleaned));
+          }
+        } catch (_) {
+          localStorage.removeItem(key);
         }
-      } catch (_) {
-        localStorage.removeItem(hrPrbKey);
       }
-    }
+    });
 
-    const hrLoanKey = `mc_staff_loans_${targetOrgId}`;
-    const rawLoan = localStorage.getItem(hrLoanKey);
-    if (rawLoan) {
-      try {
-        const list = JSON.parse(rawLoan);
-        if (Array.isArray(list)) {
-          const cleaned = list.filter((l: any) => !String(l.id || "").startsWith("loan-00") && !String(l.loan_reference || "").startsWith("LN-2026-00"));
-          localStorage.setItem(hrLoanKey, JSON.stringify(cleaned));
+    const hrLoanKeys = [`mc_staff_loans_${targetOrgId}`, `mc_hr_loans_${targetOrgId}`];
+    hrLoanKeys.forEach((key) => {
+      const rawLoan = localStorage.getItem(key);
+      if (rawLoan) {
+        try {
+          const list = JSON.parse(rawLoan);
+          if (Array.isArray(list)) {
+            const cleaned = list.filter(
+              (l: any) =>
+                !mockLoanIds.has(l.id) &&
+                !(l.id === "loan-001" && l.employee_name === "Ally Uledi") &&
+                !(l.id === "loan-002" && l.employee_name === "Godson Nyiti")
+            );
+            localStorage.setItem(key, JSON.stringify(cleaned));
+          }
+        } catch (_) {
+          localStorage.removeItem(key);
         }
-      } catch (_) {
-        localStorage.removeItem(hrLoanKey);
       }
-    }
+    });
 
     // 2. Finance Payroll Workers and Overtime
     const payrollWorkersKey = `mc_staff_workers_${targetOrgId}`;
@@ -272,7 +299,7 @@ export function purgeLogistixwareMockData(orgId?: string | null): void {
       try {
         const list = JSON.parse(rawWorkers);
         if (Array.isArray(list)) {
-          const cleaned = list.filter((w: any) => !String(w.id || "").startsWith("w-00") && !String(w.employee_id || "").startsWith("EMP-010"));
+          const cleaned = list.filter((w: any) => !String(w.id || "").startsWith("w-00") && w.id !== "w-010" && w.full_name !== "Kelvin M. Mwita");
           localStorage.setItem(payrollWorkersKey, JSON.stringify(cleaned));
         }
       } catch (_) {

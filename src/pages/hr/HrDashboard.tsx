@@ -451,19 +451,19 @@ export default function HrDashboard() {
     const newApp: LeaveApplication = {
       id: `lapp-${Date.now()}`,
       application_number: appNumber,
-      employee_id: leaveAppForm.employee_id || "EMP-001",
-      employee_name: leaveAppForm.employee_name,
-      department: leaveAppForm.department,
-      designation: leaveAppForm.designation,
+      employee_id: leaveAppForm.employee_id || `EMP-${Math.floor(100 + Math.random() * 900)}`,
+      employee_name: leaveAppForm.employee_name.trim(),
+      department: leaveAppForm.department || "Fleet Operations",
+      designation: leaveAppForm.designation || "Staff",
       leave_type: leaveAppForm.leave_type,
       start_date: leaveAppForm.start_date,
       end_date: leaveAppForm.end_date,
       number_of_days: Number(leaveAppForm.number_of_days),
-      reason_for_leave: leaveAppForm.reason_for_leave,
-      phone_number: leaveAppForm.phone_number,
-      email_address: leaveAppForm.email_address,
-      emergency_contact_name: leaveAppForm.emergency_contact_name,
-      emergency_contact_phone: leaveAppForm.emergency_contact_phone,
+      reason_for_leave: leaveAppForm.reason_for_leave.trim(),
+      phone_number: leaveAppForm.phone_number.trim(),
+      email_address: leaveAppForm.email_address.trim(),
+      emergency_contact_name: leaveAppForm.emergency_contact_name.trim(),
+      emergency_contact_phone: leaveAppForm.emergency_contact_phone.trim(),
       supervisor_approval: {
         supervisor_name: profile?.full_name || "Immediate Supervisor",
         status: "pending",
@@ -574,10 +574,10 @@ export default function HrDashboard() {
     const newPrb: ProbationEvaluation = {
       id: `prb-${Date.now()}`,
       evaluation_number: evalNum,
-      employee_id: probationForm.employee_id || "EMP-010",
-      employee_name: probationForm.employee_name,
-      job_title: probationForm.job_title,
-      department: probationForm.department,
+      employee_id: probationForm.employee_id || `EMP-${Math.floor(100 + Math.random() * 900)}`,
+      employee_name: probationForm.employee_name.trim(),
+      job_title: probationForm.job_title.trim() || "Staff",
+      department: probationForm.department || "Workshop & Engineering",
       probation_start_date: probationForm.probation_start_date,
       probation_end_date: probationForm.probation_end_date,
       section_2_self_assessment: {
@@ -638,19 +638,19 @@ export default function HrDashboard() {
     const newLoan: StaffLoanRecord = {
       id: `loan-${Date.now()}`,
       loan_reference: loanRef,
-      employee_id: loanForm.employee_id || "EMP-001",
-      employee_name: loanForm.employee_name,
-      department: loanForm.department,
-      designation: loanForm.designation,
+      employee_id: loanForm.employee_id || `EMP-${Math.floor(100 + Math.random() * 900)}`,
+      employee_name: loanForm.employee_name.trim(),
+      department: loanForm.department || "Fleet Operations",
+      designation: loanForm.designation || "Staff",
       basic_salary_tzs: Number(loanForm.basic_salary_tzs),
       loan_amount_tzs: Number(loanForm.loan_amount_tzs),
-      purpose_of_loan: loanForm.purpose_of_loan,
+      purpose_of_loan: loanForm.purpose_of_loan.trim(),
       repayment_period_months: Number(loanForm.repayment_period_months),
       monthly_deduction_tzs: monthlyDeduction,
       amount_repaid_tzs: 0,
       remaining_balance_tzs: Number(loanForm.loan_amount_tzs),
       payment_disbursement_channel: loanForm.payment_disbursement_channel,
-      bank_or_mobile_account: loanForm.bank_or_mobile_account,
+      bank_or_mobile_account: loanForm.bank_or_mobile_account.trim(),
       applicant_signature: loanForm.employee_name.split(" ")[0],
       applicant_date: new Date().toISOString().slice(0, 10),
       supervisor_name: profile?.full_name || "Department Head",
@@ -1176,10 +1176,26 @@ export default function HrDashboard() {
                     end_date: new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10),
                     number_of_days: 14,
                     reason_for_leave: "",
-                    phone_number: first.phone,
+                    phone_number: first.phone || "",
                     email_address: first.email || "",
                     emergency_contact_name: first.next_of_kin_1?.name || "",
                     emergency_contact_phone: first.next_of_kin_1?.phone || "",
+                  });
+                } else {
+                  setLeaveAppForm({
+                    employee_id: "",
+                    employee_name: "",
+                    department: "Fleet Operations",
+                    designation: "Heavy Commercial Driver",
+                    leave_type: "Annual leave",
+                    start_date: new Date().toISOString().slice(0, 10),
+                    end_date: new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10),
+                    number_of_days: 14,
+                    reason_for_leave: "",
+                    phone_number: "+255 ",
+                    email_address: "",
+                    emergency_contact_name: "",
+                    emergency_contact_phone: "",
                   });
                 }
                 setLeaveAppModalOpen(true);
@@ -1864,36 +1880,74 @@ export default function HrDashboard() {
 
           <form onSubmit={handleSubmitLeaveApp} className="space-y-4 pt-2">
             <div className="grid gap-3 sm:grid-cols-2">
+              {employees.length > 0 && (
+                <div className="space-y-1">
+                  <Label className="text-xs">Quick Select Registered Employee</Label>
+                  <Select
+                    value={leaveAppForm.employee_id}
+                    onValueChange={(val) => {
+                      const emp = employees.find((e) => e.employee_id === val);
+                      if (emp) {
+                        setLeaveAppForm((prev) => ({
+                          ...prev,
+                          employee_id: emp.employee_id,
+                          employee_name: emp.full_name,
+                          department: emp.department,
+                          designation: emp.designation,
+                          phone_number: emp.phone || prev.phone_number,
+                          email_address: emp.email || prev.email_address,
+                          emergency_contact_name: emp.next_of_kin_1?.name || prev.emergency_contact_name,
+                          emergency_contact_phone: emp.next_of_kin_1?.phone || prev.emergency_contact_phone,
+                        }));
+                      }
+                    }}
+                  >
+                    <SelectTrigger className="h-9 text-xs"><SelectValue placeholder="Select staff member..." /></SelectTrigger>
+                    <SelectContent>
+                      {employees.map((e) => (
+                        <SelectItem key={e.id} value={e.employee_id}>
+                          {e.full_name} ({e.employee_id})
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              )}
+
               <div className="space-y-1">
-                <Label className="text-xs">Select Employee *</Label>
+                <Label className="text-xs">Employee Full Name *</Label>
+                <Input
+                  value={leaveAppForm.employee_name}
+                  onChange={(e) => setLeaveAppForm({ ...leaveAppForm, employee_name: e.target.value })}
+                  placeholder="e.g. Ally Uledi"
+                  className="h-9 text-xs"
+                  required
+                />
+              </div>
+
+              <div className="space-y-1">
+                <Label className="text-xs">Department</Label>
                 <Select
-                  value={leaveAppForm.employee_id}
-                  onValueChange={(val) => {
-                    const emp = employees.find((e) => e.employee_id === val);
-                    if (emp) {
-                      setLeaveAppForm((prev) => ({
-                        ...prev,
-                        employee_id: emp.employee_id,
-                        employee_name: emp.full_name,
-                        department: emp.department,
-                        designation: emp.designation,
-                        phone_number: emp.phone,
-                        email_address: emp.email || "",
-                        emergency_contact_name: emp.next_of_kin_1?.name || "",
-                        emergency_contact_phone: emp.next_of_kin_1?.phone || "",
-                      }));
-                    }
-                  }}
+                  value={leaveAppForm.department}
+                  onValueChange={(v) => setLeaveAppForm({ ...leaveAppForm, department: v })}
                 >
                   <SelectTrigger className="h-9 text-xs"><SelectValue /></SelectTrigger>
                   <SelectContent>
-                    {employees.map((e) => (
-                      <SelectItem key={e.id} value={e.employee_id}>
-                        {e.full_name} ({e.employee_id})
-                      </SelectItem>
+                    {DEPARTMENTS.map((d) => (
+                      <SelectItem key={d} value={d}>{d}</SelectItem>
                     ))}
                   </SelectContent>
                 </Select>
+              </div>
+
+              <div className="space-y-1">
+                <Label className="text-xs">Job Title / Designation</Label>
+                <Input
+                  value={leaveAppForm.designation}
+                  onChange={(e) => setLeaveAppForm({ ...leaveAppForm, designation: e.target.value })}
+                  placeholder="e.g. Heavy Commercial Driver"
+                  className="h-9 text-xs"
+                />
               </div>
 
               <div className="space-y-1">
@@ -2014,36 +2068,62 @@ export default function HrDashboard() {
             <div className="p-3 bg-muted/30 rounded-lg space-y-2 border">
               <span className="font-bold text-foreground uppercase">Section 1: Employee Details</span>
               <div className="grid gap-2 sm:grid-cols-2">
+                {employees.length > 0 && (
+                  <div>
+                    <Label className="text-[11px]">Quick Select Registered Employee</Label>
+                    <Select
+                      value={probationForm.employee_id}
+                      onValueChange={(val) => {
+                        const emp = employees.find((e) => e.employee_id === val);
+                        if (emp) {
+                          setProbationForm((prev) => ({
+                            ...prev,
+                            employee_id: emp.employee_id,
+                            employee_name: emp.full_name,
+                            job_title: emp.designation,
+                            department: emp.department,
+                          }));
+                        }
+                      }}
+                    >
+                      <SelectTrigger className="h-8 text-xs"><SelectValue placeholder="Select staff..." /></SelectTrigger>
+                      <SelectContent>
+                        {employees.map((e) => (
+                          <SelectItem key={e.id} value={e.employee_id}>
+                            {e.full_name} ({e.employee_id})
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                )}
                 <div>
-                  <Label className="text-[11px]">Employee</Label>
-                  <Select
-                    value={probationForm.employee_id}
-                    onValueChange={(val) => {
-                      const emp = employees.find((e) => e.employee_id === val);
-                      if (emp) {
-                        setProbationForm((prev) => ({
-                          ...prev,
-                          employee_id: emp.employee_id,
-                          employee_name: emp.full_name,
-                          job_title: emp.designation,
-                          department: emp.department,
-                        }));
-                      }
-                    }}
-                  >
-                    <SelectTrigger className="h-8 text-xs"><SelectValue /></SelectTrigger>
-                    <SelectContent>
-                      {employees.map((e) => (
-                        <SelectItem key={e.id} value={e.employee_id}>
-                          {e.full_name} ({e.employee_id})
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
+                  <Label className="text-[11px]">Employee Full Name *</Label>
+                  <Input
+                    value={probationForm.employee_name}
+                    onChange={(e) => setProbationForm({ ...probationForm, employee_name: e.target.value })}
+                    placeholder="Full name of employee"
+                    className="h-8 text-xs"
+                    required
+                  />
                 </div>
                 <div>
                   <Label className="text-[11px]">Job Title</Label>
                   <Input value={probationForm.job_title} onChange={(e) => setProbationForm({ ...probationForm, job_title: e.target.value })} className="h-8 text-xs" />
+                </div>
+                <div>
+                  <Label className="text-[11px]">Department</Label>
+                  <Select
+                    value={probationForm.department}
+                    onValueChange={(v) => setProbationForm({ ...probationForm, department: v })}
+                  >
+                    <SelectTrigger className="h-8 text-xs"><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      {DEPARTMENTS.map((d) => (
+                        <SelectItem key={d} value={d}>{d}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
                 </div>
               </div>
             </div>
@@ -2168,34 +2248,47 @@ export default function HrDashboard() {
           </DialogHeader>
 
           <form onSubmit={handleSubmitLoan} className="space-y-4 pt-2">
-            <div className="space-y-2">
-              <Label className="text-xs">Employee</Label>
-              <Select
-                value={loanForm.employee_id}
-                onValueChange={(val) => {
-                  const emp = employees.find((e) => e.employee_id === val);
-                  if (emp) {
-                    setLoanForm((prev) => ({
-                      ...prev,
-                      employee_id: emp.employee_id,
-                      employee_name: emp.full_name,
-                      department: emp.department,
-                      designation: emp.designation,
-                      basic_salary_tzs: emp.base_salary_tzs,
-                      bank_or_mobile_account: emp.mobile_money_no || emp.phone,
-                    }));
-                  }
-                }}
-              >
-                <SelectTrigger className="h-9 text-xs"><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  {employees.map((e) => (
-                    <SelectItem key={e.id} value={e.employee_id}>
-                      {e.full_name} ({e.employee_id})
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+            {employees.length > 0 && (
+              <div className="space-y-1">
+                <Label className="text-xs">Quick Select Registered Employee</Label>
+                <Select
+                  value={loanForm.employee_id}
+                  onValueChange={(val) => {
+                    const emp = employees.find((e) => e.employee_id === val);
+                    if (emp) {
+                      setLoanForm((prev) => ({
+                        ...prev,
+                        employee_id: emp.employee_id,
+                        employee_name: emp.full_name,
+                        department: emp.department,
+                        designation: emp.designation,
+                        basic_salary_tzs: emp.base_salary_tzs,
+                        bank_or_mobile_account: emp.mobile_money_no || emp.phone,
+                      }));
+                    }
+                  }}
+                >
+                  <SelectTrigger className="h-9 text-xs"><SelectValue placeholder="Select staff..." /></SelectTrigger>
+                  <SelectContent>
+                    {employees.map((e) => (
+                      <SelectItem key={e.id} value={e.employee_id}>
+                        {e.full_name} ({e.employee_id})
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            )}
+
+            <div className="space-y-1">
+              <Label className="text-xs">Employee Full Name *</Label>
+              <Input
+                value={loanForm.employee_name}
+                onChange={(e) => setLoanForm({ ...loanForm, employee_name: e.target.value })}
+                placeholder="Full name of employee"
+                className="h-9 text-xs"
+                required
+              />
             </div>
 
             <div className="space-y-2">

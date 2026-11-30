@@ -356,6 +356,108 @@ describe("HR Department Service & Driver Registration Tests", () => {
       expect(employees.length).toBe(1);
       expect(employees[0].full_name).toBe("Real Driver");
     });
+
+    it("successfully persists and retrieves user-submitted leave applications, loans, and probations for Logistixware", () => {
+      // 1. Submit leave application
+      const userApp: hrService.LeaveApplication = {
+        id: `lapp-${Date.now()}`,
+        application_number: "LAPP-2026-001",
+        employee_id: "EMP-001",
+        employee_name: "Baraka Mwita",
+        department: "Fleet Operations",
+        designation: "Heavy Commercial Driver",
+        leave_type: "Annual leave",
+        start_date: "2026-12-01",
+        end_date: "2026-12-14",
+        number_of_days: 14,
+        reason_for_leave: "Annual leave with family",
+        phone_number: "+255 754 111 222",
+        email_address: "baraka@logistixware.co.tz",
+        emergency_contact_name: "Maria Mwita",
+        emergency_contact_phone: "+255 754 333 444",
+        supervisor_approval: { supervisor_name: "Supervisor", status: "pending" },
+        hr_approval: { hr_name: "HR Officer", status: "pending" },
+        status: "pending_supervisor",
+        created_at: new Date().toISOString(),
+      };
+
+      hrService.saveLeaveApplication(logistixOrgId, userApp);
+      const apps = hrService.getLeaveApplications(logistixOrgId);
+      expect(apps.length).toBe(1);
+      expect(apps[0].application_number).toBe("LAPP-2026-001");
+      expect(apps[0].employee_name).toBe("Baraka Mwita");
+
+      // 2. Submit staff loan
+      const userLoan: hrService.StaffLoanRecord = {
+        id: `loan-${Date.now()}`,
+        loan_reference: "LN-2026-001",
+        employee_id: "EMP-001",
+        employee_name: "Baraka Mwita",
+        department: "Fleet Operations",
+        designation: "Heavy Commercial Driver",
+        basic_salary_tzs: 850000,
+        loan_amount_tzs: 500000,
+        purpose_of_loan: "School fees advance",
+        repayment_period_months: 3,
+        monthly_deduction_tzs: 166667,
+        amount_repaid_tzs: 0,
+        remaining_balance_tzs: 500000,
+        payment_disbursement_channel: "mpesa",
+        bank_or_mobile_account: "+255 754 111 222",
+        status: "approved_active",
+        created_at: new Date().toISOString(),
+      };
+
+      hrService.saveStaffLoan(logistixOrgId, userLoan);
+      const loans = hrService.getStaffLoans(logistixOrgId);
+      expect(loans.length).toBe(1);
+      expect(loans[0].loan_reference).toBe("LN-2026-001");
+      expect(loans[0].employee_name).toBe("Baraka Mwita");
+
+      // 3. Submit probation evaluation
+      const userPrb: hrService.ProbationEvaluation = {
+        id: `prb-${Date.now()}`,
+        evaluation_number: "PRB-2026-001",
+        employee_id: "EMP-001",
+        employee_name: "Baraka Mwita",
+        job_title: "Heavy Commercial Driver",
+        department: "Fleet Operations",
+        probation_start_date: "2026-09-01",
+        probation_end_date: "2026-12-01",
+        section_2_self_assessment: {
+          key_achievements: "Completed all corridors safely.",
+          challenges_encountered: "None",
+        },
+        section_3_supervisor_evaluation: {
+          job_knowledge_rating: "Excellent",
+          quality_of_work_rating: "Excellent",
+          attendance_rating: "Excellent",
+          teamwork_rating: "Excellent",
+          recommendation: "Confirm Appointment (Permanent)",
+          supervisor_comments: "Excellent driver.",
+          supervisor_name: "Fleet Manager",
+          date: "2026-11-30",
+        },
+        section_4_hr_review: {
+          hr_officer_name: "HR Officer",
+          compliance_comments: "Passed probation.",
+          date: "2026-11-30",
+        },
+        section_5_ceo_approval: {
+          ceo_name: "CEO",
+          final_decision: "Approved",
+          ceo_comments: "Confirmed.",
+          date: "2026-11-30",
+        },
+        status: "confirmed_permanent",
+        created_at: new Date().toISOString(),
+      };
+
+      hrService.saveProbationEvaluation(logistixOrgId, userPrb);
+      const probations = hrService.getProbationEvaluations(logistixOrgId);
+      expect(probations.length).toBe(1);
+      expect(probations[0].evaluation_number).toBe("PRB-2026-001");
+    });
   });
 });
 

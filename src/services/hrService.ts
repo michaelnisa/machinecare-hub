@@ -822,6 +822,24 @@ export const DEFAULT_STAFF_LOANS: StaffLoanRecord[] = [
 // Data Access & Synchronization APIs
 // -------------------------------------------------------------
 
+export const MOCK_HR_EMP_IDS = new Set(["emp-001", "emp-002", "emp-003", "emp-004", "emp-005", "emp-006", "emp-007", "emp-008"]);
+export const MOCK_HR_EMP_NAMES = new Set([
+  "Farida A. Mwaimu",
+  "Rashid S. Mwinyi",
+  "Mwajuma Seif",
+  "Godson Nyiti",
+  "Ernest Mkongo",
+  "Christopher Mtwoye",
+  "Jumanne Khalfan",
+  "Beatrice Lema",
+  "Mock Farida",
+]);
+
+export const MOCK_LEAVE_APP_IDS = new Set(["lapp-001", "lapp-002", "lv-app-001", "lv-app-002"]);
+export const MOCK_PROBATION_IDS = new Set(["prb-001", "prb-002"]);
+export const MOCK_LOAN_IDS = new Set(["loan-001", "loan-002"]);
+export const MOCK_BAL_IDS = new Set(["lb-001", "lb-002", "lb-003", "lb-004", "lb-005", "lb-006", "lb-007", "lb-008"]);
+
 export function isLogistixwareOrg(orgId?: string | null): boolean {
   if (!orgId) return false;
   if (orgId === "df6b0c4b-e56b-4694-838a-0381eb480043") return true;
@@ -840,7 +858,7 @@ export function getHrEmployees(orgId: string): HrEmployee[] {
       if (Array.isArray(parsed)) {
         if (isLogistix) {
           const cleaned = parsed.filter(
-            (e: any) => !String(e.id || "").startsWith("emp-00") && !String(e.employee_id || "").startsWith("EMP-00")
+            (e: any) => !MOCK_HR_EMP_IDS.has(e.id) && !MOCK_HR_EMP_NAMES.has(e.full_name)
           );
           if (cleaned.length !== parsed.length) {
             localStorage.setItem(key, JSON.stringify(cleaned));
@@ -920,10 +938,9 @@ export function getLeaveBalances(orgId: string): LeaveBalanceRecord[] {
         if (isLogistix) {
           const cleaned = parsed.filter(
             (b: any) =>
+              !MOCK_BAL_IDS.has(b.id) &&
               !String(b.id || "").startsWith("lv-bal-") &&
-              !String(b.id || "").startsWith("lb-00") &&
-              !String(b.id || "").startsWith("lb-0") &&
-              !String(b.employee_id || "").startsWith("EMP-00")
+              !MOCK_HR_EMP_NAMES.has(b.employee_name)
           );
           // Sync with live registered employees in HR
           const liveEmployees = getHrEmployees(orgId);
@@ -1024,12 +1041,10 @@ export function getLeaveApplications(orgId: string): LeaveApplication[] {
         if (isLogistix) {
           const cleaned = parsed.filter(
             (a: any) =>
+              !MOCK_LEAVE_APP_IDS.has(a.id) &&
               !String(a.id || "").startsWith("lv-app-") &&
-              !String(a.id || "").startsWith("lapp-00") &&
-              !String(a.id || "").startsWith("la-00") &&
-              !String(a.application_number || "").startsWith("LAPP-2026-00") &&
-              !String(a.employee_id || "").startsWith("EMP-00") &&
-              !String(a.employee_id || "").startsWith("DRV-00")
+              !(a.id === "lapp-001" && a.employee_name === "Ally Uledi") &&
+              !(a.id === "lapp-002" && a.employee_name === "Mwajuma Seif")
           );
           if (cleaned.length !== parsed.length) {
             localStorage.setItem(key, JSON.stringify(cleaned));
@@ -1093,7 +1108,9 @@ export function getProbationEvaluations(orgId: string): ProbationEvaluation[] {
       if (Array.isArray(parsed)) {
         if (isLogistix) {
           const cleaned = parsed.filter(
-            (p: any) => !String(p.id || "").startsWith("prb-00") && !String(p.evaluation_number || "").startsWith("PRB-2026-00")
+            (p: any) =>
+              !MOCK_PROBATION_IDS.has(p.id) &&
+              !(p.id === "prb-001" && p.employee_name === "Kelvin M. Mwita")
           );
           if (cleaned.length !== parsed.length) {
             localStorage.setItem(key, JSON.stringify(cleaned));
@@ -1147,7 +1164,10 @@ export function getStaffLoans(orgId: string): StaffLoanRecord[] {
       if (Array.isArray(parsed)) {
         if (isLogistix) {
           const cleaned = parsed.filter(
-            (l: any) => !String(l.id || "").startsWith("loan-00") && !String(l.loan_reference || "").startsWith("LN-2026-00")
+            (l: any) =>
+              !MOCK_LOAN_IDS.has(l.id) &&
+              !(l.id === "loan-001" && l.employee_name === "Ally Uledi") &&
+              !(l.id === "loan-002" && l.employee_name === "Godson Nyiti")
           );
           if (cleaned.length !== parsed.length) {
             localStorage.setItem(key, JSON.stringify(cleaned));

@@ -425,7 +425,7 @@ export function FinancePayroll() {
           const parsed = JSON.parse(cached);
           if (Array.isArray(parsed)) {
             if (isLogistix) {
-              const cleaned = parsed.filter((w: any) => !String(w.id || "").startsWith("w-00") && !String(w.employee_id || "").startsWith("EMP-010"));
+              const cleaned = parsed.filter((w: any) => !String(w.id || "").startsWith("w-00") && w.id !== "w-010" && w.full_name !== "Kelvin M. Mwita");
               localStorage.setItem(storageKey, JSON.stringify(cleaned));
               setWorkers(cleaned);
             } else {
