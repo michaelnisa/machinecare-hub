@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useParams, Link } from "react-router-dom";
 import { supabase } from "@/integrations/supabase/client";
 import { CoverImage } from "@/components/CoverImage";
+import { CompanyBrandLogo } from "@/components/CompanyBrandLogo";
 import { useAuth } from "@/contexts/AuthContext";
 import { Button } from "@/components/ui/button";
 import { PageLoader } from "@/components/PageLoader";
@@ -822,19 +823,13 @@ export default function MobileMachine() {
         {/* Header with Company Logo & Name */}
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2.5 min-w-0">
-            {companyInfo.logo_url || organisation?.logo_url ? (
-              <img
-                src={companyInfo.logo_url || organisation?.logo_url || ""}
-                alt={companyInfo.name || organisation?.name || "Company Logo"}
-                className="h-10 w-auto max-w-[140px] max-h-10 rounded-lg object-contain bg-background/50 border border-border p-1 shadow-sm"
+            <div className="h-10 w-10 shrink-0">
+              <CompanyBrandLogo
+                logoUrl={companyInfo.logo_url || organisation?.logo_url}
+                companyName={companyInfo.name || organisation?.name || user?.user_metadata?.company_name}
+                className="h-10 w-10 rounded-xl shadow-sm"
               />
-            ) : (
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-primary text-primary-foreground font-black text-base shadow-sm">
-                {(companyInfo.name || organisation?.name || user?.user_metadata?.company_name)
-                  ? (companyInfo.name || organisation?.name || user?.user_metadata?.company_name).trim().charAt(0).toUpperCase()
-                  : <Building2 className="h-5 w-5" />}
-              </div>
-            )}
+            </div>
             <div className="min-w-0">
               <span className="font-bold text-sm tracking-tight text-foreground truncate block">
                 {companyInfo.name || organisation?.name || user?.user_metadata?.company_name || "Company"}

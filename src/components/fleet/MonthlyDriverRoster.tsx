@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { formatDate } from "@/lib/format";
+import { CompanyBrandLogo } from "@/components/CompanyBrandLogo";
 import type { FleetDriver } from "@/lib/fleet-metadata";
 
 export type ShiftType = "D" | "N" | "LH" | "OFF" | "LV" | "STB";
@@ -471,13 +472,13 @@ export function MonthlyDriverRoster({ drivers, onClose }: MonthlyDriverRosterPro
       <div className="hidden print:block border-b-2 border-slate-900 pb-4 mb-4">
         <div className="flex items-start justify-between">
           <div className="flex items-center gap-3">
-            {logoUrl ? (
-              <img src={logoUrl} alt={companyName} className="h-12 w-auto object-contain max-w-[140px]" />
-            ) : (
-              <div className="h-10 w-10 rounded border border-slate-900 flex items-center justify-center font-black text-slate-900 text-lg">
-                {companyName.charAt(0)}
-              </div>
-            )}
+            <div className="h-10 w-10 shrink-0">
+              <CompanyBrandLogo
+                logoUrl={logoUrl}
+                companyName={companyName}
+                className="h-10 w-10 rounded shadow-xs"
+              />
+            </div>
             <div>
               <div className="text-lg font-black uppercase tracking-tight text-slate-900">
                 {companyName}

@@ -8,6 +8,7 @@ import { PageLoader } from "@/components/PageLoader";
 import { LanguageSwitcher } from "@/components/LanguageSwitcher";
 import { useI18n } from "@/i18n/I18nProvider";
 import { formatMoney, formatDate } from "@/lib/format";
+import { CompanyBrandLogo } from "@/components/CompanyBrandLogo";
 import {
   Truck,
   Car,
@@ -367,17 +368,13 @@ export default function DriverPortal() {
         {/* Top Header with Logo and Language Switcher */}
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2.5">
-            {organisation?.logo_url ? (
-              <img
-                src={organisation.logo_url}
-                alt={organisation.name}
-                className="h-9 w-auto max-w-[130px] object-contain rounded-md bg-white p-1 border shadow-xs"
+            <div className="h-9 w-9 shrink-0">
+              <CompanyBrandLogo
+                logoUrl={organisation?.logo_url}
+                companyName={organisation?.name}
+                className="h-9 w-9 rounded-xl shadow-xs"
               />
-            ) : (
-              <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-primary text-primary-foreground font-black text-sm shadow-xs">
-                {organisation?.name ? organisation.name.charAt(0).toUpperCase() : <Building2 className="h-5 w-5" />}
-              </div>
-            )}
+            </div>
             <div>
               <span className="font-bold text-sm tracking-tight text-foreground block leading-tight">
                 {organisation?.name || "LOGISTIXWARE FLEET"}

@@ -3,6 +3,7 @@ import { Navigate } from "react-router-dom";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
 import { PageLoader } from "@/components/PageLoader";
+import { CompanyBrandLogo } from "@/components/CompanyBrandLogo";
 import {
   ShieldCheck,
   Maximize2,
@@ -402,17 +403,13 @@ export default function SafetyLiveTV() {
       <header className="sticky top-0 z-50 border-b border-white/10 bg-[#0a0e1a]/90 backdrop-blur-md px-6 py-4">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-4">
-            {organisation?.logo_url ? (
-              <img
-                src={organisation.logo_url}
-                alt={organisation.name || "Company Logo"}
-                className="h-12 w-12 rounded-2xl object-contain bg-white/10 p-1.5 border border-white/20 shadow-lg"
+            <div className="h-12 w-12 shrink-0">
+              <CompanyBrandLogo
+                logoUrl={organisation?.logo_url}
+                companyName={organisation?.name}
+                className="h-12 w-12 rounded-2xl shadow-lg shadow-emerald-500/20"
               />
-            ) : (
-              <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-emerald-500 to-teal-700 border border-emerald-500/30 shadow-lg shadow-emerald-500/20 text-white font-black text-xl">
-                {organisation?.name?.charAt(0) || <ShieldCheck className="h-7 w-7" />}
-              </div>
-            )}
+            </div>
             <div>
               <div className="flex items-center gap-2">
                 <span className="text-xl font-black tracking-wider text-white uppercase">

@@ -13,6 +13,7 @@ import {
   LayoutDashboard,
 } from "lucide-react";
 import { formatDate } from "@/lib/format";
+import { CompanyBrandLogo } from "@/components/CompanyBrandLogo";
 
 export interface ReportDocumentWrapperProps {
   title: string;
@@ -157,17 +158,13 @@ export function ReportDocumentWrapper({
         {/* Top Letterhead Bar */}
         <div className="flex flex-wrap justify-between items-start gap-6 border-b-2 border-border/80 pb-6 print:border-slate-800">
           <div className="flex items-center gap-4">
-            {logoUrl ? (
-              <img
-                src={logoUrl}
-                alt={companyName}
-                className="h-14 sm:h-16 w-auto max-w-[200px] object-contain rounded-lg p-1 bg-white/5 border border-border/30"
+            <div className="h-14 w-14 shrink-0">
+              <CompanyBrandLogo
+                logoUrl={logoUrl}
+                companyName={companyName}
+                className="h-14 w-14 rounded-xl shadow-sm"
               />
-            ) : (
-              <div className="h-14 w-14 rounded-xl bg-gradient-to-br from-primary to-primary/80 text-primary-foreground font-black text-2xl flex items-center justify-center shadow-sm border border-primary/20">
-                {companyName.trim().charAt(0).toUpperCase()}
-              </div>
-            )}
+            </div>
             <div>
               <div className="flex items-center gap-2">
                 <h1 className="text-xl sm:text-2xl font-black tracking-tight text-foreground print:text-slate-900 uppercase">
