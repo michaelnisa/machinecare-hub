@@ -43,6 +43,8 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { toast } from "sonner";
 import { formatMoney } from "@/lib/format";
+import { supabase } from "@/integrations/supabase/client";
+import { CoverImage } from "@/components/CoverImage";
 import {
   Users,
   UserPlus,
@@ -72,6 +74,8 @@ import {
   FileSpreadsheet,
   ArrowRight,
   UserCheck,
+  Upload,
+  User,
 } from "lucide-react";
 
 const DEPARTMENTS = [
@@ -126,6 +130,32 @@ export default function HrDashboard() {
 
   const [probationModalOpen, setProbationModalOpen] = useState(false);
   const [loanModalOpen, setLoanModalOpen] = useState(false);
+
+  // Next of Kin Photo states
+  const [nok1PhotoFile, setNok1PhotoFile] = useState<File | null>(null);
+  const [nok1PhotoPreview, setNok1PhotoPreview] = useState<string | null>(null);
+  const [nok2PhotoFile, setNok2PhotoFile] = useState<File | null>(null);
+  const [nok2PhotoPreview, setNok2PhotoPreview] = useState<string | null>(null);
+
+  const onNok1PhotoSelected = (file: File | null) => {
+    if (!file) {
+      setNok1PhotoFile(null);
+      setNok1PhotoPreview(null);
+      return;
+    }
+    setNok1PhotoFile(file);
+    setNok1PhotoPreview(URL.createObjectURL(file));
+  };
+
+  const onNok2PhotoSelected = (file: File | null) => {
+    if (!file) {
+      setNok2PhotoFile(null);
+      setNok2PhotoPreview(null);
+      return;
+    }
+    setNok2PhotoFile(file);
+    setNok2PhotoPreview(URL.createObjectURL(file));
+  };
 
   // Form states
   const [employeeForm, setEmployeeForm] = useState({
@@ -242,6 +272,10 @@ export default function HrDashboard() {
   // Open Add Employee Modal
   const openNewEmployee = () => {
     setEditingEmployee(null);
+    setNok1PhotoFile(null);
+    setNok1PhotoPreview(null);
+    setNok2PhotoFile(null);
+    setNok2PhotoPreview(null);
     const count = employees.length + 1;
     setEmployeeForm({
       employee_id: `EMP-${String(count).padStart(3, "0")}`,
@@ -279,6 +313,10 @@ export default function HrDashboard() {
   // Open Edit Employee
   const openEditEmployee = (emp: HrEmployee) => {
     setEditingEmployee(emp);
+    setNok1PhotoFile(null);
+    setNok1PhotoPreview(null);
+    setNok2PhotoFile(null);
+    setNok2PhotoPreview(null);
     setEmployeeForm({
       employee_id: emp.employee_id,
       full_name: emp.full_name,
@@ -313,7 +351,7 @@ export default function HrDashboard() {
   };
 
   // Submit Employee Form
-  const handleSubmitEmployee = (e: React.FormEvent) => {
+  const handleSubmitEmployee = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!employeeForm.full_name.trim()) return toast.error("Full name is required");
     if (!employeeForm.phone.trim()) return toast.error("Phone number is required");
@@ -321,6 +359,38 @@ export default function HrDashboard() {
     if (!employeeForm.next_of_kin_1_name.trim()) return toast.error("Next of Kin 1 name is required");
     if (!employeeForm.next_of_kin_1_phone.trim()) return toast.error("Next of Kin 1 phone is required");
     if (!employeeForm.next_of_kin_1_address.trim()) return toast.error("Next of Kin 1 physical address is required");
+
+    let nok1PhotoUrl = editingEmployee?.next_of_kin_1?.photo_url || undefined;
+    if (nok1PhotoFile && orgId) {
+      try {
+        const ext = (nok1PhotoFile.name.split(".").pop() || "jpg").toLowerCase();
+        const path = `${orgId}/hr/nok1_${crypto.randomUUID()}.${ext}`;
+        const { error: upErr } = await supabase.storage
+          .from("machine-docs")
+          .upload(path, nok1PhotoFile, { contentType: nok1PhotoFile.type, upsert: false });
+        if (!upErr) {
+          nok1PhotoUrl = path;
+        }
+      } catch (err) {
+        console.error("Failed to upload NOK 1 photo", err);
+      }
+    }
+
+    let nok2PhotoUrl = editingEmployee?.next_of_kin_2?.photo_url || undefined;
+    if (nok2PhotoFile && orgId) {
+      try {
+        const ext = (nok2PhotoFile.name.split(".").pop() || "jpg").toLowerCase();
+        const path = `${orgId}/hr/nok2_${crypto.randomUUID()}.${ext}`;
+        const { error: upErr2 } = await supabase.storage
+          .from("machine-docs")
+          .upload(path, nok2PhotoFile, { contentType: nok2PhotoFile.type, upsert: false });
+        if (!upErr2) {
+          nok2PhotoUrl = path;
+        }
+      } catch (err) {
+        console.error("Failed to upload NOK 2 photo", err);
+      }
+    }
 
     const record: HrEmployee = {
       id: editingEmployee?.id || `emp-${Date.now()}`,
@@ -348,6 +418,7 @@ export default function HrDashboard() {
         phone: employeeForm.next_of_kin_1_phone.trim(),
         address: employeeForm.next_of_kin_1_address.trim(),
         nida: employeeForm.next_of_kin_1_nida.trim() || undefined,
+        photo_url: nok1PhotoUrl,
       },
       next_of_kin_2: employeeForm.next_of_kin_2_name.trim()
         ? {
@@ -356,6 +427,7 @@ export default function HrDashboard() {
             phone: employeeForm.next_of_kin_2_phone.trim(),
             address: employeeForm.next_of_kin_2_address.trim(),
             nida: employeeForm.next_of_kin_2_nida.trim() || undefined,
+            photo_url: nok2PhotoUrl,
           }
         : undefined,
       is_driver: employeeForm.department === "Fleet Operations" && employeeForm.designation.toLowerCase().includes("driver"),
@@ -365,7 +437,7 @@ export default function HrDashboard() {
     saveHrEmployee(orgId, record);
     loadData();
     setEmployeeModalOpen(false);
-    toast.success(editingEmployee ? "Employee profile updated successfully" : "Employee registered successfully with dual next-of-kin");
+    toast.success(editingEmployee ? "Employee profile updated successfully" : "Employee registered successfully");
   };
 
   // Submit Leave Application
@@ -436,6 +508,33 @@ export default function HrDashboard() {
     saveLeaveApplication(orgId, updated);
     loadData();
     toast.success(`Leave Application ${app.application_number} approved and deducted from leave balance.`);
+  };
+
+  // Reject Leave Application
+  const handleRejectLeave = (app: LeaveApplication) => {
+    const approverName = profile?.full_name || "HR Officer";
+    const approverSig = approverName ? `${approverName.slice(0, 1)}. ${approverName.split(" ").slice(-1)[0]}` : "Rejected";
+    const updated: LeaveApplication = {
+      ...app,
+      supervisor_approval: {
+        ...app.supervisor_approval,
+        signature: "Rejected",
+        date: new Date().toISOString().slice(0, 10),
+        status: "rejected",
+      },
+      hr_approval: {
+        ...app.hr_approval,
+        hr_name: approverName,
+        signature: approverSig,
+        date: new Date().toISOString().slice(0, 10),
+        status: "rejected",
+        comments: "Leave application declined.",
+      },
+      status: "rejected",
+    };
+    saveLeaveApplication(orgId, updated);
+    loadData();
+    toast.error(`Leave Application ${app.application_number} was rejected.`);
   };
 
   // Submit Leave Log (deducting days directly from matrix)
@@ -570,6 +669,34 @@ export default function HrDashboard() {
     toast.success(`Staff loan application ${loanRef} created and activated for monthly payroll deduction.`);
   };
 
+  // Approve Staff Loan
+  const handleApproveLoan = (ln: StaffLoanRecord) => {
+    const updated: StaffLoanRecord = {
+      ...ln,
+      status: "approved_active",
+      hr_status: "approved",
+      supervisor_status: "approved",
+      finance_status: "approved",
+    };
+    saveStaffLoan(orgId, updated);
+    loadData();
+    toast.success(`Staff loan ${ln.loan_reference} approved.`);
+  };
+
+  // Reject Staff Loan
+  const handleRejectLoan = (ln: StaffLoanRecord) => {
+    const updated: StaffLoanRecord = {
+      ...ln,
+      status: "rejected",
+      hr_status: "rejected",
+      supervisor_status: "rejected",
+      finance_status: "rejected",
+    };
+    saveStaffLoan(orgId, updated);
+    loadData();
+    toast.error(`Staff loan ${ln.loan_reference} rejected.`);
+  };
+
   // Filtered employees
   const filteredEmployees = useMemo(() => {
     return employees.filter((e) => {
@@ -646,7 +773,7 @@ export default function HrDashboard() {
                 Human Resources (HR) & Personnel Department
               </h1>
               <p className="text-xs text-muted-foreground">
-                Tanzania Labour Compliance (ELRA 2004) • Employee Master Register • Leave Matrix • Probation Evaluations • Staff Loans
+                Workforce directory, statutory leave tracking, performance evaluations, and employee records.
               </p>
             </div>
           </div>
@@ -656,67 +783,62 @@ export default function HrDashboard() {
           <Button onClick={openNewEmployee} className="gap-2 cursor-pointer shadow-sm">
             <UserPlus className="h-4 w-4" /> Register Employee
           </Button>
-          <Button variant="outline" asChild className="gap-2">
-            <Link to="/fleet/drivers">
-              <Truck className="h-4 w-4 text-primary" /> Fleet Drivers KYC
-            </Link>
-          </Button>
         </div>
       </div>
 
       {/* Top Level Metric Cards */}
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
-        <div className="rounded-xl border bg-card p-4 shadow-sm">
+        <div className="rounded-xl border bg-card p-4 shadow-sm hover:border-border/80 hover:shadow-xs transition-all">
           <div className="flex items-center justify-between text-muted-foreground">
             <span className="text-xs font-medium">Total Staff Register</span>
-            <Users className="h-4 w-4 text-primary" />
+            <Users className="h-4 w-4 text-muted-foreground" />
           </div>
           <div className="mt-2 text-2xl font-bold text-foreground">{employees.length}</div>
           <p className="text-[11px] text-muted-foreground mt-0.5">Permanent & active contracts</p>
         </div>
 
-        <div className="rounded-xl border bg-card p-4 shadow-sm">
+        <div className="rounded-xl border bg-card p-4 shadow-sm hover:border-border/80 hover:shadow-xs transition-all">
           <div className="flex items-center justify-between text-muted-foreground">
-            <span className="text-xs font-medium">Active Fleet Drivers</span>
-            <Truck className="h-4 w-4 text-emerald-600" />
+            <span className="text-xs font-medium">Permanent Staff</span>
+            <UserCheck className="h-4 w-4 text-muted-foreground" />
           </div>
           <div className="mt-2 text-2xl font-bold text-foreground">
-            {employees.filter((e) => e.is_driver || e.designation.toLowerCase().includes("driver")).length}
+            {employees.filter((e) => e.employment_type === "permanent" || e.status === "active").length}
           </div>
-          <p className="text-[11px] text-emerald-600 font-medium mt-0.5">Dual Next-of-Kin verified</p>
+          <p className="text-[11px] text-muted-foreground mt-0.5">Confirmed appointments</p>
         </div>
 
-        <div className="rounded-xl border bg-card p-4 shadow-sm">
+        <div className="rounded-xl border bg-card p-4 shadow-sm hover:border-border/80 hover:shadow-xs transition-all">
           <div className="flex items-center justify-between text-muted-foreground">
             <span className="text-xs font-medium">On Leave Today</span>
-            <Calendar className="h-4 w-4 text-blue-600" />
+            <Calendar className="h-4 w-4 text-muted-foreground" />
           </div>
           <div className="mt-2 text-2xl font-bold text-foreground">
             {leaveApplications.filter((a) => a.status === "approved").length}
           </div>
-          <p className="text-[11px] text-blue-600 font-medium mt-0.5">Statutory leave approved</p>
+          <p className="text-[11px] text-muted-foreground mt-0.5">Statutory leave approved</p>
         </div>
 
-        <div className="rounded-xl border bg-card p-4 shadow-sm">
+        <div className="rounded-xl border bg-card p-4 shadow-sm hover:border-border/80 hover:shadow-xs transition-all">
           <div className="flex items-center justify-between text-muted-foreground">
             <span className="text-xs font-medium">Under Probation</span>
-            <Clock className="h-4 w-4 text-amber-600" />
+            <Clock className="h-4 w-4 text-muted-foreground" />
           </div>
           <div className="mt-2 text-2xl font-bold text-foreground">
             {employees.filter((e) => e.employment_type === "probation" || e.status === "probation").length}
           </div>
-          <p className="text-[11px] text-amber-600 font-medium mt-0.5">3-Month evaluation window</p>
+          <p className="text-[11px] text-muted-foreground mt-0.5">3-Month evaluation window</p>
         </div>
 
-        <div className="rounded-xl border bg-card p-4 shadow-sm">
+        <div className="rounded-xl border bg-card p-4 shadow-sm hover:border-border/80 hover:shadow-xs transition-all">
           <div className="flex items-center justify-between text-muted-foreground">
             <span className="text-xs font-medium">Active Staff Loans</span>
-            <DollarSign className="h-4 w-4 text-purple-600" />
+            <DollarSign className="h-4 w-4 text-muted-foreground" />
           </div>
           <div className="mt-2 text-2xl font-bold text-foreground">
             {loans.filter((l) => l.status === "approved_active").length}
           </div>
-          <p className="text-[11px] text-purple-600 font-medium mt-0.5">Monthly payroll deduction</p>
+          <p className="text-[11px] text-muted-foreground mt-0.5">Monthly payroll deduction</p>
         </div>
       </div>
 
@@ -727,16 +849,16 @@ export default function HrDashboard() {
             <Users className="h-4 w-4" /> Employee Register ({employees.length})
           </TabsTrigger>
           <TabsTrigger value="leave" className="gap-2 text-xs">
-            <FileSpreadsheet className="h-4 w-4 text-emerald-600" /> Leave Tracking Matrix (Excel)
+            <FileSpreadsheet className="h-4 w-4" /> Leave Tracking Matrix
           </TabsTrigger>
           <TabsTrigger value="leave-applications" className="gap-2 text-xs">
-            <FileText className="h-4 w-4 text-blue-600" /> Leave Applications ({leaveApplications.length})
+            <FileText className="h-4 w-4" /> Leave Applications ({leaveApplications.length})
           </TabsTrigger>
           <TabsTrigger value="probation" className="gap-2 text-xs">
-            <Clock className="h-4 w-4 text-amber-600" /> Probation Evaluations ({probations.length})
+            <Clock className="h-4 w-4" /> Probation Evaluations ({probations.length})
           </TabsTrigger>
           <TabsTrigger value="loans" className="gap-2 text-xs">
-            <DollarSign className="h-4 w-4 text-purple-600" /> Staff Loans & Advances ({loans.length})
+            <DollarSign className="h-4 w-4" /> Staff Loans & Advances ({loans.length})
           </TabsTrigger>
         </TabsList>
 
@@ -792,7 +914,7 @@ export default function HrDashboard() {
                     <th className="py-3 px-4">Full Name & Phone</th>
                     <th className="py-3 px-4">Department & Job Title</th>
                     <th className="py-3 px-4">Residence & Location</th>
-                    <th className="py-3 px-4">Next of Kin (Dual KYC)</th>
+                    <th className="py-3 px-4">Next of Kin</th>
                     <th className="py-3 px-4">Basic Salary</th>
                     <th className="py-3 px-4">Status</th>
                     <th className="py-3 px-4 text-right">Actions</th>
@@ -848,7 +970,7 @@ export default function HrDashboard() {
                           variant="outline"
                           className={
                             emp.status === "active"
-                              ? "bg-emerald-50 text-emerald-700 border-emerald-300"
+                              ? "bg-primary/10 text-primary border-primary/20"
                               : emp.status === "probation"
                               ? "bg-amber-50 text-amber-700 border-amber-300"
                               : emp.status === "on_leave"
@@ -911,7 +1033,7 @@ export default function HrDashboard() {
           <div className="flex flex-col sm:flex-row items-center justify-between gap-3 bg-card p-3 rounded-xl border">
             <div>
               <h3 className="text-sm font-bold text-foreground flex items-center gap-2">
-                <FileSpreadsheet className="h-4 w-4 text-emerald-600" /> Tanzania Statutory Leave Matrix
+                <FileSpreadsheet className="h-4 w-4 text-muted-foreground" /> Annual & Statutory Leave Matrix
               </h3>
               <p className="text-xs text-muted-foreground">
                 Annual (28 Days) • Compassionate (7 Days) • Sick Leave (126 Days) • Paternity (7 Days)
@@ -965,17 +1087,17 @@ export default function HrDashboard() {
                     {/* Annual Columns */}
                     <th className="py-1 px-2 text-center border-r bg-blue-50/50">DUE</th>
                     <th className="py-1 px-2 text-center border-r bg-blue-50/50 font-bold text-rose-600">TAKEN</th>
-                    <th className="py-1 px-2 text-center border-r bg-blue-50/50 font-bold text-emerald-700">BAL</th>
+                    <th className="py-1 px-2 text-center border-r bg-blue-50/50 font-bold text-foreground">BAL</th>
 
                     {/* Compassionate Columns */}
                     <th className="py-1 px-2 text-center border-r bg-amber-50/50">DUE</th>
                     <th className="py-1 px-2 text-center border-r bg-amber-50/50 font-bold text-rose-600">TAKEN</th>
-                    <th className="py-1 px-2 text-center border-r bg-amber-50/50 font-bold text-emerald-700">BAL</th>
+                    <th className="py-1 px-2 text-center border-r bg-amber-50/50 font-bold text-foreground">BAL</th>
 
                     {/* Sick Leave Columns */}
                     <th className="py-1 px-2 text-center border-r bg-rose-50/50">DUE</th>
                     <th className="py-1 px-2 text-center border-r bg-rose-50/50 font-bold text-rose-600">TAKEN</th>
-                    <th className="py-1 px-2 text-center border-r bg-rose-50/50 font-bold text-emerald-700">BAL</th>
+                    <th className="py-1 px-2 text-center border-r bg-rose-50/50 font-bold text-foreground">BAL</th>
 
                     <th className="py-1 px-3 text-right">LOG</th>
                   </tr>
@@ -996,7 +1118,7 @@ export default function HrDashboard() {
                       <td className="py-2.5 px-2 text-center border-r text-rose-600 font-bold">
                         {b.annual_taken > 0 ? b.annual_taken : "—"}
                       </td>
-                      <td className="py-2.5 px-2 text-center border-r font-bold text-emerald-700">
+                      <td className="py-2.5 px-2 text-center border-r font-bold text-foreground">
                         {b.annual_balance}
                       </td>
 
@@ -1005,7 +1127,7 @@ export default function HrDashboard() {
                       <td className="py-2.5 px-2 text-center border-r text-rose-600 font-bold">
                         {b.compassionate_taken > 0 ? b.compassionate_taken : "—"}
                       </td>
-                      <td className="py-2.5 px-2 text-center border-r font-bold text-emerald-700">
+                      <td className="py-2.5 px-2 text-center border-r font-bold text-foreground">
                         {b.compassionate_balance}
                       </td>
 
@@ -1014,7 +1136,7 @@ export default function HrDashboard() {
                       <td className="py-2.5 px-2 text-center border-r text-rose-600 font-bold">
                         {b.sick_taken > 0 ? b.sick_taken : "—"}
                       </td>
-                      <td className="py-2.5 px-2 text-center border-r font-bold text-emerald-700">
+                      <td className="py-2.5 px-2 text-center border-r font-bold text-foreground">
                         {b.sick_balance}
                       </td>
 
@@ -1078,20 +1200,20 @@ export default function HrDashboard() {
 
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {leaveApplications.map((app) => (
-              <div key={app.id} className="rounded-xl border bg-card p-4 space-y-3 shadow-sm hover:border-primary/40 transition-colors">
+              <div key={app.id} className="rounded-xl border bg-card p-4 space-y-3 shadow-sm hover:border-border/80 hover:shadow-xs transition-all">
                 <div className="flex items-center justify-between">
                   <span className="font-mono text-xs font-bold text-foreground">{app.application_number}</span>
                   <Badge
                     variant="outline"
                     className={
                       app.status === "approved"
-                        ? "bg-emerald-50 text-emerald-700 border-emerald-300"
+                        ? "bg-primary/10 text-primary border-primary/20"
                         : app.status === "rejected"
                         ? "bg-rose-50 text-rose-700 border-rose-300"
                         : "bg-amber-50 text-amber-700 border-amber-300"
                     }
                   >
-                    {app.status === "approved" ? "Approved" : app.status === "pending_supervisor" ? "Pending Supervisor" : "Pending HR"}
+                    {app.status === "approved" ? "Approved" : app.status === "rejected" ? "Rejected" : app.status === "pending_supervisor" ? "Pending Supervisor" : "Pending HR"}
                   </Badge>
                 </div>
 
@@ -1119,18 +1241,32 @@ export default function HrDashboard() {
                 </div>
 
                 <div className="flex items-center justify-between pt-2 border-t">
-                  {app.status !== "approved" ? (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() => handleApproveLeave(app)}
-                      className="gap-1.5 text-xs text-emerald-700 border-emerald-300 hover:bg-emerald-50"
-                    >
-                      <CheckCircle2 className="h-3.5 w-3.5" /> Approve & Deduct
-                    </Button>
-                  ) : (
-                    <span className="text-xs text-emerald-700 font-semibold flex items-center gap-1">
+                  {app.status !== "approved" && app.status !== "rejected" ? (
+                    <div className="flex items-center gap-1.5">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => handleApproveLeave(app)}
+                        className="gap-1.5 text-xs text-primary border-primary/30 hover:bg-primary/10"
+                      >
+                        <CheckCircle2 className="h-3.5 w-3.5" /> Approve & Deduct
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => handleRejectLeave(app)}
+                        className="gap-1.5 text-xs text-rose-600 border-rose-300 hover:bg-rose-50"
+                      >
+                        <X className="h-3.5 w-3.5" /> Reject
+                      </Button>
+                    </div>
+                  ) : app.status === "approved" ? (
+                    <span className="text-xs text-primary font-semibold flex items-center gap-1">
                       <CheckCircle2 className="h-3.5 w-3.5" /> Authorized
+                    </span>
+                  ) : (
+                    <span className="text-xs text-rose-600 font-semibold flex items-center gap-1">
+                      <X className="h-3.5 w-3.5" /> Rejected
                     </span>
                   )}
 
@@ -1178,14 +1314,14 @@ export default function HrDashboard() {
 
           <div className="grid gap-3 sm:grid-cols-2">
             {probations.map((prb) => (
-              <div key={prb.id} className="rounded-xl border bg-card p-4 space-y-3 shadow-sm hover:border-primary/40 transition-colors">
+              <div key={prb.id} className="rounded-xl border bg-card p-4 space-y-3 shadow-sm hover:border-border/80 hover:shadow-xs transition-all">
                 <div className="flex items-center justify-between">
                   <span className="font-mono text-xs font-bold text-foreground">{prb.evaluation_number}</span>
                   <Badge
                     variant="outline"
                     className={
                       prb.status === "confirmed_permanent"
-                        ? "bg-emerald-50 text-emerald-700 border-emerald-300"
+                        ? "bg-primary/10 text-primary border-primary/20"
                         : prb.status === "probation_extended"
                         ? "bg-amber-50 text-amber-700 border-amber-300"
                         : "bg-blue-50 text-blue-700 border-blue-300"
@@ -1221,7 +1357,7 @@ export default function HrDashboard() {
 
                 <div className="flex items-center justify-between pt-2 border-t">
                   <span className="text-[11px] text-muted-foreground">
-                    CEO Decision: <strong className="text-emerald-700">{prb.section_5_ceo_approval.final_decision}</strong>
+                    CEO Decision: <strong className="text-foreground">{prb.section_5_ceo_approval.final_decision}</strong>
                   </span>
                   <Button size="sm" variant="outline" asChild className="gap-1.5 text-xs">
                     <Link to={`/hr/probation/${prb.id}/print`}>
@@ -1273,20 +1409,28 @@ export default function HrDashboard() {
 
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {loans.map((ln) => (
-              <div key={ln.id} className="rounded-xl border bg-card p-4 space-y-3 shadow-sm hover:border-primary/40 transition-colors">
+              <div key={ln.id} className="rounded-xl border bg-card p-4 space-y-3 shadow-sm hover:border-border/80 hover:shadow-xs transition-all">
                 <div className="flex items-center justify-between">
                   <span className="font-mono text-xs font-bold text-foreground">{ln.loan_reference}</span>
                   <Badge
                     variant="outline"
                     className={
                       ln.status === "approved_active"
-                        ? "bg-emerald-50 text-emerald-700 border-emerald-300"
+                        ? "bg-primary/10 text-primary border-primary/20"
                         : ln.status === "fully_repaid"
                         ? "bg-blue-50 text-blue-700 border-blue-300"
+                        : ln.status === "rejected"
+                        ? "bg-rose-50 text-rose-700 border-rose-300"
                         : "bg-amber-50 text-amber-700 border-amber-300"
                     }
                   >
-                    {ln.status === "approved_active" ? "Active Payroll Deduction" : ln.status === "fully_repaid" ? "Fully Repaid" : "Pending"}
+                    {ln.status === "approved_active"
+                      ? "Active Payroll Deduction"
+                      : ln.status === "fully_repaid"
+                      ? "Fully Repaid"
+                      : ln.status === "rejected"
+                      ? "Rejected"
+                      : "Pending Approval"}
                   </Badge>
                 </div>
 
@@ -1314,9 +1458,30 @@ export default function HrDashboard() {
                 </div>
 
                 <div className="flex items-center justify-between pt-2 border-t">
-                  <span className="text-[11px] text-muted-foreground">
-                    Term: <strong>{ln.repayment_period_months} Months</strong>
-                  </span>
+                  {ln.status === "pending_approval" ? (
+                    <div className="flex items-center gap-1.5">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => handleApproveLoan(ln)}
+                        className="gap-1 text-xs text-primary border-primary/30 hover:bg-primary/10"
+                      >
+                        <Check className="h-3.5 w-3.5" /> Approve
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => handleRejectLoan(ln)}
+                        className="gap-1 text-xs text-rose-600 border-rose-300 hover:bg-rose-50"
+                      >
+                        <X className="h-3.5 w-3.5" /> Reject
+                      </Button>
+                    </div>
+                  ) : (
+                    <span className="text-[11px] text-muted-foreground">
+                      Term: <strong>{ln.repayment_period_months} Months</strong>
+                    </span>
+                  )}
                   <Button size="sm" variant="outline" asChild className="gap-1.5 text-xs">
                     <Link to={`/hr/loans/${ln.id}/print`}>
                       <Printer className="h-3.5 w-3.5" /> Print Form
@@ -1457,13 +1622,13 @@ export default function HrDashboard() {
             </div>
 
             {/* Next of Kin Section */}
-            <div className="rounded-xl border border-rose-500/20 bg-rose-500/5 p-4 space-y-3">
-              <h4 className="text-xs font-bold uppercase text-rose-700 flex items-center gap-1.5">
-                <HeartHandshake className="h-4 w-4" /> Next of Kin Contacts (Two Emergency Contacts Required)
+            <div className="rounded-xl border border-border bg-card p-4 space-y-3">
+              <h4 className="text-xs font-bold uppercase text-foreground flex items-center gap-1.5">
+                <HeartHandshake className="h-4 w-4 text-primary" /> Next of Kin Contacts (Two Emergency Contacts)
               </h4>
 
               {/* NOK 1 */}
-              <div className="p-3 bg-background rounded-lg border border-border space-y-2">
+              <div className="p-3 bg-muted/20 rounded-lg border border-border space-y-3">
                 <span className="text-[11px] font-bold text-foreground">Next of Kin 1 (Primary Emergency Contact) *</span>
                 <div className="grid gap-2 sm:grid-cols-2">
                   <Input
@@ -1499,10 +1664,54 @@ export default function HrDashboard() {
                     required
                   />
                 </div>
+
+                {/* NOK 1 Photo Upload */}
+                <div className="flex items-center gap-3 pt-2 border-t border-dashed">
+                  <div className="h-12 w-12 rounded-lg border bg-muted flex items-center justify-center overflow-hidden shrink-0">
+                    {nok1PhotoPreview ? (
+                      <img src={nok1PhotoPreview} alt="NOK 1" className="h-full w-full object-cover" />
+                    ) : editingEmployee?.next_of_kin_1?.photo_url ? (
+                      <CoverImage
+                        url={editingEmployee.next_of_kin_1.photo_url}
+                        alt="NOK 1"
+                        className="h-full w-full object-cover"
+                        fallbackIcon={<User className="h-5 w-5 text-muted-foreground" />}
+                      />
+                    ) : (
+                      <User className="h-5 w-5 text-muted-foreground" />
+                    )}
+                  </div>
+                  <div className="flex-1 space-y-1">
+                    <Label className="text-[11px] font-medium text-muted-foreground">Next of Kin 1 Photo (Optional)</Label>
+                    <div className="flex items-center gap-2">
+                      <label className="cursor-pointer inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium border border-border bg-background hover:bg-muted text-foreground transition-colors">
+                        <Upload className="h-3.5 w-3.5 text-muted-foreground" />
+                        <span>{nok1PhotoFile ? nok1PhotoFile.name : "Attach photo"}</span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          className="hidden"
+                          onChange={(e) => onNok1PhotoSelected(e.target.files?.[0] ?? null)}
+                        />
+                      </label>
+                      {(nok1PhotoFile || nok1PhotoPreview) && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          className="h-7 px-2 text-xs text-rose-500 hover:text-rose-700"
+                          onClick={() => { setNok1PhotoFile(null); setNok1PhotoPreview(null); }}
+                        >
+                          Remove
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                </div>
               </div>
 
               {/* NOK 2 */}
-              <div className="p-3 bg-background rounded-lg border border-border space-y-2">
+              <div className="p-3 bg-muted/20 rounded-lg border border-border space-y-3">
                 <span className="text-[11px] font-bold text-muted-foreground">Next of Kin 2 (Secondary Emergency Contact)</span>
                 <div className="grid gap-2 sm:grid-cols-2">
                   <Input
@@ -1535,6 +1744,50 @@ export default function HrDashboard() {
                     className="h-8 text-xs"
                   />
                 </div>
+
+                {/* NOK 2 Photo Upload */}
+                <div className="flex items-center gap-3 pt-2 border-t border-dashed">
+                  <div className="h-12 w-12 rounded-lg border bg-muted flex items-center justify-center overflow-hidden shrink-0">
+                    {nok2PhotoPreview ? (
+                      <img src={nok2PhotoPreview} alt="NOK 2" className="h-full w-full object-cover" />
+                    ) : editingEmployee?.next_of_kin_2?.photo_url ? (
+                      <CoverImage
+                        url={editingEmployee.next_of_kin_2.photo_url}
+                        alt="NOK 2"
+                        className="h-full w-full object-cover"
+                        fallbackIcon={<User className="h-5 w-5 text-muted-foreground" />}
+                      />
+                    ) : (
+                      <User className="h-5 w-5 text-muted-foreground" />
+                    )}
+                  </div>
+                  <div className="flex-1 space-y-1">
+                    <Label className="text-[11px] font-medium text-muted-foreground">Next of Kin 2 Photo (Attachment)</Label>
+                    <div className="flex items-center gap-2">
+                      <label className="cursor-pointer inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium border border-border bg-background hover:bg-muted text-foreground transition-colors">
+                        <Upload className="h-3.5 w-3.5 text-muted-foreground" />
+                        <span>{nok2PhotoFile ? nok2PhotoFile.name : "Attach photo"}</span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          className="hidden"
+                          onChange={(e) => onNok2PhotoSelected(e.target.files?.[0] ?? null)}
+                        />
+                      </label>
+                      {(nok2PhotoFile || nok2PhotoPreview) && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          className="h-7 px-2 text-xs text-rose-500 hover:text-rose-700"
+                          onClick={() => { setNok2PhotoFile(null); setNok2PhotoPreview(null); }}
+                        >
+                          Remove
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                </div>
               </div>
             </div>
 
@@ -1553,7 +1806,7 @@ export default function HrDashboard() {
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
-              <Calendar className="h-5 w-5 text-emerald-600" />
+              <Calendar className="h-5 w-5 text-muted-foreground" />
               Log Leave Taken: {selectedBalanceForLog?.employee_name}
             </DialogTitle>
             <DialogDescription>
@@ -1594,7 +1847,7 @@ export default function HrDashboard() {
 
             <DialogFooter>
               <Button type="button" variant="outline" onClick={() => setLeaveLogModalOpen(false)}>Cancel</Button>
-              <Button type="submit" className="bg-emerald-600 hover:bg-emerald-700 text-white">
+              <Button type="submit">
                 Deduct & Update Matrix
               </Button>
             </DialogFooter>
@@ -2050,20 +2303,56 @@ export default function HrDashboard() {
               </div>
 
               {/* Next of Kin 1 */}
-              <div className="p-3 rounded-lg border border-rose-500/20 bg-rose-500/5 space-y-1">
-                <span className="font-bold text-rose-700 uppercase">Next of Kin 1 (Primary)</span>
-                <div className="font-bold text-foreground">{viewEmployee.next_of_kin_1?.name} ({viewEmployee.next_of_kin_1?.relation})</div>
-                <div className="text-muted-foreground">Phone: {viewEmployee.next_of_kin_1?.phone}</div>
-                <div className="text-muted-foreground">Address: {viewEmployee.next_of_kin_1?.address}</div>
+              <div className="p-3 rounded-lg border border-border bg-card space-y-2">
+                <div className="flex items-center gap-3">
+                  <div className="h-14 w-14 shrink-0 rounded-lg overflow-hidden border bg-muted">
+                    {viewEmployee.next_of_kin_1?.photo_url ? (
+                      <CoverImage
+                        url={viewEmployee.next_of_kin_1.photo_url}
+                        alt={viewEmployee.next_of_kin_1.name}
+                        className="h-full w-full object-cover"
+                        fallbackIcon={<User className="h-6 w-6 text-muted-foreground" />}
+                      />
+                    ) : (
+                      <div className="h-full w-full flex items-center justify-center text-muted-foreground">
+                        <User className="h-6 w-6" />
+                      </div>
+                    )}
+                  </div>
+                  <div>
+                    <span className="font-bold text-foreground text-xs uppercase block">Next of Kin 1 (Primary)</span>
+                    <div className="font-semibold text-foreground text-sm">{viewEmployee.next_of_kin_1?.name} ({viewEmployee.next_of_kin_1?.relation})</div>
+                    <div className="text-muted-foreground text-[11px]">Phone: {viewEmployee.next_of_kin_1?.phone}</div>
+                    <div className="text-muted-foreground text-[11px]">Address: {viewEmployee.next_of_kin_1?.address}</div>
+                  </div>
+                </div>
               </div>
 
               {/* Next of Kin 2 */}
               {viewEmployee.next_of_kin_2?.name && (
-                <div className="p-3 rounded-lg border border-border bg-muted/20 space-y-1">
-                  <span className="font-bold text-muted-foreground uppercase">Next of Kin 2 (Secondary)</span>
-                  <div className="font-bold text-foreground">{viewEmployee.next_of_kin_2.name} ({viewEmployee.next_of_kin_2.relation})</div>
-                  <div className="text-muted-foreground">Phone: {viewEmployee.next_of_kin_2.phone}</div>
-                  <div className="text-muted-foreground">Address: {viewEmployee.next_of_kin_2.address}</div>
+                <div className="p-3 rounded-lg border border-border bg-card space-y-2">
+                  <div className="flex items-center gap-3">
+                    <div className="h-14 w-14 shrink-0 rounded-lg overflow-hidden border bg-muted">
+                      {viewEmployee.next_of_kin_2?.photo_url ? (
+                        <CoverImage
+                          url={viewEmployee.next_of_kin_2.photo_url}
+                          alt={viewEmployee.next_of_kin_2.name}
+                          className="h-full w-full object-cover"
+                          fallbackIcon={<User className="h-6 w-6 text-muted-foreground" />}
+                        />
+                      ) : (
+                        <div className="h-full w-full flex items-center justify-center text-muted-foreground">
+                          <User className="h-6 w-6" />
+                        </div>
+                      )}
+                    </div>
+                    <div>
+                      <span className="font-bold text-muted-foreground text-xs uppercase block">Next of Kin 2 (Secondary)</span>
+                      <div className="font-semibold text-foreground text-sm">{viewEmployee.next_of_kin_2.name} ({viewEmployee.next_of_kin_2.relation})</div>
+                      <div className="text-muted-foreground text-[11px]">Phone: {viewEmployee.next_of_kin_2.phone}</div>
+                      <div className="text-muted-foreground text-[11px]">Address: {viewEmployee.next_of_kin_2.address}</div>
+                    </div>
+                  </div>
                 </div>
               )}
             </div>

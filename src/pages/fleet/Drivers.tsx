@@ -749,6 +749,8 @@ function DriverDialog({ open, onOpenChange, driver, onSaved, existingDrivers = [
   const [driverPhotoPreview, setDriverPhotoPreview] = useState<string | null>(null);
   const [nokPhotoFile, setNokPhotoFile] = useState<File | null>(null);
   const [nokPhotoPreview, setNokPhotoPreview] = useState<string | null>(null);
+  const [nokPhotoFile2, setNokPhotoFile2] = useState<File | null>(null);
+  const [nokPhotoPreview2, setNokPhotoPreview2] = useState<string | null>(null);
 
   useEffect(() => {
     if (open) {
@@ -800,6 +802,8 @@ function DriverDialog({ open, onOpenChange, driver, onSaved, existingDrivers = [
       setDriverPhotoPreview(null);
       setNokPhotoFile(null);
       setNokPhotoPreview(null);
+      setNokPhotoFile2(null);
+      setNokPhotoPreview2(null);
     }
   }, [open, driver, existingDrivers]);
 
@@ -837,6 +841,16 @@ function DriverDialog({ open, onOpenChange, driver, onSaved, existingDrivers = [
     setNokPhotoPreview(URL.createObjectURL(file));
   };
 
+  const onNokPhotoSelected2 = (file: File | null) => {
+    if (!file) { setNokPhotoFile2(null); setNokPhotoPreview2(null); return; }
+    if (file.size > 5 * 1024 * 1024) {
+      toast.error("Photo too large. Keep under 5 MB.");
+      return;
+    }
+    setNokPhotoFile2(file);
+    setNokPhotoPreview2(URL.createObjectURL(file));
+  };
+
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!profile) return;
@@ -871,6 +885,17 @@ function DriverDialog({ open, onOpenChange, driver, onSaved, existingDrivers = [
         nokPhotoUrl = path;
       }
 
+      let nokPhotoUrl2 = driver?.next_of_kin_2_photo_url ?? null;
+      if (nokPhotoFile2) {
+        const ext = (nokPhotoFile2.name.split(".").pop() || "jpg").toLowerCase();
+        const path = `${profile.organisation_id}/drivers/nok2_${crypto.randomUUID()}.${ext}`;
+        const { error: upErr3 } = await supabase.storage
+          .from("machine-docs")
+          .upload(path, nokPhotoFile2, { contentType: nokPhotoFile2.type, upsert: false });
+        if (upErr3) throw upErr3;
+        nokPhotoUrl2 = path;
+      }
+
       const safePayload = serializeDriverPayload({
         driver_code: form.driver_code.trim(),
         full_name: form.full_name.trim(),
@@ -899,7 +924,7 @@ function DriverDialog({ open, onOpenChange, driver, onSaved, existingDrivers = [
         next_of_kin_2_phone: form.next_of_kin_2_phone.trim() || null,
         next_of_kin_2_address: form.next_of_kin_2_address.trim() || null,
         next_of_kin_2_nida: form.next_of_kin_2_nida.trim() || null,
-        next_of_kin_2_photo_url: driver?.next_of_kin_2_photo_url || null,
+        next_of_kin_2_photo_url: nokPhotoUrl2,
         status: form.status,
         user_notes: form.notes.trim() || null,
       });
@@ -1310,6 +1335,49 @@ function DriverDialog({ open, onOpenChange, driver, onSaved, existingDrivers = [
                 <span className="text-[10px] bg-muted text-muted-foreground px-2 py-0.5 rounded font-medium">Alternative</span>
               </div>
 
+              <div className="flex items-center gap-4 p-2 rounded-md border border-border bg-background">
+                <div className="flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-full border border-border bg-muted">
+                  {nokPhotoPreview2 ? (
+                    <img src={nokPhotoPreview2} alt="Next of Kin 2 Preview" className="h-full w-full object-cover" />
+                  ) : (
+                    <CoverImage
+                      value={form.next_of_kin_2_photo_url || driver?.next_of_kin_2_photo_url}
+                      alt={form.next_of_kin_2_name || "Next of Kin 2"}
+                      className="h-full w-full object-cover"
+                      fallback={<User className="h-5 w-5 text-muted-foreground" />}
+                    />
+                  )}
+                </div>
+                <div>
+                  <Label className="text-[11px] font-semibold">Next of Kin 2 Photo</Label>
+                  <div className="flex items-center gap-2 mt-0.5">
+                    <label className="flex cursor-pointer items-center gap-1.5 rounded border border-input bg-muted/40 px-2 py-0.5 text-xs hover:bg-accent">
+                      <Upload className="h-3 w-3" />
+                      <span>{nokPhotoFile2 ? nokPhotoFile2.name : "Attach photo"}</span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        className="sr-only"
+                        onChange={(e) => onNokPhotoSelected2(e.target.files?.[0] ?? null)}
+                      />
+                    </label>
+                    {(nokPhotoFile2 || form.next_of_kin_2_photo_url || driver?.next_of_kin_2_photo_url) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setNokPhotoFile2(null);
+                          setNokPhotoPreview2(null);
+                          setForm({ ...form, next_of_kin_2_photo_url: "" });
+                        }}
+                        className="text-xs text-muted-foreground hover:text-destructive"
+                      >
+                        Remove
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+
               <div className="grid gap-3 sm:grid-cols-2">
                 <div className="space-y-1">
                   <Label className="text-xs">Full Name</Label>
@@ -1482,16 +1550,28 @@ function NextOfKinModal({
 
             {driver.next_of_kin_2_name ? (
               <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <div className="text-sm font-bold text-foreground">{driver.next_of_kin_2_name}</div>
-                  {driver.next_of_kin_2_phone && (
-                    <a
-                      href={`tel:${driver.next_of_kin_2_phone}`}
-                      className="font-bold text-primary hover:underline flex items-center gap-1 text-xs"
-                    >
-                      <Phone className="h-3 w-3" /> {driver.next_of_kin_2_phone}
-                    </a>
-                  )}
+                <div className="flex items-center gap-3">
+                  <div className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-full border border-border bg-muted">
+                    <CoverImage
+                      value={driver.next_of_kin_2_photo_url}
+                      alt={driver.next_of_kin_2_name || "Next of Kin 2"}
+                      className="h-full w-full object-cover"
+                      fallback={<User className="h-6 w-6 text-muted-foreground" />}
+                    />
+                  </div>
+                  <div>
+                    <div className="text-sm font-bold text-foreground">{driver.next_of_kin_2_name}</div>
+                    {driver.next_of_kin_2_phone ? (
+                      <a
+                        href={`tel:${driver.next_of_kin_2_phone}`}
+                        className="font-bold text-primary hover:underline flex items-center gap-1 text-xs"
+                      >
+                        <Phone className="h-3 w-3" /> {driver.next_of_kin_2_phone}
+                      </a>
+                    ) : (
+                      <span className="text-xs text-muted-foreground">No phone recorded</span>
+                    )}
+                  </div>
                 </div>
                 <div className="space-y-1 text-xs pt-1 border-t border-border">
                   <div className="flex justify-between">
@@ -1857,7 +1937,12 @@ function DriverDetailModal({
             {driver.next_of_kin_2_name && (
               <div className="flex items-start gap-4 p-3 rounded-lg border border-border bg-background">
                 <div className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-full border border-border bg-muted">
-                  <User className="h-6 w-6 text-muted-foreground" />
+                  <CoverImage
+                    value={driver.next_of_kin_2_photo_url}
+                    alt={driver.next_of_kin_2_name}
+                    className="h-full w-full object-cover"
+                    fallback={<User className="h-6 w-6 text-muted-foreground" />}
+                  />
                 </div>
                 <div className="space-y-1.5 flex-1">
                   <div className="flex items-center justify-between">

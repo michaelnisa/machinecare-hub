@@ -330,7 +330,14 @@ export async function reviewFleetApprovalStep(
   }
 
   const now = new Date().toISOString();
-  const stepIdx = req.approval_chain.findIndex((s) => s.stage === stage);
+  // Find step either by matching stage or by finding the currently pending step if stage was undefined or generic
+  let stepIdx = req.approval_chain.findIndex((s) => s.stage === stage);
+  if (stepIdx === -1) {
+    stepIdx = req.approval_chain.findIndex((s) => s.status === "pending");
+  }
+  if (stepIdx === -1 && req.approval_chain.length > 0) {
+    stepIdx = req.approval_chain.length - 1;
+  }
   if (stepIdx === -1) throw new Error(`Approval stage ${stage} not in workflow`);
 
   // Update current step
@@ -342,6 +349,14 @@ export async function reviewFleetApprovalStep(
 
   if (decision === "rejected") {
     req.status = "rejected";
+    req.current_stage = "rejected";
+    // Mark any subsequent pending steps as skipped
+    for (let i = stepIdx + 1; i < req.approval_chain.length; i++) {
+      if (req.approval_chain[i].status === "pending") {
+        req.approval_chain[i].status = "skipped";
+        req.approval_chain[i].note = `Skipped due to rejection at ${req.approval_chain[stepIdx].stage_label} stage.`;
+      }
+    }
   } else if (decision === "info_requested") {
     req.status = "info_requested";
   } else {
@@ -368,7 +383,10 @@ export async function reviewFleetApprovalStep(
     // fallback
   }
 
-  const updatedList = requests.map((r) => (r.id === requestId ? req : r));
+  const existingStore = getLocalStore(orgId);
+  const updatedList = existingStore.some((r) => r.id === requestId)
+    ? existingStore.map((r) => (r.id === requestId ? req : r))
+    : [req, ...existingStore];
   saveLocalStore(orgId, updatedList);
   return req;
 }

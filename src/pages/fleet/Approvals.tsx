@@ -305,14 +305,44 @@ export default function FleetApprovals() {
           : "Clarification requested from submitter."
       );
 
-      setSelectedRequest(updated);
+      // Close modal on rejection or completion so user is not stuck on an inactive form
+      if (decision === "rejected" || updated.status === "approved") {
+        setSelectedRequest(null);
+      } else {
+        setSelectedRequest(updated);
+      }
       setReviewNote("");
       setSelectedVendorForApproval("");
-      loadData();
+      await loadData();
     } catch (e: any) {
       toast.error(e.message || "Failed to submit review");
     } finally {
       setReviewing(false);
+    }
+  };
+
+  // Direct 1-click Quick Review from cards
+  const handleQuickReview = async (req: FleetApprovalRequest, decision: "approved" | "rejected") => {
+    if (!profile) return;
+    try {
+      const updated = await reviewFleetApprovalStep(
+        orgId,
+        req.id,
+        req.current_stage as ApprovalStageId,
+        decision,
+        profile.id,
+        profile.full_name || "Manager",
+        decision === "rejected" ? "Quick rejected by manager" : "Quick approved by manager"
+      );
+
+      toast.success(
+        decision === "approved"
+          ? `Stage approved! ${updated.status === "approved" ? "All stages completed." : "Progressed to next department."}`
+          : "Request has been rejected."
+      );
+      await loadData();
+    } catch (e: any) {
+      toast.error(e.message || "Failed to process review");
     }
   };
 
@@ -728,7 +758,32 @@ export default function FleetApprovals() {
                       })}
                     </div>
 
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      {req.status.startsWith("pending") && (
+                        <>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleQuickReview(req, "rejected");
+                            }}
+                            className="gap-1 text-xs h-8 text-rose-600 hover:bg-rose-50 border-rose-200 dark:border-rose-900/40"
+                          >
+                            <X className="h-3.5 w-3.5" /> Reject
+                          </Button>
+                          <Button
+                            size="sm"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleQuickReview(req, "approved");
+                            }}
+                            className="gap-1 text-xs h-8 bg-emerald-600 hover:bg-emerald-700 text-white"
+                          >
+                            <Check className="h-3.5 w-3.5" /> Approve
+                          </Button>
+                        </>
+                      )}
                       <Button
                         variant="outline"
                         size="sm"

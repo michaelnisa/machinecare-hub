@@ -282,6 +282,7 @@ function FuelDialog({ open, onOpenChange, machines, trips = [], userId, onSaved 
     station: "",
     notes: "",
   });
+  const [unitPrice, setUnitPrice] = useState<string>("");
 
   useEffect(() => {
     if (open) {
@@ -295,9 +296,39 @@ function FuelDialog({ open, onOpenChange, machines, trips = [], userId, onSaved 
         station: "",
         notes: "",
       });
+      setUnitPrice("");
       setSelectedTripId("none");
     }
   }, [open]);
+
+  const handleUnitPriceChange = (val: string) => {
+    setUnitPrice(val);
+    const p = parseFloat(val);
+    const l = parseFloat(form.fuel_litres);
+    if (!isNaN(p) && !isNaN(l) && l > 0) {
+      setForm((prev: any) => ({ ...prev, fuel_cost: String(Math.round(p * l)) }));
+    }
+  };
+
+  const handleLitresChange = (val: string) => {
+    setForm((prev: any) => {
+      const l = parseFloat(val);
+      const p = parseFloat(unitPrice);
+      if (!isNaN(p) && !isNaN(l) && p > 0) {
+        return { ...prev, fuel_litres: val, fuel_cost: String(Math.round(p * l)) };
+      }
+      return { ...prev, fuel_litres: val };
+    });
+  };
+
+  const handleFuelCostChange = (val: string) => {
+    setForm((prev: any) => ({ ...prev, fuel_cost: val }));
+    const total = parseFloat(val);
+    const l = parseFloat(form.fuel_litres);
+    if (!isNaN(total) && !isNaN(l) && l > 0) {
+      setUnitPrice(String(Math.round((total / l) * 100) / 100));
+    }
+  };
 
   // Filter trips if machine is already selected
   const availableTripsForMachine = useMemo(() => {
@@ -445,34 +476,53 @@ function FuelDialog({ open, onOpenChange, machines, trips = [], userId, onSaved 
             </div>
 
             <div className="space-y-1">
-              <Label className="text-xs font-medium">Fuel Litres (L)</Label>
+              <Label className="text-xs font-medium">Fuel Rate / Price per Litre</Label>
+              <Input
+                type="number"
+                step="any"
+                placeholder="e.g. 3150"
+                value={unitPrice}
+                onChange={(e) => handleUnitPriceChange(e.target.value)}
+                className="h-9 text-xs"
+              />
+            </div>
+
+            <div className="space-y-1">
+              <Label className="text-xs font-medium">Fuel Litres (L) *</Label>
               <Input
                 type="number"
                 step="any"
                 placeholder="Litres filled"
                 value={form.fuel_litres ?? ""}
-                onChange={(e) => setForm({ ...form, fuel_litres: e.target.value })}
+                onChange={(e) => handleLitresChange(e.target.value)}
                 className="h-9 text-xs"
                 required
               />
             </div>
 
-            <div className="space-y-1">
-              <Label className="text-xs font-medium">Fuel Cost</Label>
+            <div className="space-y-1 sm:col-span-2">
+              <div className="flex items-center justify-between">
+                <Label className="text-xs font-semibold text-primary">Total Fuel Cost / Amount (Auto-Calculated) *</Label>
+                {unitPrice && form.fuel_litres && Number(unitPrice) > 0 && Number(form.fuel_litres) > 0 && (
+                  <span className="text-[11px] text-muted-foreground font-mono">
+                    {formatNumber(Number(unitPrice))} × {formatNumber(Number(form.fuel_litres))} L
+                  </span>
+                )}
+              </div>
               <div className="flex gap-1.5">
                 <Input
                   type="number"
                   step="any"
-                  placeholder="Amount"
+                  placeholder="Total amount"
                   value={form.fuel_cost ?? ""}
-                  onChange={(e) => setForm({ ...form, fuel_cost: e.target.value })}
-                  className="h-9 text-xs flex-1"
+                  onChange={(e) => handleFuelCostChange(e.target.value)}
+                  className="h-9 text-xs flex-1 font-semibold"
                   required
                 />
                 <select
                   value={form.currency ?? "TZS"}
                   onChange={(e) => setForm({ ...form, currency: e.target.value })}
-                  className="h-9 rounded-md border border-input bg-background px-2 text-xs"
+                  className="h-9 rounded-md border border-input bg-background px-2 text-xs font-medium"
                 >
                   <option value="TZS">TZS</option>
                   <option value="USD">USD</option>

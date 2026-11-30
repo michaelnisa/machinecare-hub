@@ -19,8 +19,9 @@ const T = {
     title: "Add Fuel",
     desc: "Record a fuel refill and tie it to a vehicle trip.",
     date: "Date",
+    rate: "Price per Litre",
     litres: "Litres (L)",
-    cost: "Cost",
+    cost: "Total Cost",
     currency: "Currency",
     odometer: "Hours / Odometer (km)",
     station: "Station / Vendor",
@@ -33,8 +34,9 @@ const T = {
     title: "Ongeza Mafuta",
     desc: "Rekodi mafuta yaliyowekwa na unganisha na safari ya gari.",
     date: "Tarehe",
+    rate: "Bei kwa Lita",
     litres: "Lita (L)",
-    cost: "Gharama",
+    cost: "Jumla ya Gharama",
     currency: "Sarafu",
     odometer: "Masaa / Odometa (km)",
     station: "Kituo cha Mafuta",
@@ -54,6 +56,7 @@ export function QuickFuelDialog({ open, onOpenChange, machineId, onSaved }: Prop
   const [currentOdo, setCurrentOdo] = useState<number | null>(null);
   const [trips, setTrips] = useState<any[]>([]);
   const [selectedTripId, setSelectedTripId] = useState<string>("none");
+  const [unitPrice, setUnitPrice] = useState<string>("");
 
   useEffect(() => {
     if (open && machineId) {
@@ -66,6 +69,7 @@ export function QuickFuelDialog({ open, onOpenChange, machineId, onSaved }: Prop
         station: "",
         notes: "",
       });
+      setUnitPrice("");
       setSelectedTripId("none");
 
       // Load current vehicle odometer
@@ -94,6 +98,35 @@ export function QuickFuelDialog({ open, onOpenChange, machineId, onSaved }: Prop
         });
     }
   }, [open, machineId]);
+
+  const handleUnitPriceChange = (val: string) => {
+    setUnitPrice(val);
+    const p = parseFloat(val);
+    const l = parseFloat(form.fuel_litres);
+    if (!isNaN(p) && !isNaN(l) && l > 0) {
+      setForm((prev: any) => ({ ...prev, fuel_cost: String(Math.round(p * l)) }));
+    }
+  };
+
+  const handleLitresChange = (val: string) => {
+    setForm((prev: any) => {
+      const l = parseFloat(val);
+      const p = parseFloat(unitPrice);
+      if (!isNaN(p) && !isNaN(l) && p > 0) {
+        return { ...prev, fuel_litres: val, fuel_cost: String(Math.round(p * l)) };
+      }
+      return { ...prev, fuel_litres: val };
+    });
+  };
+
+  const handleFuelCostChange = (val: string) => {
+    setForm((prev: any) => ({ ...prev, fuel_cost: val }));
+    const total = parseFloat(val);
+    const l = parseFloat(form.fuel_litres);
+    if (!isNaN(total) && !isNaN(l) && l > 0) {
+      setUnitPrice(String(Math.round((total / l) * 100) / 100));
+    }
+  };
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -207,26 +240,37 @@ export function QuickFuelDialog({ open, onOpenChange, machineId, onSaved }: Prop
               />
             </Field>
 
+            <Field label={t.rate}>
+              <input
+                type="number"
+                step="any"
+                value={unitPrice}
+                onChange={(e) => handleUnitPriceChange(e.target.value)}
+                className="h-9 w-full rounded-md border border-input bg-background px-2.5 text-xs"
+                placeholder="e.g. 3150"
+              />
+            </Field>
+
             <Field label={t.litres}>
               <input
                 type="number"
                 step="any"
                 required
                 value={form.fuel_litres ?? ""}
-                onChange={(e) => setForm({ ...form, fuel_litres: e.target.value })}
+                onChange={(e) => handleLitresChange(e.target.value)}
                 className="h-9 w-full rounded-md border border-input bg-background px-2.5 text-xs"
                 placeholder="0.00"
               />
             </Field>
 
-            <Field label={t.cost}>
+            <Field label={`${t.cost} (Auto-Calculated)`}>
               <input
                 type="number"
                 step="any"
                 required
                 value={form.fuel_cost ?? ""}
-                onChange={(e) => setForm({ ...form, fuel_cost: e.target.value })}
-                className="h-9 w-full rounded-md border border-input bg-background px-2.5 text-xs"
+                onChange={(e) => handleFuelCostChange(e.target.value)}
+                className="h-9 w-full rounded-md border border-input bg-background px-2.5 text-xs font-semibold"
                 placeholder="0.00"
               />
             </Field>
