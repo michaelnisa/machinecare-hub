@@ -489,6 +489,22 @@ function InviteDialog({
             inviteLink: data.inviteLink || `${appOrigin}/accept-invite/${data.token}`,
             organisationName: data.organisationName || orgName,
           });
+          if (data.token) {
+            try {
+              const cachedRaw = localStorage.getItem("mc_cached_org_invites") || "{}";
+              const cachedMap = JSON.parse(cachedRaw);
+              cachedMap[data.token] = {
+                organisation_name: data.organisationName || orgName,
+                organisation_id: profile.organisation_id,
+                email: normalizedEmail,
+                role,
+                department,
+                status: "pending",
+                expires_at: new Date(Date.now() + 7 * 86400000).toISOString(),
+              };
+              localStorage.setItem("mc_cached_org_invites", JSON.stringify(cachedMap));
+            } catch {}
+          }
           setEmailDispatched(Boolean(data.emailSent));
           setStatusMessage(data.message || "Invite link ready");
           if (data.emailSent) {
@@ -532,6 +548,21 @@ function InviteDialog({
       }
 
       const fallbackLink = `${appOrigin}/accept-invite/${data.token}`;
+      try {
+        const cachedRaw = localStorage.getItem("mc_cached_org_invites") || "{}";
+        const cachedMap = JSON.parse(cachedRaw);
+        cachedMap[data.token] = {
+          organisation_name: orgName,
+          organisation_id: profile.organisation_id,
+          email: normalizedEmail,
+          role,
+          department,
+          status: "pending",
+          expires_at: new Date(Date.now() + 7 * 86400000).toISOString(),
+        };
+        localStorage.setItem("mc_cached_org_invites", JSON.stringify(cachedMap));
+      } catch {}
+
       setCreatedResult({
         directCreated: false,
         email: normalizedEmail,

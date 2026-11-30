@@ -116,6 +116,47 @@ export function usePermissions() {
   const [role, setRole] = useState<Role | null>(null);
   const [loading, setLoading] = useState(true);
 
+  const resolveFallbackRole = (): Role | null => {
+    // 1. Check user metadata
+    const metaRole = (user?.user_metadata?.role || (user as any)?.role) as Role;
+    if (metaRole && RANK[metaRole]) return metaRole;
+
+    // 2. Check active fallback session in localStorage
+    try {
+      if (typeof window !== "undefined") {
+        const fbRaw = localStorage.getItem("mc_fallback_auth_session");
+        if (fbRaw) {
+          const fb = JSON.parse(fbRaw);
+          if (fb?.role && RANK[fb.role as Role]) return fb.role as Role;
+          if (fb?.user?.user_metadata?.role && RANK[fb.user.user_metadata.role as Role]) {
+            return fb.user.user_metadata.role as Role;
+          }
+        }
+      }
+    } catch {}
+
+    // 3. Check invited credentials cache for this email
+    try {
+      if (user?.email && typeof window !== "undefined") {
+        const credsRaw = localStorage.getItem("mc_invited_user_credentials");
+        if (credsRaw) {
+          const credsMap = JSON.parse(credsRaw);
+          const userCred = credsMap[user.email.trim().toLowerCase()];
+          if (userCred?.role && RANK[userCred.role as Role]) return userCred.role as Role;
+        }
+      }
+    } catch {}
+
+    // 4. Infer from profile department
+    const dept = (profile?.department || "").toLowerCase().trim();
+    if (dept === "hr" || dept.includes("human resource")) return "hr";
+    if (dept === "finance" || dept === "accounting" || dept.includes("account")) return "accountant";
+    if (dept === "workshop" || dept === "mechanic") return "technician";
+    if (dept.includes("dispatch")) return "viewer";
+
+    return null;
+  };
+
   useEffect(() => {
     if (!user || !profile) {
       setLoading(false);
@@ -126,19 +167,32 @@ export function usePermissions() {
       .rpc("get_my_roles")
       .then(({ data }) => {
         const roles = (data ?? []) as Role[];
-        if (roles.length === 0) {
-          setRole(null);
+        if (roles.length > 0) {
+          roles.sort((a, b) => RANK[b] - RANK[a]);
+          setRole(roles[0]);
           setLoading(false);
           return;
         }
-        roles.sort((a, b) => RANK[b] - RANK[a]);
-        setRole(roles[0]);
+        const fallback = resolveFallbackRole();
+        setRole(fallback);
         setLoading(false);
       })
       .catch(() => {
-        setRole(null);
+        const fallback = resolveFallbackRole();
+        setRole(fallback);
         setLoading(false);
       });
+  }, [user, profile]);
+
+  useEffect(() => {
+    const handleAuthChanged = () => {
+      const fallback = resolveFallbackRole();
+      if (fallback) setRole(fallback);
+    };
+    if (typeof window !== "undefined") {
+      window.addEventListener("mc_auth_changed", handleAuthChanged);
+      return () => window.removeEventListener("mc_auth_changed", handleAuthChanged);
+    }
   }, [user, profile]);
 
   const can = (min: Role) => role !== null && RANK[role] >= RANK[min];

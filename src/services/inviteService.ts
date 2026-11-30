@@ -21,35 +21,94 @@ export interface AcceptInviteResult {
 
 export async function getInvitePreview(token: string): Promise<{ data: InvitePreviewData | null; error: any }> {
   try {
-    const { data, error } = await (supabase as any)
-      .rpc("get_invite_preview", { _token: token })
-      .maybeSingle();
+    let rawData: any = null;
+    let rawError: any = null;
 
-    if (error || !data) {
-      return { data: null, error: error || new Error("Invite not found") };
+    try {
+      const { data, error } = await (supabase as any)
+        .rpc("get_invite_preview", { _token: token })
+        .maybeSingle();
+      rawData = data;
+      rawError = error;
+    } catch (e: any) {
+      rawError = e;
     }
 
-    const preview: InvitePreviewData = {
-      organisation_name: data.organisation_name ?? "an organisation",
-      email: data.email,
-      role: data.role,
-      expired: Boolean(data.expired),
-    };
+    let preview: InvitePreviewData | null = null;
+
+    if (rawData) {
+      preview = {
+        organisation_name: rawData.organisation_name ?? "Logistixware",
+        email: rawData.email,
+        role: rawData.role,
+        expired: Boolean(rawData.expired),
+      };
+    } else {
+      // Direct table query fallback in case RPC failed or was not called
+      try {
+        const { data: tblData } = await supabase
+          .from("org_invites")
+          .select("email, role, department, status, expires_at, organisation_id, organisations(id, name, logo_url)")
+          .eq("token", token)
+          .maybeSingle();
+
+        if (tblData) {
+          const org = tblData.organisations as any;
+          preview = {
+            organisation_name: org?.name ?? "Logistixware",
+            email: tblData.email,
+            role: tblData.role,
+            department: tblData.department,
+            expired: tblData.status !== "pending" || new Date(tblData.expires_at) < new Date(),
+            organisation_id: tblData.organisation_id,
+            logo_url: org?.logo_url,
+          };
+        }
+      } catch {}
+
+      // Cached local invite fallback (e.g. created during invite generation)
+      if (!preview && typeof window !== "undefined") {
+        try {
+          const cachedRaw = localStorage.getItem("mc_cached_org_invites");
+          if (cachedRaw) {
+            const cachedMap = JSON.parse(cachedRaw);
+            const cached = cachedMap[token];
+            if (cached) {
+              preview = {
+                organisation_name: cached.organisation_name || "Logistixware",
+                email: cached.email,
+                role: cached.role,
+                department: cached.department,
+                expired: cached.expires_at ? new Date(cached.expires_at) < new Date() : false,
+                organisation_id: cached.organisation_id,
+                logo_url: LOGISTIXWARE_DEFAULT_LOGO,
+              };
+            }
+          }
+        } catch {}
+      }
+    }
+
+    if (!preview) {
+      return { data: null, error: rawError || new Error("Invite not found") };
+    }
 
     // Enrich with organisation_id and logo_url if possible
-    try {
-      const { data: orgData } = await supabase
-        .from("organisations")
-        .select("id, name, logo_url")
-        .ilike("name", preview.organisation_name)
-        .maybeSingle();
+    if (!preview.organisation_id || !preview.logo_url) {
+      try {
+        const { data: orgData } = await supabase
+          .from("organisations")
+          .select("id, name, logo_url")
+          .ilike("name", preview.organisation_name)
+          .maybeSingle();
 
-      if (orgData) {
-        preview.organisation_id = orgData.id;
-        preview.logo_url = orgData.logo_url;
+        if (orgData) {
+          if (!preview.organisation_id) preview.organisation_id = orgData.id;
+          if (!preview.logo_url) preview.logo_url = orgData.logo_url;
+        }
+      } catch {
+        // ignore lookup error if restricted by RLS
       }
-    } catch {
-      // ignore lookup error if restricted by RLS
     }
 
     if (
@@ -279,6 +338,59 @@ export async function acceptOrgInviteWithPassword(
         }).eq("token", token);
       } catch (linkErr) {
         console.warn("Profile/role link notice:", linkErr);
+      }
+
+      // Try accept_org_invite RPC
+      try {
+        await (supabase as any).rpc("accept_org_invite", { _token: token });
+      } catch {}
+
+      // Store registered credentials for subsequent Login.tsx logins and role lookups
+      try {
+        const credsRaw = localStorage.getItem("mc_invited_user_credentials") || "{}";
+        const credsMap = JSON.parse(credsRaw);
+        credsMap[normalizedEmail] = {
+          userId: authUser.id,
+          email: normalizedEmail,
+          password,
+          fullName: effectiveName,
+          orgId,
+          orgName,
+          role,
+          department,
+          token,
+          joinedAt: new Date().toISOString(),
+        };
+        localStorage.setItem("mc_invited_user_credentials", JSON.stringify(credsMap));
+      } catch (e) {
+        console.warn("Saving invited creds notice:", e);
+      }
+
+      // Register worker in mc_staff_workers_${orgId}
+      try {
+        const workersKey = `mc_staff_workers_${orgId}`;
+        const rawWorkers = localStorage.getItem(workersKey) || "[]";
+        const workers = JSON.parse(rawWorkers);
+        const existingIdx = workers.findIndex((w: any) => w.email?.toLowerCase() === normalizedEmail);
+        const workerRecord = {
+          id: authUser.id,
+          organisation_id: orgId,
+          employee_id: `EMP-${Math.floor(1000 + Math.random() * 9000)}`,
+          full_name: effectiveName,
+          email: normalizedEmail,
+          designation: role,
+          department: department || "Operations",
+          status: "active",
+          created_at: new Date().toISOString(),
+        };
+        if (existingIdx >= 0) {
+          workers[existingIdx] = { ...workers[existingIdx], ...workerRecord };
+        } else {
+          workers.push(workerRecord);
+        }
+        localStorage.setItem(workersKey, JSON.stringify(workers));
+      } catch (e) {
+        console.warn("Saving staff worker notice:", e);
       }
 
       return {

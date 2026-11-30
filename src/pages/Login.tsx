@@ -78,6 +78,10 @@ export default function Login() {
               organisation: {
                 id: userCred.orgId,
                 name: userCred.orgName,
+                logo_url:
+                  userCred.orgName?.toLowerCase().includes("logistix") || userCred.orgId === "df6b0c4b-e56b-4694-838a-0381eb480043"
+                    ? "https://hvihfqlzwblsytdvkanz.supabase.co/storage/v1/object/public/org-logos/df6b0c4b-e56b-4694-838a-0381eb480043/logo/logo.png"
+                    : null,
                 plan: "enterprise",
                 industry_profile: "fleet_logistics",
               },

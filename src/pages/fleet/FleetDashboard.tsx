@@ -1596,10 +1596,7 @@ export default function FleetDashboard() {
                 </div>
               </div>
               <div className="text-right">
-                <span className="inline-flex items-center gap-1.5 rounded-full border border-primary/30 bg-primary/10 px-3 py-1 text-xs font-semibold text-primary">
-                  <ShieldCheck className="h-4 w-4" /> Fleet Operations Edition
-                </span>
-                <div className="text-[11px] text-muted-foreground mt-1">Certified Digital Transformation Dossier</div>
+                <div className="text-[11px] text-muted-foreground">Certified Digital Transformation Dossier</div>
               </div>
             </div>
 
