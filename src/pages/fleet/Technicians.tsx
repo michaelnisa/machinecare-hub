@@ -173,9 +173,9 @@ export default function FleetTechnicians() {
         </div>
 
         <div className="flex items-center gap-2">
-          <Link to="/finance/payroll">
+          <Link to="/work-orders">
             <Button variant="outline" className="gap-2 shadow-xs cursor-pointer">
-              <Banknote className="h-4 w-4" /> Salaries & Overtime
+              <ClipboardList className="h-4 w-4" /> Workshop Job Cards
             </Button>
           </Link>
           {canWrite && (

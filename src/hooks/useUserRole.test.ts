@@ -65,6 +65,27 @@ describe("useUserRole", () => {
     expect(result.current.isManager).toBe(false);
   });
 
+  it("correctly identifies hr role and its permissions", async () => {
+    mockRoles(["hr"]);
+    const { result } = renderHook(() => useUserRole());
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.role).toBe("hr");
+    expect(result.current.isHr).toBe(true);
+    expect(result.current.can("viewer")).toBe(true);
+    expect(result.current.can("hr")).toBe(true);
+    expect(result.current.can("manager")).toBe(false);
+  });
+
+  it("correctly identifies accountant role and its permissions", async () => {
+    mockRoles(["accountant"]);
+    const { result } = renderHook(() => useUserRole());
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.role).toBe("accountant");
+    expect(result.current.isAccountant).toBe(true);
+    expect(result.current.can("accountant")).toBe(true);
+    expect(result.current.can("hr")).toBe(false);
+  });
+
   it("does not fetch roles when there is no signed-in user", () => {
     mockUseAuth.mockReturnValue({ user: null, profile: null });
     const { result } = renderHook(() => useUserRole());

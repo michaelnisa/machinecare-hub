@@ -7,12 +7,13 @@ import { useEffect, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
 
-export type Role = "owner" | "manager" | "accountant" | "engineer" | "technician" | "viewer";
+export type Role = "owner" | "manager" | "hr" | "accountant" | "engineer" | "technician" | "viewer";
 
 export const FLEET_ROLE_TITLES: Record<Role, string> = {
   owner: "Fleet Director / GM",
   manager: "Fleet Operations Manager",
-  accountant: "Fleet Financial Controller",
+  hr: "Human Resources Officer / Manager",
+  accountant: "Fleet Financial Controller / Accountant",
   engineer: "Workshop Superintendent",
   technician: "Fleet Commercial Mechanic",
   viewer: "Dispatcher / Route Controller",
@@ -21,13 +22,14 @@ export const FLEET_ROLE_TITLES: Record<Role, string> = {
 export const FLEET_ROLE_DESCRIPTIONS: Record<Role, string> = {
   owner: "Overall fleet governance, capital expenditure sign-offs, and company-wide billing.",
   manager: "Vehicle allocations, trip dispatch approvals, fleet turnaround times, and driver schedules.",
-  accountant: "Trip safari float advances, fuel card audits, supplier payments, and cost-per-km.",
+  hr: "Employee and driver registration, dual next-of-kin records, statutory leave matrix, probation evaluations, and staff loans.",
+  accountant: "Trip safari float advances, fuel card audits, customer billing, supplier payments, and cost-per-km.",
   engineer: "Vehicle PM schedules, digital job card technical sign-offs, and spare parts requisitions.",
   technician: "Commercial truck repairs, component defect resolution, tyre maintenance, and roadside rescue.",
   viewer: "Live telematics tracking, journey waybill access, and read-only operational visibility.",
 };
 
-const RANK: Record<Role, number> = { owner: 5, manager: 4, accountant: 3, engineer: 3, technician: 2, viewer: 1 };
+const RANK: Record<Role, number> = { owner: 6, manager: 5, hr: 4, accountant: 3, engineer: 3, technician: 2, viewer: 1 };
 
 const ROLE_PERMISSIONS: Record<Role, string[]> = {
   owner: ["*:*"],
@@ -46,6 +48,13 @@ const ROLE_PERMISSIONS: Record<Role, string[]> = {
     "integrations:test",
     "integrations:sync",
     "users:read",
+  ],
+  hr: [
+    "hr:*",
+    "users:*",
+    "fleet:read",
+    "reports:read",
+    "connected_data:read",
   ],
   accountant: [
     "finance:*",
@@ -147,7 +156,7 @@ export function usePermissions() {
   };
 
   const canAuthorTemplates = role === "owner" || role === "engineer";
-  const canWrite = role === "owner" || role === "manager" || role === "accountant" || role === "technician";
+  const canWrite = role === "owner" || role === "manager" || role === "hr" || role === "accountant" || role === "technician";
 
   return {
     role,
@@ -158,7 +167,8 @@ export function usePermissions() {
     canWrite,
     isOwner: role === "owner",
     isManager: can("manager"),
-    isAccountant: role === "accountant" || role === "owner" || role === "manager",
+    isHr: role === "hr" || profile?.department === "hr",
+    isAccountant: role === "accountant" || profile?.department === "finance" || profile?.department === "accounting",
     isEngineer: role === "engineer",
     isTechnician: can("technician"),
   };

@@ -84,7 +84,7 @@ type NavGroup = { id: string; label: string; items: NavItem[] };
 export function Sidebar() {
   const { user, profile, organisation, signOut } = useAuth();
   const { isFleet, isGarage, isMixed } = useIndustry();
-  const { isManager } = useUserRole();
+  const { role, isManager, isOwner } = useUserRole();
   const navigate = useNavigate();
   const { t } = useI18n();
 
@@ -174,7 +174,8 @@ export function Sidebar() {
       id: "dept-hr",
       label: "HR Department",
       items: [
-        { to: "/hr", label: "Staff & Drivers Directory", icon: Users },
+        { to: "/fleet/drivers", label: "Driver Management & KYC", icon: Contact },
+        { to: "/hr", label: "Staff & Employee Register", icon: Users },
         { to: "/hr?tab=leave-matrix", label: "Statutory Leave Matrix", icon: FileSpreadsheet },
         { to: "/hr?tab=leave-applications", label: "Leave Applications", icon: ClipboardCheck },
         { to: "/hr?tab=probation", label: "Probation Evaluations", icon: Clock },
@@ -372,7 +373,6 @@ export function Sidebar() {
           { to: "/fleet/vehicles", label: "Vehicles", icon: Truck },
           { to: "/fleet/live-map", label: "Live GPS Fleet", icon: MapPin },
           { to: "/live", label: "Live TV", icon: Tv },
-          { to: "/fleet/drivers", label: "Drivers", icon: Contact },
           { to: "/fleet/trips", label: "Trips", icon: Route },
           { to: "/fleet/approvals", label: "Approvals", icon: ShieldCheck },
           { to: "/fleet/documents", label: "Documents", icon: FileText },
@@ -464,7 +464,6 @@ export function Sidebar() {
           { to: "/fleet/vehicles", label: "Vehicles & Assets", icon: Truck },
           { to: "/fleet/live-map", label: "Live Telematics & GPS", icon: MapPin },
           { to: "/live", label: "Live TV", icon: Tv },
-          { to: "/fleet/drivers", label: "Driver Management", icon: Contact },
           { to: "/fleet/trips", label: "Trips & Dispatch", icon: Route },
           { to: "/fuel", label: "Fuel & Bowser Logs", icon: Fuel },
           { to: "/fleet/inspections", label: "Pre-Trip Inspections", icon: CheckCircle2 },
@@ -529,17 +528,7 @@ export function Sidebar() {
           { to: "/finance/reports", label: "Cost & Audit Statements", icon: BarChart3 },
         ],
       },
-      {
-        id: "dept-hr",
-        label: "HR Department",
-        items: [
-          { to: "/hr", label: "Staff & Drivers Directory", icon: Users },
-          { to: "/hr?tab=leave-matrix", label: "Statutory Leave Matrix", icon: FileSpreadsheet },
-          { to: "/hr?tab=leave-applications", label: "Leave Applications", icon: ClipboardCheck },
-          { to: "/hr?tab=probation", label: "Probation Evaluations", icon: Clock },
-          { to: "/hr?tab=loans", label: "Staff Loans & Advances", icon: Banknote },
-        ],
-      },
+      hrNavGroup,
       {
         id: "dept-management",
         label: "Management & Approvals",
@@ -564,7 +553,7 @@ export function Sidebar() {
         ],
       },
     ],
-    [isAdmin, isLogistix],
+    [isAdmin, isLogistix, hrNavGroup],
   );
 
   // Workshop/Garage nav — a fully separate product experience from
@@ -639,7 +628,11 @@ export function Sidebar() {
     [t, isAdmin],
   );
 
-  const isSafetyDept = profile?.department === "safety";
+  const dept = (profile?.department || "").toLowerCase().trim();
+  const isSafetyDept = dept === "safety";
+  const isAccountantRole = (role === "accountant" || dept === "finance" || dept === "accounting" || dept.includes("account")) && !isAdmin && !isOwner;
+  const isHrRole = (role === "hr" || dept === "hr" || dept.includes("human resource")) && !isAdmin && !isOwner;
+  const isTechnicianRole = (role === "technician" || dept === "workshop" || dept === "mechanic") && !isAdmin && !isOwner && !isManager;
 
   const safetyDeptGroups: NavGroup[] = useMemo(
     () => [
@@ -691,6 +684,145 @@ export function Sidebar() {
       },
     ],
     [t, isAdmin],
+  );
+
+  const hrRoleGroups: NavGroup[] = useMemo(
+    () => [
+      {
+        id: "hr-overview",
+        label: "Overview",
+        items: [
+          { to: "/hr", label: "HR Dashboard", icon: LayoutDashboard },
+          { to: "/dashboard", label: "Executive Summary", icon: Gauge },
+          { to: "/notifications", label: t.nav.notifications, icon: Bell },
+        ],
+      },
+      hrNavGroup,
+      {
+        id: "hr-people",
+        label: "People & Training",
+        items: [
+          { to: "/team", label: "Staff & User Roles", icon: Users },
+          { to: "/induction/dashboard", label: t.nav.induction, icon: GraduationCap },
+          { to: "/induction/programmes", label: t.nav.inductionProgrammes, icon: ClipboardList },
+          { to: "/induction/inductees", label: t.nav.inductionInductees, icon: UserCheck },
+          { to: "/safety/competency", label: "Training & Competency", icon: ShieldCheck },
+        ],
+      },
+      {
+        id: "hr-payroll",
+        label: "Payroll & Deductions",
+        items: [
+          { to: "/finance/payroll", label: "Staff Payroll & Overtime", icon: Banknote },
+          { to: "/hr?tab=loans", label: "Staff Loans & Advances", icon: Wallet },
+        ],
+      },
+      {
+        id: "system",
+        label: "System",
+        items: [
+          { to: "/settings", label: t.nav.settings, icon: Settings },
+          ...(isAdmin ? [{ to: "/admin", label: "Admin Portal", icon: ShieldAlert }] : []),
+        ],
+      },
+    ],
+    [t, isAdmin, hrNavGroup],
+  );
+
+  const accountantRoleGroups: NavGroup[] = useMemo(
+    () => [
+      {
+        id: "finance-overview",
+        label: "Overview",
+        items: [
+          { to: "/finance", label: "Financial Dashboard", icon: LayoutDashboard },
+          { to: "/dashboard", label: "Executive Summary", icon: Gauge },
+          { to: "/notifications", label: t.nav.notifications, icon: Bell },
+        ],
+      },
+      {
+        id: "accountant-finance",
+        label: "Finance & Accounts",
+        items: [
+          { to: "/finance", label: "Financial Dashboard", icon: LayoutDashboard },
+          { to: "/finance/expenses", label: "Expense Vouchers", icon: Receipt },
+          { to: "/finance/fuel", label: "Fuel Reconciliation", icon: Fuel },
+          { to: "/finance/trips", label: "Trip Revenue & Costs", icon: Route },
+          { to: "/finance/vehicle-profitability", label: "Chassis Profit & Loss", icon: TrendingUp },
+          { to: "/finance/budgeting", label: "Fleet & Depots Budget", icon: PiggyBank },
+          { to: "/finance/payroll", label: "Staff Payroll & Overtime", icon: Banknote },
+          { to: "/hr?tab=loans", label: "Staff Loans & Advances", icon: Wallet },
+          { to: "/finance/suppliers", label: "Supplier AP & Bills", icon: Building2 },
+          { to: "/finance/invoices", label: "Customer Billing & AR", icon: FileText },
+          { to: "/finance/cash-flow", label: "Cash Flow", icon: Wallet },
+          { to: "/accounting", label: "Accounting & Receipts", icon: Receipt },
+          { to: "/finance/reports", label: "Cost & Audit Statements", icon: BarChart3 },
+        ],
+      },
+      {
+        id: "accountant-procurement",
+        label: "Procurement & Stores Audit",
+        items: [
+          { to: "/inventory/purchase-orders", label: "Purchase Orders (POs)", icon: ClipboardList },
+          { to: "/inventory/purchase-requests", label: "Purchase Requisitions", icon: FileText },
+          { to: "/fleet/approvals", label: "Financial Approvals", icon: ShieldCheck },
+          { to: "/inventory/suppliers", label: "Supplier Directory", icon: Building2 },
+          { to: "/inventory/reports", label: "Stock Valuation & Audit", icon: FileBarChart },
+        ],
+      },
+      {
+        id: "system",
+        label: "System",
+        items: [
+          { to: "/team", label: "Organization Team", icon: Users },
+          { to: "/settings", label: t.nav.settings, icon: Settings },
+          ...(isAdmin ? [{ to: "/admin", label: "Admin Portal", icon: ShieldAlert }] : []),
+        ],
+      },
+    ],
+    [t, isAdmin],
+  );
+
+  const technicianRoleGroups: NavGroup[] = useMemo(
+    () => [
+      {
+        id: "tech-overview",
+        label: "Overview",
+        items: [
+          { to: "/fleet/workshop", label: "Workshop Dashboard", icon: LayoutDashboard },
+          { to: "/notifications", label: t.nav.notifications, icon: Bell },
+        ],
+      },
+      {
+        id: "tech-workshop",
+        label: "Workshop Operations",
+        items: [
+          { to: "/work-orders", label: "Job Cards & Repairs", icon: ClipboardList },
+          { to: "/fault-reports", label: "Defects & Fault Reports", icon: AlertTriangle },
+          { to: "/maintenance/schedules", label: "Preventive Schedules", icon: ClipboardCheck },
+          { to: "/maintenance/calendar", label: "Maintenance Calendar", icon: Calendar },
+          { to: "/checklist-templates", label: "Inspection Checklists", icon: ClipboardCheck },
+          { to: "/fleet/tyres", label: "Tyre & Axle Matrix", icon: CircleDot },
+          { to: "/fleet/technicians", label: "Technicians & Rosters", icon: UserCog },
+        ],
+      },
+      {
+        id: "tech-spares",
+        label: "Stores & Spares",
+        items: [
+          { to: "/inventory/items", label: "Spare Parts Catalog", icon: Boxes },
+          { to: "/inventory/requests", label: "Material Issue Slips", icon: ClipboardList },
+        ],
+      },
+      {
+        id: "system",
+        label: "System",
+        items: [
+          { to: "/settings", label: t.nav.settings, icon: Settings },
+        ],
+      },
+    ],
+    [t],
   );
 
   const iotGroups: NavGroup[] = useMemo(
@@ -782,10 +914,17 @@ export function Sidebar() {
     [t, isAdmin],
   );
 
-  // When a user belongs to the Safety Department, isolate their view to Safety & People only.
+  // When a user belongs to a specific department or role, isolate their view to what they are supposed to see:
+  // - Safety: Safety & People only
+  // - HR: HR Department, Staff & Drivers, Leaves, Probation, Loans, Team, Induction
+  // - Accountant / Finance: Financial Dashboard, Expenses, Trips, Invoices, AP/AR, Payroll, POs, Audit
+  // - Technician / Mechanic: Workshop Dashboard, Job Cards, Faults, Checklists, PM Schedules, Spares
   // Otherwise, respect organisation.enabled_modules or fallback to legacy industry profiles.
   const groups = useMemo(() => {
     if (isSafetyDept) return safetyDeptGroups;
+    if (isHrRole) return hrRoleGroups;
+    if (isAccountantRole) return accountantRoleGroups;
+    if (isTechnicianRole) return technicianRoleGroups;
 
     // Direct Industry Profile or GPS Tracking Suite matching
     if (
@@ -1020,6 +1159,12 @@ export function Sidebar() {
       : manufacturingGroups;
   }, [
     isSafetyDept,
+    isHrRole,
+    hrRoleGroups,
+    isAccountantRole,
+    accountantRoleGroups,
+    isTechnicianRole,
+    technicianRoleGroups,
     organisation,
     isMixed,
     isFleet,

@@ -34,16 +34,17 @@ import { toast } from "sonner";
 import { formatDate, initials } from "@/lib/format";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 
-const STANDARD_ROLES: Role[] = ["owner", "manager", "engineer", "technician", "viewer"];
-const FLEET_ROLES: Role[] = ["owner", "manager", "accountant", "engineer", "technician", "viewer"];
+const STANDARD_ROLES: Role[] = ["owner", "manager", "hr", "accountant", "engineer", "technician", "viewer"];
+const FLEET_ROLES: Role[] = ["owner", "manager", "hr", "accountant", "engineer", "technician", "viewer"];
 
 const STANDARD_ROLE_DESC: Record<Role, string> = {
   owner: "Full access incl. billing & member management.",
-  manager: "Manage machines, work orders, inventory, and team.",
-  accountant: "Manage financial ledger, customer invoices, and reports.",
+  manager: "Manage operations, work orders, inventory, and team.",
+  hr: "Manage staff directory, driver registration & KYC, statutory leave, probation, and staff loans.",
+  accountant: "Manage financial ledger, customer invoices, supplier bills, and audit statements.",
   engineer: "Author & approve checklist templates; manage maintenance plans.",
   technician: "Log services, fuel, complete work orders.",
-  viewer: "Read-only access to equipment data.",
+  viewer: "Read-only access to operational data.",
 };
 
 export default function Team() {
