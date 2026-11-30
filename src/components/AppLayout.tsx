@@ -13,6 +13,7 @@ import { CommandPalette } from "@/components/CommandPalette";
 import { TechnicianQrModal } from "@/components/TechnicianQrModal";
 import { PlatformAdminOrgSwitcher } from "@/components/admin/PlatformAdminOrgSwitcher";
 import { isEnterpriseFleet } from "@/lib/fleetTiers";
+import { isLogistixwareAccount, purgeLogistixwareMockData } from "@/services/customerService";
 
 export default function AppLayout() {
   const { user, loading, organisation } = useAuth();
@@ -30,6 +31,12 @@ export default function AppLayout() {
         user?.user_metadata?.organisation_name ||
         organisation?.name ||
         "Company";
+
+  useEffect(() => {
+    if (isLogistixwareAccount(organisation)) {
+      purgeLogistixwareMockData(organisation?.id);
+    }
+  }, [organisation]);
 
   useEffect(() => {
     if (!loading && !user) {

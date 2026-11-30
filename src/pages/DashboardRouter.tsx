@@ -1,7 +1,8 @@
-import { lazy, Suspense } from "react";
+import { lazy, Suspense, useEffect } from "react";
 import { useAuth } from "@/contexts/AuthContext";
 import { useUserRole } from "@/hooks/useUserRole";
 import { useFeatureFlags } from "@/platform/feature_flags/useFeatureFlags";
+import { isLogistixwareAccount, purgeLogistixwareMockData } from "@/services/customerService";
 import Dashboard from "@/pages/Dashboard";
 import FleetDashboard from "@/pages/fleet/FleetDashboard";
 import GarageDashboard from "@/pages/garage/GarageDashboard";
@@ -18,6 +19,12 @@ export default function DashboardRouter() {
   const { organisation, profile } = useAuth();
   const { role, isOwner } = useUserRole();
   const { isFleet, isGarage, isManufacturing, isGpsTracking } = useFeatureFlags();
+
+  useEffect(() => {
+    if (isLogistixwareAccount(organisation)) {
+      purgeLogistixwareMockData(organisation?.id);
+    }
+  }, [organisation]);
 
   const enabledMods = organisation?.enabled_modules;
   const dept = (profile?.department || "").toLowerCase().trim();
