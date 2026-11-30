@@ -37,6 +37,7 @@ import { Link } from "react-router-dom";
 import { toast } from "sonner";
 import { formatDate, initials } from "@/lib/format";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { cn } from "@/lib/utils";
 
 const STANDARD_ROLES: Role[] = ["owner", "manager", "hr", "accountant", "engineer", "technician", "viewer"];
 const FLEET_ROLES: Role[] = ["owner", "manager", "hr", "accountant", "engineer", "technician", "viewer"];
