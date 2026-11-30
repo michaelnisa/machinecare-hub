@@ -1103,7 +1103,14 @@ export default function HrDashboard() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border">
-                  {leaveBalances.map((b, idx) => (
+                  {leaveBalances.length === 0 ? (
+                    <tr>
+                      <td colSpan={15} className="py-8 text-center text-muted-foreground font-sans">
+                        No registered staff records found. Add employees in the Staff Register to automatically track statutory leave balances.
+                      </td>
+                    </tr>
+                  ) : (
+                    leaveBalances.map((b, idx) => (
                     <tr key={b.id} className="hover:bg-muted/30 font-mono">
                       <td className="py-2.5 px-3 border-r text-muted-foreground font-sans">{idx + 1}</td>
                       <td className="py-2.5 px-3 border-r font-sans font-bold text-foreground">
@@ -1154,7 +1161,7 @@ export default function HrDashboard() {
                         </Button>
                       </td>
                     </tr>
-                  ))}
+                  )))}
                 </tbody>
               </table>
             </div>

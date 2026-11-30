@@ -918,8 +918,46 @@ export function getLeaveBalances(orgId: string): LeaveBalanceRecord[] {
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed)) {
         if (isLogistix) {
-          const cleaned = parsed.filter((b: any) => !String(b.id || "").startsWith("lv-bal-"));
-          if (cleaned.length !== parsed.length) {
+          const cleaned = parsed.filter(
+            (b: any) =>
+              !String(b.id || "").startsWith("lv-bal-") &&
+              !String(b.id || "").startsWith("lb-00") &&
+              !String(b.id || "").startsWith("lb-0") &&
+              !String(b.employee_id || "").startsWith("EMP-00")
+          );
+          // Sync with live registered employees in HR
+          const liveEmployees = getHrEmployees(orgId);
+          const existingEmpIds = new Set(cleaned.map((b: any) => b.employee_id));
+          let addedAny = false;
+          for (const emp of liveEmployees) {
+            if (!existingEmpIds.has(emp.employee_id)) {
+              cleaned.push({
+                id: `lb-${(emp.employee_id || emp.id).toLowerCase()}`,
+                employee_id: emp.employee_id || emp.id,
+                employee_name: emp.full_name,
+                job_name: emp.designation,
+                location_name: emp.location || "Dar-es-salaam",
+                vacpack_name: "Tanzania Standard Holiday",
+                annual_due: 28,
+                annual_taken: 0,
+                annual_balance: 28,
+                compassionate_due: 7,
+                compassionate_taken: 0,
+                compassionate_balance: 7,
+                sick_due: 126,
+                sick_taken: 0,
+                sick_balance: 126,
+                paternity_due: 7,
+                paternity_taken: 0,
+                paternity_balance: 7,
+                maternity_due: 84,
+                maternity_taken: 0,
+                maternity_balance: 84,
+              });
+              addedAny = true;
+            }
+          }
+          if (addedAny || cleaned.length !== parsed.length) {
             localStorage.setItem(key, JSON.stringify(cleaned));
           }
           return cleaned;
@@ -930,8 +968,32 @@ export function getLeaveBalances(orgId: string): LeaveBalanceRecord[] {
   } catch {}
 
   if (isLogistix) {
-    localStorage.setItem(key, JSON.stringify([]));
-    return [];
+    const liveEmployees = getHrEmployees(orgId);
+    const initialBalances: LeaveBalanceRecord[] = liveEmployees.map((emp) => ({
+      id: `lb-${(emp.employee_id || emp.id).toLowerCase()}`,
+      employee_id: emp.employee_id || emp.id,
+      employee_name: emp.full_name,
+      job_name: emp.designation,
+      location_name: emp.location || "Dar-es-salaam",
+      vacpack_name: "Tanzania Standard Holiday",
+      annual_due: 28,
+      annual_taken: 0,
+      annual_balance: 28,
+      compassionate_due: 7,
+      compassionate_taken: 0,
+      compassionate_balance: 7,
+      sick_due: 126,
+      sick_taken: 0,
+      sick_balance: 126,
+      paternity_due: 7,
+      paternity_taken: 0,
+      paternity_balance: 7,
+      maternity_due: 84,
+      maternity_taken: 0,
+      maternity_balance: 84,
+    }));
+    localStorage.setItem(key, JSON.stringify(initialBalances));
+    return initialBalances;
   }
   localStorage.setItem(key, JSON.stringify(DEFAULT_LEAVE_BALANCES));
   return DEFAULT_LEAVE_BALANCES;
@@ -960,7 +1022,15 @@ export function getLeaveApplications(orgId: string): LeaveApplication[] {
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed)) {
         if (isLogistix) {
-          const cleaned = parsed.filter((a: any) => !String(a.id || "").startsWith("lv-app-"));
+          const cleaned = parsed.filter(
+            (a: any) =>
+              !String(a.id || "").startsWith("lv-app-") &&
+              !String(a.id || "").startsWith("lapp-00") &&
+              !String(a.id || "").startsWith("la-00") &&
+              !String(a.application_number || "").startsWith("LAPP-2026-00") &&
+              !String(a.employee_id || "").startsWith("EMP-00") &&
+              !String(a.employee_id || "").startsWith("DRV-00")
+          );
           if (cleaned.length !== parsed.length) {
             localStorage.setItem(key, JSON.stringify(cleaned));
           }

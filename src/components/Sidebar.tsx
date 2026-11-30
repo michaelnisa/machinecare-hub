@@ -1317,7 +1317,7 @@ export function Sidebar() {
                 {companyDisplayName.includes("Enterprise") ? (
                   companyDisplayName.split(/(Enterprise)/gi).map((part, i) =>
                     part.toLowerCase() === "enterprise" ? (
-                      <span key={i} className="text-emerald-600 dark:text-emerald-400 font-extrabold">{part}</span>
+                      <span key={i} className="text-primary font-extrabold">{part}</span>
                     ) : (
                       part
                     )
@@ -1327,7 +1327,7 @@ export function Sidebar() {
                 )}
               </span>
               {isEnterpriseFleet(organisation) && (
-                <span className="shrink-0 inline-flex items-center rounded px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border border-emerald-500/30">
+                <span className="shrink-0 inline-flex items-center rounded px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider bg-primary text-white shadow-xs">
                   Enterprise
                 </span>
               )}
@@ -1367,7 +1367,7 @@ export function Sidebar() {
                   return <div className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground truncate">IoT & Telemetry</div>;
                 }
                 if (organisation.plan === "enterprise" || enabledMods.length >= 7) {
-                  return <div className="text-[11px] font-semibold uppercase tracking-wider text-emerald-600 dark:text-emerald-400 truncate">Enterprise</div>;
+                  return <div className="text-[11px] font-semibold uppercase tracking-wider text-primary truncate">Enterprise</div>;
                 }
                 if (enabledMods.includes("production") && !enabledMods.includes("maintenance")) {
                   return <div className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground truncate">Production</div>;

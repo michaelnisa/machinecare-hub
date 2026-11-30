@@ -264,7 +264,7 @@ export function PlatformAdminOrgSwitcher({ compact = false }: { compact?: boolea
               {organisation?.name || "Select Account"}
             </span>
             {isEnterpriseFleet(organisation) && (
-              <span className="shrink-0 text-[9px] px-1 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 font-bold border border-emerald-500/30">
+              <span className="shrink-0 text-[9px] px-1.5 py-0.5 rounded bg-primary text-white font-bold shadow-xs">
                 Enterprise
               </span>
             )}
@@ -341,7 +341,7 @@ export function PlatformAdminOrgSwitcher({ compact = false }: { compact?: boolea
                           </span>
                         )}
                         {isEnterpriseFleet(org) && (
-                          <span className="text-[9px] px-1 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-bold border border-emerald-500/30">
+                          <span className="text-[9px] px-1.5 py-0.5 rounded bg-primary text-white font-bold shadow-xs">
                             ENTERPRISE
                           </span>
                         )}

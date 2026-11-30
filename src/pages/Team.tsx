@@ -25,15 +25,12 @@ import {
   Clock,
   Send,
   CheckCircle2,
-  Truck,
   Building2,
-  Banknote,
   KeyRound,
   Check,
   Sparkles,
   ExternalLink,
 } from "lucide-react";
-import { Link } from "react-router-dom";
 import { toast } from "sonner";
 import { formatDate, initials } from "@/lib/format";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
@@ -175,7 +172,7 @@ export default function Team() {
             </h1>
             {isFleetMode && (
               <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 px-2.5 py-0.5 text-xs font-semibold text-emerald-700 dark:text-emerald-400 border border-emerald-500/20">
-                <Truck className="h-3 w-3" /> Fleet & Logistics
+                Fleet & Logistics
               </span>
             )}
           </div>
@@ -186,11 +183,6 @@ export default function Team() {
           </p>
         </div>
         <div className="flex items-center gap-2">
-          <Link to="/finance/payroll">
-            <Button variant="outline" className="gap-2 shadow-xs cursor-pointer">
-              <Banknote className="h-4 w-4" /> Staff Payroll & Overtime
-            </Button>
-          </Link>
           {isManager && (
             <Button onClick={() => setInviteOpen(true)}>
               <UserPlus className="mr-2 h-4 w-4" /> Invite member
@@ -560,7 +552,7 @@ function InviteDialog({
   const copyWhatsAppCredentials = () => {
     if (!createdResult) return;
     const loginUrl = `${window.location.origin}/login`;
-    const msg = `Hello ${createdResult.fullName || "there"},\n\nYour MachineCare account for ${createdResult.organisationName || "our organization"} is ready!\n\n🌐 Login Portal: ${loginUrl}\n📧 Email: ${createdResult.email}\n🔑 Temporary Password: ${createdResult.password}\n🏢 Department: ${createdResult.department || "General"}\n\nPlease log in and update your permanent password on first sign-in.`;
+    const msg = `Hello ${createdResult.fullName || "there"},\n\nYour MachineCare account for ${createdResult.organisationName || "our organization"} is ready!\n\nLogin Portal: ${loginUrl}\nEmail: ${createdResult.email}\nTemporary Password: ${createdResult.password}\nDepartment: ${createdResult.department || "General"}\n\nPlease log in and update your permanent password on first sign-in.`;
 
     navigator.clipboard.writeText(msg);
     setCopiedSummary(true);

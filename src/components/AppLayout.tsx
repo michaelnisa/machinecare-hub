@@ -89,7 +89,7 @@ export default function AppLayout() {
               {companyDisplayName.includes("Enterprise") ? (
                 companyDisplayName.split(/(Enterprise)/gi).map((part, i) =>
                   part.toLowerCase() === "enterprise" ? (
-                    <span key={i} className="text-emerald-600 dark:text-emerald-400 font-extrabold">{part}</span>
+                    <span key={i} className="text-primary font-extrabold">{part}</span>
                   ) : (
                     part
                   )
@@ -99,7 +99,7 @@ export default function AppLayout() {
               )}
             </span>
             {isEnterpriseFleet(organisation) && (
-              <span className="shrink-0 inline-flex items-center rounded px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border border-emerald-500/30">
+              <span className="shrink-0 inline-flex items-center rounded px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider bg-primary text-white shadow-xs">
                 Enterprise
               </span>
             )}
@@ -155,7 +155,7 @@ export default function AppLayout() {
                   {companyDisplayName.includes("Enterprise") ? (
                     companyDisplayName.split(/(Enterprise)/gi).map((part, i) =>
                       part.toLowerCase() === "enterprise" ? (
-                        <span key={i} className="text-emerald-600 dark:text-emerald-400 font-extrabold">{part}</span>
+                        <span key={i} className="text-primary font-extrabold">{part}</span>
                       ) : (
                         part
                       )
@@ -165,7 +165,7 @@ export default function AppLayout() {
                   )}
                 </span>
                 {isEnterpriseFleet(organisation) && (
-                  <span className="shrink-0 inline-flex items-center rounded px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border border-emerald-500/30">
+                  <span className="shrink-0 inline-flex items-center rounded px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider bg-primary text-white shadow-xs">
                     Enterprise
                   </span>
                 )}

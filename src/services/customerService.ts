@@ -191,33 +191,51 @@ export function purgeLogistixwareMockData(orgId?: string | null): void {
       }
     }
 
-    const hrBalKey = `mc_leave_balances_${targetOrgId}`;
-    const rawBal = localStorage.getItem(hrBalKey);
-    if (rawBal) {
-      try {
-        const list = JSON.parse(rawBal);
-        if (Array.isArray(list)) {
-          const cleaned = list.filter((b: any) => !String(b.id || "").startsWith("lv-bal-"));
-          localStorage.setItem(hrBalKey, JSON.stringify(cleaned));
+    const hrBalKeys = [`mc_hr_leaves_${targetOrgId}`, `mc_leave_balances_${targetOrgId}`];
+    hrBalKeys.forEach((key) => {
+      const rawBal = localStorage.getItem(key);
+      if (rawBal) {
+        try {
+          const list = JSON.parse(rawBal);
+          if (Array.isArray(list)) {
+            const cleaned = list.filter(
+              (b: any) =>
+                !String(b.id || "").startsWith("lv-bal-") &&
+                !String(b.id || "").startsWith("lb-00") &&
+                !String(b.id || "").startsWith("lb-0") &&
+                !String(b.employee_id || "").startsWith("EMP-00")
+            );
+            localStorage.setItem(key, JSON.stringify(cleaned));
+          }
+        } catch (_) {
+          localStorage.removeItem(key);
         }
-      } catch (_) {
-        localStorage.removeItem(hrBalKey);
       }
-    }
+    });
 
-    const hrAppKey = `mc_leave_applications_${targetOrgId}`;
-    const rawApp = localStorage.getItem(hrAppKey);
-    if (rawApp) {
-      try {
-        const list = JSON.parse(rawApp);
-        if (Array.isArray(list)) {
-          const cleaned = list.filter((a: any) => !String(a.id || "").startsWith("lv-app-"));
-          localStorage.setItem(hrAppKey, JSON.stringify(cleaned));
+    const hrAppKeys = [`mc_hr_leave_apps_${targetOrgId}`, `mc_leave_applications_${targetOrgId}`];
+    hrAppKeys.forEach((key) => {
+      const rawApp = localStorage.getItem(key);
+      if (rawApp) {
+        try {
+          const list = JSON.parse(rawApp);
+          if (Array.isArray(list)) {
+            const cleaned = list.filter(
+              (a: any) =>
+                !String(a.id || "").startsWith("lv-app-") &&
+                !String(a.id || "").startsWith("lapp-00") &&
+                !String(a.id || "").startsWith("la-00") &&
+                !String(a.application_number || "").startsWith("LAPP-2026-00") &&
+                !String(a.employee_id || "").startsWith("EMP-00") &&
+                !String(a.employee_id || "").startsWith("DRV-00")
+            );
+            localStorage.setItem(key, JSON.stringify(cleaned));
+          }
+        } catch (_) {
+          localStorage.removeItem(key);
         }
-      } catch (_) {
-        localStorage.removeItem(hrAppKey);
       }
-    }
+    });
 
     const hrPrbKey = `mc_probation_evaluations_${targetOrgId}`;
     const rawPrb = localStorage.getItem(hrPrbKey);

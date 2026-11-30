@@ -491,7 +491,7 @@ export default function ExecutiveReports() {
                   Slides 11, 12, 15, 17, 20, 21, 22, 23
                 </Badge>
                 {isEnterpriseFleet(organisation) && (
-                  <Badge variant="outline" className="text-[10px] font-bold bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border-emerald-500/30 gap-1 px-2 py-0.5">
+                  <Badge variant="outline" className="text-[10px] font-bold bg-primary text-white border-0 gap-1 px-2 py-0.5 shadow-xs">
                     Enterprise
                   </Badge>
                 )}
