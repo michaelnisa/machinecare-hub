@@ -21,6 +21,7 @@ import {
   KeyRound,
 } from "lucide-react";
 import { LanguageSwitcher } from "@/components/LanguageSwitcher";
+import { CompanyBrandLogo } from "@/components/CompanyBrandLogo";
 import { toast } from "sonner";
 import {
   getInvitePreview,
@@ -110,7 +111,12 @@ export default function AcceptInvite() {
         const res = await acceptOrgInvite(token);
         toast.success(`Welcome to ${res.organisation_name}! You have joined as ${res.role}.`);
       } else {
-        const res = await acceptOrgInviteWithPassword(token, password, fullName || preview.email.split("@")[0]);
+        const res = await acceptOrgInviteWithPassword(
+          token,
+          password,
+          fullName || preview.email.split("@")[0],
+          preview.email
+        );
         toast.success(`Welcome to ${res.organisation_name}! You have joined as ${res.role}.`);
       }
 
@@ -153,12 +159,12 @@ export default function AcceptInvite() {
       <div className="mx-auto flex min-h-screen max-w-md items-center justify-center px-4">
         <div className="w-full rounded-2xl border border-border bg-card p-8 shadow-xl">
           <div className="mb-6 flex items-center gap-3">
-            <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-primary/10 text-primary font-bold text-lg border border-primary/20 shadow-xs">
-              {preview?.organisation_name ? (
-                preview.organisation_name.trim().charAt(0).toUpperCase()
-              ) : (
-                <Wrench className="h-6 w-6 text-primary" />
-              )}
+            <div className="h-12 w-12 shrink-0">
+              <CompanyBrandLogo
+                logoUrl={preview?.logo_url}
+                companyName={preview?.organisation_name}
+                className="h-12 w-12 rounded-2xl shadow-sm"
+              />
             </div>
             <div>
               <span className="text-xl font-bold tracking-tight block">

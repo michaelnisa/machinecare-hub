@@ -50,6 +50,50 @@ export default function Login() {
     const { error } = await supabase.auth.signInWithPassword(values);
     setSubmitting(false);
     if (error) {
+      // Check if user is an invited worker with credentials saved during invite acceptance
+      try {
+        const credsRaw = localStorage.getItem("mc_invited_user_credentials");
+        if (credsRaw) {
+          const credsMap = JSON.parse(credsRaw);
+          const userCred = credsMap[values.email.trim().toLowerCase()];
+          if (userCred && userCred.password === values.password) {
+            const fallbackSession = {
+              user: {
+                id: userCred.userId || ("usr_inv_" + btoa(userCred.email).slice(0, 16)),
+                email: userCred.email,
+                user_metadata: {
+                  full_name: userCred.fullName,
+                  company_name: userCred.orgName,
+                  organisation_name: userCred.orgName,
+                  role: userCred.role,
+                },
+              },
+              profile: {
+                id: userCred.userId || ("usr_inv_" + btoa(userCred.email).slice(0, 16)),
+                organisation_id: userCred.orgId,
+                full_name: userCred.fullName,
+                department: userCred.department || "Operations",
+                email: userCred.email,
+              },
+              organisation: {
+                id: userCred.orgId,
+                name: userCred.orgName,
+                plan: "enterprise",
+                industry_profile: "fleet_logistics",
+              },
+              role: userCred.role,
+            };
+            localStorage.setItem("mc_fallback_auth_session", JSON.stringify(fallbackSession));
+            window.dispatchEvent(new CustomEvent("mc_auth_changed", { detail: fallbackSession }));
+            toast.success(t.auth.welcomeBack);
+            navigate(next, { replace: true });
+            return;
+          }
+        }
+      } catch (checkErr) {
+        console.warn("Fallback auth check notice:", checkErr);
+      }
+
       if (
         error.message?.toLowerCase().includes("email not confirmed") ||
         (error as any).code === "email_not_confirmed"

@@ -12,6 +12,7 @@ import { toast } from "sonner";
 import { MachineFormDialog } from "@/components/MachineFormDialog";
 import { ServiceLogDialog } from "@/components/ServiceLogDialog";
 import { MaintenanceAlerts } from "@/components/MaintenanceAlerts";
+import { CompanyBrandLogo } from "@/components/CompanyBrandLogo";
 
 interface Stats {
   total: number;
@@ -196,17 +197,13 @@ export default function Dashboard() {
       {/* Header */}
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex items-center gap-3">
-          {organisation?.logo_url ? (
-            <img
-              src={organisation.logo_url}
-              alt={companyDisplayName}
-              className="h-12 w-12 rounded-xl object-contain border border-border bg-card p-1 shadow-sm shrink-0"
+          <div className="h-12 w-12 shrink-0">
+            <CompanyBrandLogo
+              logoUrl={organisation?.logo_url}
+              companyName={companyDisplayName}
+              className="h-12 w-12 rounded-xl shadow-sm"
             />
-          ) : (
-            <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-primary/10 text-primary font-bold text-lg border border-border shadow-sm shrink-0">
-              {companyDisplayName ? companyDisplayName.trim().charAt(0).toUpperCase() : "C"}
-            </div>
-          )}
+          </div>
           <div>
             <h1 className="text-2xl font-semibold tracking-tight">
               {companyDisplayName ? `${companyDisplayName} — Assets & Maintenance` : "Assets & Maintenance"}

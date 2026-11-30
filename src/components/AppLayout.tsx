@@ -15,6 +15,7 @@ import { PlatformAdminOrgSwitcher } from "@/components/admin/PlatformAdminOrgSwi
 import { isEnterpriseFleet } from "@/lib/fleetTiers";
 import { isLogistixwareAccount, purgeLogistixwareMockData } from "@/services/customerService";
 import { ForcePasswordChangeModal } from "@/components/auth/ForcePasswordChangeModal";
+import { CompanyBrandLogo } from "@/components/CompanyBrandLogo";
 
 export default function AppLayout() {
   const { user, loading, organisation } = useAuth();
@@ -140,17 +141,13 @@ export default function AppLayout() {
 
             {organisation && !isAdmin && (
               <div className="hidden lg:flex items-center gap-2 pr-2.5 border-r border-border">
-                {organisation.logo_url ? (
-                  <img
-                    src={organisation.logo_url}
-                    alt={companyDisplayName}
-                    className="h-7 w-7 rounded-md object-contain border border-border bg-background p-0.5 shrink-0 shadow-sm"
+                <div className="h-7 w-7 shrink-0">
+                  <CompanyBrandLogo
+                    logoUrl={organisation.logo_url}
+                    companyName={companyDisplayName}
+                    className="h-7 w-7 rounded-md shadow-sm"
                   />
-                ) : (
-                  <div className="flex h-7 w-7 items-center justify-center rounded-md bg-primary/10 text-primary font-bold text-xs shrink-0">
-                    {companyDisplayName ? companyDisplayName.trim().charAt(0).toUpperCase() : "C"}
-                  </div>
-                )}
+                </div>
                 <span className="text-xs font-semibold text-foreground truncate max-w-[160px]" title={companyDisplayName}>
                   {companyDisplayName.includes("Enterprise") ? (
                     companyDisplayName.split(/(Enterprise)/gi).map((part, i) =>

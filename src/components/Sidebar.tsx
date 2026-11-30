@@ -74,6 +74,7 @@ import { initials } from "@/lib/format";
 import { Link, useNavigate } from "react-router-dom";
 import { useI18n } from "@/i18n/I18nProvider";
 import { LanguageSwitcher } from "@/components/LanguageSwitcher";
+import { CompanyBrandLogo } from "@/components/CompanyBrandLogo";
 import { cn } from "@/lib/utils";
 
 const STORAGE_KEY = "sidebar.groups.v1";
@@ -1296,21 +1297,13 @@ export function Sidebar() {
     <div className="flex h-full flex-col">
       <div className="flex items-center justify-between gap-2 px-5 py-5">
         <Link to="/settings" className="flex items-center gap-2.5 min-w-0 group" title="Account & Organization Settings">
-          {organisation?.logo_url ? (
-            <img
-              src={organisation.logo_url}
-              alt={companyDisplayName}
-              className="h-10 w-10 rounded-xl object-contain bg-background border border-sidebar-border p-1 shrink-0 shadow-sm transition-transform group-hover:scale-105"
+          <div className="h-10 w-10 shrink-0">
+            <CompanyBrandLogo
+              logoUrl={organisation?.logo_url}
+              companyName={companyDisplayName}
+              className="h-10 w-10 rounded-xl shadow-sm transition-transform group-hover:scale-105"
             />
-          ) : (
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-primary text-primary-foreground shrink-0 font-black text-base shadow-sm uppercase transition-transform group-hover:scale-105">
-              {companyDisplayName && companyDisplayName !== "Company" ? (
-                companyDisplayName.trim().charAt(0)
-              ) : (
-                <Building2 className="h-5 w-5" />
-              )}
-            </div>
-          )}
+          </div>
           <div className="min-w-0">
             <div className="flex items-center gap-1.5 text-base font-bold leading-tight tracking-tight text-sidebar-foreground truncate group-hover:text-primary transition-colors" title={companyDisplayName}>
               <span className="truncate">

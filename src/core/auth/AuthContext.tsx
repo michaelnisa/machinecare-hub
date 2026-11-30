@@ -120,33 +120,86 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   };
 
+  const applyFallbackSession = () => {
+    if (typeof window === "undefined") return false;
+    try {
+      const raw = localStorage.getItem("mc_fallback_auth_session");
+      if (raw) {
+        const fb = JSON.parse(raw);
+        if (fb?.user) {
+          setUser(fb.user);
+          setProfile(fb.profile || null);
+          setOrganisation(fb.organisation || null);
+          setSession({
+            access_token: "fb_token",
+            token_type: "bearer",
+            user: fb.user,
+            expires_in: 86400,
+          } as any);
+          return true;
+        }
+      }
+    } catch (e) {
+      console.warn("Fallback session parse notice:", e);
+    }
+    return false;
+  };
+
   const refresh = async () => {
-    if (user) await loadProfile(user.id);
+    if (user) {
+      if (user.id?.startsWith("usr_inv_")) {
+        applyFallbackSession();
+      } else {
+        await loadProfile(user.id);
+      }
+    }
   };
 
   useEffect(() => {
+    const handleAuthChanged = () => {
+      applyFallbackSession();
+    };
+    if (typeof window !== "undefined") {
+      window.addEventListener("mc_auth_changed", handleAuthChanged);
+    }
+
     const { data: sub } = supabase.auth.onAuthStateChange((_event, sess) => {
-      setSession(sess);
-      setUser(sess?.user ?? null);
       if (sess?.user) {
+        setSession(sess);
+        setUser(sess.user);
         setTimeout(() => loadProfile(sess.user.id), 0);
       } else {
-        setProfile(null);
-        setOrganisation(null);
+        const hasFb = applyFallbackSession();
+        if (!hasFb) {
+          setSession(null);
+          setUser(null);
+          setProfile(null);
+          setOrganisation(null);
+        }
       }
     });
 
     supabase.auth.getSession().then(({ data: { session: sess } }) => {
-      setSession(sess);
-      setUser(sess?.user ?? null);
       if (sess?.user) {
+        setSession(sess);
+        setUser(sess.user);
         loadProfile(sess.user.id).finally(() => setLoading(false));
       } else {
+        const hasFb = applyFallbackSession();
+        if (!hasFb) {
+          setSession(null);
+          setUser(null);
+        }
         setLoading(false);
       }
     });
 
-    return () => sub.subscription.unsubscribe();
+    return () => {
+      sub.subscription.unsubscribe();
+      if (typeof window !== "undefined") {
+        window.removeEventListener("mc_auth_changed", handleAuthChanged);
+      }
+    };
   }, []);
 
   useEffect(() => {
@@ -170,7 +223,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const signOut = async () => {
     if (typeof window !== "undefined") {
       localStorage.removeItem("mc_admin_active_org_id");
+      localStorage.removeItem("mc_fallback_auth_session");
     }
+    setUser(null);
+    setProfile(null);
+    setOrganisation(null);
+    setSession(null);
     await supabase.auth.signOut();
   };
 

@@ -57,6 +57,7 @@ import { toast } from "sonner";
 import { parseMachine, SAFE_MACHINE_COLUMNS, normalizeTelematicsStatus, type FleetVehicle, type TelematicsStatus } from "@/lib/fleet-metadata";
 import { syncTrakzeeFleet } from "@/services/trakzeeService";
 import { computeOdoPmStatus } from "@/services/fleetPmService";
+import { CompanyBrandLogo } from "@/components/CompanyBrandLogo";
 
 const toneClasses: Record<string, string> = {
   default: "bg-primary-soft text-primary",
@@ -753,17 +754,13 @@ export default function FleetDashboard() {
     <div className="space-y-6 animate-fade-in">
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex items-center gap-3">
-          {organisation?.logo_url ? (
-            <img
-              src={organisation.logo_url}
-              alt={companyDisplayName}
-              className="h-12 w-12 rounded-xl object-contain border border-border bg-card p-1 shadow-sm shrink-0"
+          <div className="h-12 w-12 shrink-0">
+            <CompanyBrandLogo
+              logoUrl={organisation?.logo_url}
+              companyName={companyDisplayName}
+              className="h-12 w-12 rounded-xl shadow-sm"
             />
-          ) : (
-            <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-primary/10 text-primary font-bold text-lg border border-border shadow-sm shrink-0">
-              {companyDisplayName ? companyDisplayName.trim().charAt(0).toUpperCase() : "C"}
-            </div>
-          )}
+          </div>
           <div>
             <div className="flex items-center gap-2">
               <h1 className="text-2xl font-semibold tracking-tight">
