@@ -8,6 +8,7 @@ import {
 import { supabase } from "@/integrations/supabase/client";
 import { setSentryUser } from "@/lib/sentry";
 import { switchAdminOrganisation, isPlatformAdmin } from "@/lib/admin";
+import { LOGISTIXWARE_DEFAULT_LOGO } from "@/components/CompanyBrandLogo";
 
 export interface Profile {
   id: string;
@@ -111,6 +112,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             .eq("id", org.id);
           org.plan = metaPlan;
         }
+        if (
+          !org.logo_url &&
+          (org.id === "df6b0c4b-e56b-4694-838a-0381eb480043" ||
+            org.name?.toLowerCase().includes("logistix"))
+        ) {
+          org.logo_url = LOGISTIXWARE_DEFAULT_LOGO;
+        }
         setOrganisation(org as Organisation | null);
       } else {
         setOrganisation(null);
@@ -127,6 +135,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (raw) {
         const fb = JSON.parse(raw);
         if (fb?.user) {
+          if (
+            fb.organisation &&
+            !fb.organisation.logo_url &&
+            (fb.organisation.id === "df6b0c4b-e56b-4694-838a-0381eb480043" ||
+              fb.organisation.name?.toLowerCase().includes("logistix"))
+          ) {
+            fb.organisation.logo_url = LOGISTIXWARE_DEFAULT_LOGO;
+          }
           setUser(fb.user);
           setProfile(fb.profile || null);
           setOrganisation(fb.organisation || null);

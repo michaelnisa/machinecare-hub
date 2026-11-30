@@ -205,9 +205,6 @@ export default function WorkshopDashboard() {
                 <h1 className="text-2xl font-bold tracking-tight text-foreground">
                   Workshop Maintenance Department
                 </h1>
-                <Badge variant="outline" className="bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/30 font-medium">
-                  Central Depot Operations
-                </Badge>
               </div>
               <p className="text-xs text-muted-foreground mt-0.5">
                 Central maintenance planning, heavy commercial bay dispatch, and digital job card control

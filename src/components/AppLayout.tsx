@@ -79,13 +79,13 @@ export default function AppLayout() {
             {mobileOpen ? <X className="h-5 w-5 text-foreground" /> : <Menu className="h-5 w-5 text-foreground" />}
           </Button>
           <div className="flex items-center gap-2 min-w-0">
-            {organisation?.logo_url ? (
-              <img
-                src={organisation.logo_url}
-                alt={companyDisplayName}
-                className="h-6 w-6 rounded object-contain border border-border bg-background p-0.5 shrink-0"
+            <div className="h-7 w-7 shrink-0">
+              <CompanyBrandLogo
+                logoUrl={organisation?.logo_url}
+                companyName={companyDisplayName}
+                className="h-7 w-7 rounded-md shadow-xs"
               />
-            ) : null}
+            </div>
             <span className="font-semibold text-sm truncate">
               {companyDisplayName.includes("Enterprise") ? (
                 companyDisplayName.split(/(Enterprise)/gi).map((part, i) =>

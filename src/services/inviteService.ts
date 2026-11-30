@@ -1,4 +1,5 @@
 import { supabase } from "@/integrations/supabase/client";
+import { LOGISTIXWARE_DEFAULT_LOGO } from "@/components/CompanyBrandLogo";
 
 export interface InvitePreviewData {
   organisation_name: string;
@@ -49,6 +50,17 @@ export async function getInvitePreview(token: string): Promise<{ data: InvitePre
       }
     } catch {
       // ignore lookup error if restricted by RLS
+    }
+
+    if (
+      !preview.logo_url &&
+      (preview.organisation_name?.toLowerCase().includes("logistix") ||
+       preview.organisation_id === "df6b0c4b-e56b-4694-838a-0381eb480043")
+    ) {
+      preview.logo_url = LOGISTIXWARE_DEFAULT_LOGO;
+      if (!preview.organisation_id) {
+        preview.organisation_id = "df6b0c4b-e56b-4694-838a-0381eb480043";
+      }
     }
 
     return {
@@ -353,7 +365,9 @@ export async function acceptOrgInviteWithPassword(
     organisation: {
       id: orgId,
       name: orgName,
-      logo_url: previewRes.data?.logo_url || null,
+      logo_url:
+        previewRes.data?.logo_url ||
+        (orgName?.toLowerCase().includes("logistix") ? LOGISTIXWARE_DEFAULT_LOGO : null),
       plan: "enterprise",
       industry_profile: "fleet_logistics",
     },

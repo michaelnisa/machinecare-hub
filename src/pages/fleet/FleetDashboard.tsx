@@ -766,16 +766,6 @@ export default function FleetDashboard() {
               <h1 className="text-2xl font-semibold tracking-tight">
                 {companyDisplayName ? `${companyDisplayName} — ${t.fleet.dashboardTitle}` : t.fleet.dashboardTitle}
               </h1>
-              {isEnterprise ? (
-                <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-xs font-semibold text-emerald-600 dark:text-emerald-400">
-                  <ShieldCheck className="h-3.5 w-3.5" />
-                  Enterprise Fleet
-                </span>
-              ) : (
-                <span className="inline-flex items-center gap-1 rounded-full border border-slate-500/30 bg-slate-500/10 px-2.5 py-0.5 text-xs font-semibold text-slate-600 dark:text-slate-400">
-                  Standard Fleet
-                </span>
-              )}
             </div>
             <p className="text-sm text-muted-foreground">
               {t.fleet.dashboardSub}
@@ -784,17 +774,6 @@ export default function FleetDashboard() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {isEnterprise && (
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => setDossierModalOpen(true)}
-              className="gap-2 border-emerald-500/30 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/10"
-            >
-              <Download className="h-4 w-4" />
-              Executive Dossier
-            </Button>
-          )}
           {isTelematicsEnabled && (
             <Button
               variant="outline"
@@ -811,12 +790,6 @@ export default function FleetDashboard() {
             <Link to="/fleet/live-map">
               <Navigation className="h-4 w-4 text-emerald-500" />
               Live Fleet Map
-            </Link>
-          </Button>
-          <Button size="sm" asChild className="gap-2">
-            <Link to="/live">
-              <Radio className="h-4 w-4 animate-pulse text-amber-300" />
-              TV Wallboard
             </Link>
           </Button>
         </div>
@@ -1623,8 +1596,8 @@ export default function FleetDashboard() {
                 </div>
               </div>
               <div className="text-right">
-                <span className="inline-flex items-center gap-1.5 rounded-full border border-purple-500/30 bg-purple-500/10 px-3 py-1 text-xs font-semibold text-purple-600 dark:text-purple-400">
-                  <ShieldCheck className="h-4 w-4" /> Enterprise Fleet Edition
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-primary/30 bg-primary/10 px-3 py-1 text-xs font-semibold text-primary">
+                  <ShieldCheck className="h-4 w-4" /> Fleet Operations Edition
                 </span>
                 <div className="text-[11px] text-muted-foreground mt-1">Certified Digital Transformation Dossier</div>
               </div>

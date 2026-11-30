@@ -104,9 +104,6 @@ export default function ProcurementDashboard() {
                 <h1 className="text-2xl font-bold tracking-tight text-foreground">
                   Procurement Department
                 </h1>
-                <Badge className="bg-purple-500/15 text-purple-700 dark:text-purple-300 border-purple-500/30">
-                  Enterprise Procurement
-                </Badge>
               </div>
               <p className="text-xs text-muted-foreground mt-0.5">
                 Competitive 3-vendor tender comparisons, purchase requisitions, and approved supplier governance

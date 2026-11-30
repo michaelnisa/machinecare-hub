@@ -870,7 +870,7 @@ export default function HrDashboard() {
             <div className="relative w-full sm:w-72">
               <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
               <Input
-                placeholder="Search staff by name, ID, phone..."
+                placeholder="Search staff by name or ID..."
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 className="pl-9 h-9 text-xs"
@@ -910,87 +910,72 @@ export default function HrDashboard() {
               <table className="w-full text-xs text-left">
                 <thead className="bg-muted/60 text-muted-foreground uppercase text-[11px] font-semibold border-b">
                   <tr>
-                    <th className="py-3 px-4">Employee ID</th>
-                    <th className="py-3 px-4">Full Name & Phone</th>
-                    <th className="py-3 px-4">Department & Job Title</th>
-                    <th className="py-3 px-4">Residence & Location</th>
-                    <th className="py-3 px-4">Next of Kin</th>
-                    <th className="py-3 px-4">Basic Salary</th>
-                    <th className="py-3 px-4">Status</th>
-                    <th className="py-3 px-4 text-right">Actions</th>
+                    <th className="py-3.5 px-4">Employee ID</th>
+                    <th className="py-3.5 px-4">Full Name</th>
+                    <th className="py-3.5 px-4">Department & Job Title</th>
+                    <th className="py-3.5 px-4">Status</th>
+                    <th className="py-3.5 px-4 text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border">
                   {filteredEmployees.map((emp) => (
-                    <tr key={emp.id} className="hover:bg-muted/30 transition-colors">
-                      <td className="py-3 px-4 font-mono font-bold text-foreground">
-                        {emp.employee_id}
+                    <tr
+                      key={emp.id}
+                      onClick={() => setViewEmployee(emp)}
+                      className="hover:bg-muted/40 cursor-pointer transition-colors group"
+                    >
+                      <td className="py-3.5 px-4 font-mono font-bold text-foreground">
+                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-muted/70 text-xs text-foreground border border-border/50">
+                          {emp.employee_id}
+                        </span>
                       </td>
-                      <td className="py-3 px-4">
-                        <div className="font-bold text-foreground">{emp.full_name}</div>
-                        <div className="text-[11px] text-muted-foreground flex items-center gap-1">
-                          <Phone className="h-2.5 w-2.5 text-primary" /> {emp.phone}
+                      <td className="py-3.5 px-4">
+                        <div className="font-bold text-foreground text-sm flex items-center gap-2.5">
+                          <div className="h-8 w-8 rounded-full bg-primary/10 text-primary font-bold text-xs flex items-center justify-center shrink-0 border border-primary/20">
+                            {initials(emp.full_name)}
+                          </div>
+                          <div>
+                            <span className="group-hover:text-primary transition-colors block">
+                              {emp.full_name}
+                            </span>
+                            {emp.is_driver && (
+                              <span className="inline-flex items-center text-[10px] font-semibold text-emerald-600 bg-emerald-500/10 px-1.5 py-0.2 rounded mt-0.5">
+                                Fleet Driver
+                              </span>
+                            )}
+                          </div>
                         </div>
                       </td>
-                      <td className="py-3 px-4">
-                        <div className="font-medium text-foreground">{emp.designation}</div>
+                      <td className="py-3.5 px-4">
+                        <div className="font-semibold text-foreground">{emp.designation}</div>
                         <div className="text-[11px] text-muted-foreground">{emp.department}</div>
                       </td>
-                      <td className="py-3 px-4">
-                        <div className="text-foreground flex items-start gap-1 max-w-[180px]">
-                          <MapPin className="h-3 w-3 text-muted-foreground shrink-0 mt-0.5" />
-                          <span className="truncate" title={emp.residential_address}>
-                            {emp.residential_address || emp.location}
-                          </span>
-                        </div>
-                      </td>
-                      <td className="py-3 px-4">
-                        <div className="space-y-1 max-w-[200px]">
-                          <div className="flex items-center gap-1 text-[11px]">
-                            <span className="font-semibold text-rose-600">NOK 1:</span>
-                            <span className="font-medium text-foreground truncate">{emp.next_of_kin_1?.name}</span>
-                            <span className="text-[10px] text-muted-foreground">({emp.next_of_kin_1?.relation})</span>
-                          </div>
-                          {emp.next_of_kin_2?.name ? (
-                            <div className="flex items-center gap-1 text-[11px]">
-                              <span className="font-semibold text-slate-500">NOK 2:</span>
-                              <span className="text-foreground truncate">{emp.next_of_kin_2.name}</span>
-                              <span className="text-[10px] text-muted-foreground">({emp.next_of_kin_2.relation})</span>
-                            </div>
-                          ) : (
-                            <span className="text-[10px] text-muted-foreground italic">No secondary NOK</span>
-                          )}
-                        </div>
-                      </td>
-                      <td className="py-3 px-4 font-mono font-bold text-foreground">
-                        TZS {formatMoney(emp.base_salary_tzs)}
-                      </td>
-                      <td className="py-3 px-4">
+                      <td className="py-3.5 px-4">
                         <Badge
                           variant="outline"
                           className={
                             emp.status === "active"
-                              ? "bg-primary/10 text-primary border-primary/20"
+                              ? "bg-primary/10 text-primary border-primary/20 capitalize font-medium"
                               : emp.status === "probation"
-                              ? "bg-amber-50 text-amber-700 border-amber-300"
+                              ? "bg-amber-50 text-amber-700 border-amber-300 capitalize font-medium"
                               : emp.status === "on_leave"
-                              ? "bg-blue-50 text-blue-700 border-blue-300"
-                              : "bg-rose-50 text-rose-700 border-rose-300"
+                              ? "bg-blue-50 text-blue-700 border-blue-300 capitalize font-medium"
+                              : "bg-rose-50 text-rose-700 border-rose-300 capitalize font-medium"
                           }
                         >
-                          {emp.status}
+                          {emp.status.replace("_", " ")}
                         </Badge>
                       </td>
-                      <td className="py-3 px-4 text-right">
-                        <div className="flex items-center justify-end gap-1">
+                      <td className="py-3.5 px-4 text-right" onClick={(e) => e.stopPropagation()}>
+                        <div className="flex items-center justify-end gap-1.5">
                           <Button
-                            variant="ghost"
+                            variant="outline"
                             size="sm"
                             onClick={() => setViewEmployee(emp)}
-                            title="View Full Profile"
-                            className="h-8 w-8 p-0"
+                            className="h-8 gap-1.5 text-xs font-semibold hover:border-primary hover:text-primary shadow-2xs"
                           >
-                            <Eye className="h-4 w-4 text-muted-foreground" />
+                            <Eye className="h-3.5 w-3.5 text-primary" />
+                            <span>Full Information</span>
                           </Button>
                           <Button
                             variant="ghost"
@@ -999,7 +984,7 @@ export default function HrDashboard() {
                             title="Edit Profile"
                             className="h-8 w-8 p-0"
                           >
-                            <Pencil className="h-4 w-4 text-primary" />
+                            <Pencil className="h-4 w-4 text-muted-foreground hover:text-primary" />
                           </Button>
                           <Button
                             variant="ghost"
@@ -1012,7 +997,7 @@ export default function HrDashboard() {
                               }
                             }}
                             title="Delete"
-                            className="h-8 w-8 p-0 text-destructive"
+                            className="h-8 w-8 p-0 text-destructive hover:bg-destructive/10"
                           >
                             <Trash2 className="h-4 w-4" />
                           </Button>
@@ -2274,7 +2259,7 @@ export default function HrDashboard() {
       {/* ------------------------------------------------------------- */}
       {viewEmployee && (
         <Dialog open={Boolean(viewEmployee)} onOpenChange={() => setViewEmployee(null)}>
-          <DialogContent className="sm:max-w-lg">
+          <DialogContent className="sm:max-w-lg max-h-[90vh] overflow-y-auto">
             <DialogHeader>
               <DialogTitle className="flex items-center gap-2">
                 <UserCheck className="h-5 w-5 text-primary" />
@@ -2285,33 +2270,66 @@ export default function HrDashboard() {
               </DialogDescription>
             </DialogHeader>
 
-            <div className="space-y-3 pt-2 text-xs">
-              <div className="grid grid-cols-2 gap-2 bg-muted/30 p-3 rounded-lg border">
+            <div className="space-y-3.5 pt-2 text-xs">
+              <div className="grid grid-cols-2 gap-2.5 bg-muted/30 p-3.5 rounded-xl border">
                 <div>
-                  <span className="text-muted-foreground">Job Title:</span>
-                  <div className="font-bold text-foreground">{viewEmployee.designation}</div>
+                  <span className="text-muted-foreground text-[11px] block">Job Title:</span>
+                  <div className="font-bold text-foreground text-sm">{viewEmployee.designation}</div>
                 </div>
                 <div>
-                  <span className="text-muted-foreground">Phone:</span>
-                  <div className="font-bold text-primary">{viewEmployee.phone}</div>
+                  <span className="text-muted-foreground text-[11px] block">Primary Phone:</span>
+                  <div className="font-bold text-primary text-sm flex items-center gap-1">
+                    <Phone className="h-3 w-3" />
+                    {viewEmployee.phone}
+                  </div>
                 </div>
+                {viewEmployee.email && (
+                  <div>
+                    <span className="text-muted-foreground text-[11px] block">Email Address:</span>
+                    <div className="font-medium text-foreground">{viewEmployee.email}</div>
+                  </div>
+                )}
+                {viewEmployee.nida_number && (
+                  <div>
+                    <span className="text-muted-foreground text-[11px] block">National ID / NIDA:</span>
+                    <div className="font-mono font-medium text-foreground">{viewEmployee.nida_number}</div>
+                  </div>
+                )}
                 <div>
-                  <span className="text-muted-foreground">Contract Type:</span>
+                  <span className="text-muted-foreground text-[11px] block">Contract Type:</span>
                   <div className="font-medium uppercase">{viewEmployee.employment_type}</div>
                 </div>
                 <div>
-                  <span className="text-muted-foreground">Base Salary:</span>
-                  <div className="font-bold text-foreground">TZS {formatMoney(viewEmployee.base_salary_tzs)}</div>
+                  <span className="text-muted-foreground text-[11px] block">Base Salary:</span>
+                  <div className="font-bold text-foreground">{formatMoney(viewEmployee.base_salary_tzs)}</div>
                 </div>
-                <div className="col-span-2 pt-1 border-t">
-                  <span className="text-muted-foreground">Permanent Residence:</span>
-                  <div className="font-medium text-foreground">{viewEmployee.residential_address}</div>
+                {viewEmployee.payment_method && (
+                  <div className="col-span-2 grid grid-cols-2 gap-2 pt-2 border-t">
+                    <div>
+                      <span className="text-muted-foreground text-[11px] block">Payment Method:</span>
+                      <div className="font-medium capitalize">{viewEmployee.payment_method.replace("_", " ")}</div>
+                    </div>
+                    <div>
+                      <span className="text-muted-foreground text-[11px] block">Account / Number:</span>
+                      <div className="font-mono text-foreground">
+                        {viewEmployee.bank_account_no || viewEmployee.mobile_money_no || "—"}
+                        {viewEmployee.bank_name ? ` (${viewEmployee.bank_name})` : ""}
+                      </div>
+                    </div>
+                  </div>
+                )}
+                <div className="col-span-2 pt-2 border-t">
+                  <span className="text-muted-foreground text-[11px] block">Permanent Residence & Location:</span>
+                  <div className="font-medium text-foreground flex items-start gap-1.5 mt-0.5">
+                    <MapPin className="h-3.5 w-3.5 text-muted-foreground shrink-0 mt-0.5" />
+                    <span>{viewEmployee.residential_address || viewEmployee.location || "Not specified"}</span>
+                  </div>
                 </div>
               </div>
 
               {/* Next of Kin 1 */}
-              <div className="p-3 rounded-lg border border-border bg-card space-y-2">
-                <div className="flex items-center gap-3">
+              <div className="p-3.5 rounded-xl border border-border bg-card space-y-2">
+                <div className="flex items-start gap-3">
                   <div className="h-14 w-14 shrink-0 rounded-lg overflow-hidden border bg-muted">
                     {viewEmployee.next_of_kin_1?.photo_url ? (
                       <CoverImage
@@ -2326,19 +2344,19 @@ export default function HrDashboard() {
                       </div>
                     )}
                   </div>
-                  <div>
+                  <div className="min-w-0 flex-1">
                     <span className="font-bold text-foreground text-xs uppercase block">Next of Kin 1 (Primary)</span>
                     <div className="font-semibold text-foreground text-sm">{viewEmployee.next_of_kin_1?.name} ({viewEmployee.next_of_kin_1?.relation})</div>
-                    <div className="text-muted-foreground text-[11px]">Phone: {viewEmployee.next_of_kin_1?.phone}</div>
-                    <div className="text-muted-foreground text-[11px]">Address: {viewEmployee.next_of_kin_1?.address}</div>
+                    <div className="text-muted-foreground text-[11px] mt-0.5">Phone: {viewEmployee.next_of_kin_1?.phone || "—"}</div>
+                    <div className="text-muted-foreground text-[11px]">Address: {viewEmployee.next_of_kin_1?.address || "—"}</div>
                   </div>
                 </div>
               </div>
 
               {/* Next of Kin 2 */}
               {viewEmployee.next_of_kin_2?.name && (
-                <div className="p-3 rounded-lg border border-border bg-card space-y-2">
-                  <div className="flex items-center gap-3">
+                <div className="p-3.5 rounded-xl border border-border bg-card space-y-2">
+                  <div className="flex items-start gap-3">
                     <div className="h-14 w-14 shrink-0 rounded-lg overflow-hidden border bg-muted">
                       {viewEmployee.next_of_kin_2?.photo_url ? (
                         <CoverImage
@@ -2353,18 +2371,31 @@ export default function HrDashboard() {
                         </div>
                       )}
                     </div>
-                    <div>
+                    <div className="min-w-0 flex-1">
                       <span className="font-bold text-muted-foreground text-xs uppercase block">Next of Kin 2 (Secondary)</span>
                       <div className="font-semibold text-foreground text-sm">{viewEmployee.next_of_kin_2.name} ({viewEmployee.next_of_kin_2.relation})</div>
-                      <div className="text-muted-foreground text-[11px]">Phone: {viewEmployee.next_of_kin_2.phone}</div>
-                      <div className="text-muted-foreground text-[11px]">Address: {viewEmployee.next_of_kin_2.address}</div>
+                      <div className="text-muted-foreground text-[11px] mt-0.5">Phone: {viewEmployee.next_of_kin_2.phone || "—"}</div>
+                      <div className="text-muted-foreground text-[11px]">Address: {viewEmployee.next_of_kin_2.address || "—"}</div>
                     </div>
                   </div>
                 </div>
               )}
             </div>
 
-            <DialogFooter>
+            <DialogFooter className="flex items-center justify-between sm:justify-between w-full">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  const emp = viewEmployee;
+                  setViewEmployee(null);
+                  openEditEmployee(emp);
+                }}
+                className="gap-1.5"
+              >
+                <Pencil className="h-3.5 w-3.5" />
+                Edit Staff Record
+              </Button>
               <Button onClick={() => setViewEmployee(null)}>Close</Button>
             </DialogFooter>
           </DialogContent>
