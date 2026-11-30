@@ -633,6 +633,8 @@ export function Sidebar() {
   const isAccountantRole = (role === "accountant" || dept === "finance" || dept === "accounting" || dept.includes("account")) && !isAdmin && !isOwner;
   const isHrRole = (role === "hr" || dept === "hr" || dept.includes("human resource")) && !isAdmin && !isOwner;
   const isTechnicianRole = (role === "technician" || dept === "workshop" || dept === "mechanic") && !isAdmin && !isOwner && !isManager;
+  const isStoresRole = (dept === "stores" || dept === "inventory" || dept.includes("spare part") || dept.includes("store")) && !isAdmin && !isOwner && !isManager;
+  const isDispatcherRole = (role === "viewer" || dept === "dispatch" || dept === "fleet operations & dispatch" || dept.includes("dispatch") || (dept === "fleet" && role !== "manager" && role !== "owner")) && !isAdmin && !isOwner && !isManager;
 
   const safetyDeptGroups: NavGroup[] = useMemo(
     () => [
@@ -825,6 +827,85 @@ export function Sidebar() {
     [t],
   );
 
+  const dispatcherRoleGroups: NavGroup[] = useMemo(
+    () => [
+      {
+        id: "dispatch-overview",
+        label: "Overview",
+        items: [
+          { to: "/dashboard", label: "Fleet Dashboard", icon: LayoutDashboard },
+          { to: "/live", label: "Live Telematics TV", icon: Tv },
+          { to: "/notifications", label: t.nav.notifications, icon: Bell },
+        ],
+      },
+      {
+        id: "dispatch-ops",
+        label: "Fleet Operations & Dispatch",
+        items: [
+          { to: "/fleet/vehicles", label: "Vehicles & Assets", icon: Truck },
+          { to: "/fleet/live-map", label: "Live Telematics & GPS", icon: MapPin },
+          { to: "/fleet/truck-alerts", label: "Truck Alerts Report", icon: AlertTriangle },
+          { to: "/fleet/trips", label: "Trips & Dispatch", icon: Route },
+          { to: "/fuel", label: "Fuel & Bowser Logs", icon: Fuel },
+          { to: "/fleet/inspections", label: "Pre-Trip Inspections", icon: CheckCircle2 },
+          { to: "/fleet/documents", label: "Fleet Compliance & Docs", icon: FileText },
+        ],
+      },
+      {
+        id: "system",
+        label: "System",
+        items: [
+          { to: "/settings", label: t.nav.settings, icon: Settings },
+        ],
+      },
+    ],
+    [t],
+  );
+
+  const storesRoleGroups: NavGroup[] = useMemo(
+    () => [
+      {
+        id: "stores-overview",
+        label: "Overview",
+        items: [
+          { to: "/inventory", label: "Stores Overview", icon: Warehouse },
+          { to: "/notifications", label: t.nav.notifications, icon: Bell },
+        ],
+      },
+      {
+        id: "stores-inventory",
+        label: "Stores & Spare Parts",
+        items: [
+          { to: "/inventory/items", label: "Spare Parts Catalog", icon: Boxes },
+          { to: "/inventory/stock", label: "Stock Levels & Bins", icon: Package },
+          { to: "/inventory/requests", label: "Material Issue Slips", icon: ClipboardList },
+          { to: "/inventory/locations", label: "Depot Warehouses", icon: MapPin },
+          { to: "/inventory/reorder", label: "Min/Max Replenishment", icon: TrendingUp },
+          { to: "/inventory/stock-counts", label: "Physical Stock Audits", icon: ClipboardCheck },
+          { to: "/inventory/history", label: "Stock Movement Ledger", icon: History },
+          { to: "/inventory/reports", label: "Stock Valuation & Audit", icon: FileBarChart },
+        ],
+      },
+      {
+        id: "stores-purchasing",
+        label: "Purchasing & Inward",
+        items: [
+          { to: "/inventory/purchase-orders", label: "Purchase Orders (POs)", icon: ClipboardList },
+          { to: "/inventory/purchase-requests", label: "Purchase Requisitions", icon: FileText },
+          { to: "/inventory/suppliers", label: "Supplier Directory", icon: Building2 },
+        ],
+      },
+      {
+        id: "system",
+        label: "System",
+        items: [
+          { to: "/settings", label: t.nav.settings, icon: Settings },
+        ],
+      },
+    ],
+    [t],
+  );
+
   const iotGroups: NavGroup[] = useMemo(
     () => [
       {
@@ -925,6 +1006,8 @@ export function Sidebar() {
     if (isHrRole) return hrRoleGroups;
     if (isAccountantRole) return accountantRoleGroups;
     if (isTechnicianRole) return technicianRoleGroups;
+    if (isStoresRole) return storesRoleGroups;
+    if (isDispatcherRole) return dispatcherRoleGroups;
 
     // Direct Industry Profile or GPS Tracking Suite matching
     if (
@@ -1165,6 +1248,10 @@ export function Sidebar() {
     accountantRoleGroups,
     isTechnicianRole,
     technicianRoleGroups,
+    isStoresRole,
+    storesRoleGroups,
+    isDispatcherRole,
+    dispatcherRoleGroups,
     organisation,
     isMixed,
     isFleet,

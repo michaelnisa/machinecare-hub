@@ -10,103 +10,77 @@ Deno.serve(async (req) => {
     return new Response(null, { headers: corsHeaders })
   }
 
-  const authHeader = req.headers.get('Authorization')
-  if (!authHeader) {
+  let body: any = {}
+  try {
+    body = await req.json()
+  } catch (_) {}
+
+  const token = body?.token
+  if (!token) {
     return new Response(
-      JSON.stringify({ error: 'Missing Authorization header. You must be signed in to accept an invite.' }),
-      { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      JSON.stringify({ error: 'Missing invite token' }),
+      { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
     )
   }
 
-  try {
-    // 1. Authenticate caller
+  const adminClient = createClient(SUPABASE_URL, SERVICE_KEY)
+
+  // 1. Fetch invite by token
+  const { data: invite, error: inviteError } = await adminClient
+    .from('org_invites')
+    .select('*, organisations:organisation_id(name)')
+    .eq('token', token)
+    .eq('status', 'pending')
+    .maybeSingle()
+
+  if (inviteError || !invite) {
+    return new Response(
+      JSON.stringify({ error: 'This invite link is invalid, already accepted, or revoked.' }),
+      { status: 404, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+    )
+  }
+
+  if (new Date(invite.expires_at) < new Date()) {
+    return new Response(
+      JSON.stringify({ error: 'This invite has expired. Please ask your administrator to send a new one.' }),
+      { status: 410, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+    )
+  }
+
+  const orgId = invite.organisation_id
+  const orgName = (invite.organisations as any)?.name || 'the organisation'
+  const assignedRole = invite.role
+
+  const authHeader = req.headers.get('Authorization')
+
+  // Flow A: User is already signed in
+  if (authHeader) {
     const userClient = createClient(SUPABASE_URL, ANON_KEY, {
       global: { headers: { Authorization: authHeader } },
     })
     const { data: { user }, error: authError } = await userClient.auth.getUser()
-    if (authError || !user) {
-      return new Response(
-        JSON.stringify({ error: 'Unauthorized: User not recognized' }),
-        { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-      )
-    }
 
-    const { token } = await req.json()
-    if (!token) {
-      return new Response(
-        JSON.stringify({ error: 'Missing invite token' }),
-        { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-      )
-    }
+    if (user && !authError) {
+      if (user.email && invite.email.toLowerCase() !== user.email.toLowerCase()) {
+        return new Response(
+          JSON.stringify({
+            error: `This invite was issued to ${invite.email}, but you are currently signed in as ${user.email}.`,
+          }),
+          { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        )
+      }
 
-    // 2. Admin client to check invite & assign role
-    const adminClient = createClient(SUPABASE_URL, SERVICE_KEY)
-
-    const { data: invite, error: inviteError } = await adminClient
-      .from('org_invites')
-      .select('*, organisations:organisation_id(name)')
-      .eq('token', token)
-      .eq('status', 'pending')
-      .maybeSingle()
-
-    if (inviteError || !invite) {
-      return new Response(
-        JSON.stringify({ error: 'This invite link is invalid, already accepted, or revoked.' }),
-        { status: 404, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-      )
-    }
-
-    if (new Date(invite.expires_at) < new Date()) {
-      return new Response(
-        JSON.stringify({ error: 'This invite has expired. Please ask your administrator to send a new one.' }),
-        { status: 410, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-      )
-    }
-
-    // Verify email match (case-insensitive)
-    if (user.email && invite.email.toLowerCase() !== user.email.toLowerCase()) {
-      return new Response(
-        JSON.stringify({
-          error: `This invite was issued to ${invite.email}, but you are currently signed in as ${user.email}.`,
-        }),
-        { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-      )
-    }
-
-    const orgId = invite.organisation_id
-    const orgName = (invite.organisations as any)?.name || 'the organisation'
-    const assignedRole = invite.role
-
-    // 3. Update or create user profile
-    const { data: existingProfile } = await adminClient
-      .from('profiles')
-      .select('id, full_name')
-      .eq('id', user.id)
-      .maybeSingle()
-
-    if (existingProfile) {
-      await adminClient
-        .from('profiles')
-        .update({
-          organisation_id: orgId,
-          department: invite.department || undefined,
-        })
-        .eq('id', user.id)
-    } else {
-      await adminClient
-        .from('profiles')
-        .insert({
+      await adminClient.from('profiles').upsert(
+        {
           id: user.id,
           organisation_id: orgId,
           department: invite.department || null,
           full_name: user.user_metadata?.full_name || user.email?.split('@')[0] || 'User',
-        })
-    }
+        },
+        { onConflict: 'id' }
+      )
 
-    // 4. Upsert user role in user_roles table
-    const { error: roleError } = await adminClient
-      .from('user_roles')
-      .upsert(
+      await adminClient.from('user_roles').upsert(
         {
           user_id: user.id,
           organisation_id: orgId,
@@ -115,36 +89,124 @@ Deno.serve(async (req) => {
         { onConflict: 'user_id,organisation_id' }
       )
 
-    if (roleError) {
-      console.warn('user_roles upsert warning:', roleError.message)
-    }
-
-    // 5. Mark invite as accepted
-    await adminClient
-      .from('org_invites')
-      .update({
+      await adminClient.from('org_invites').update({
         status: 'accepted',
         accepted_at: new Date().toISOString(),
         accepted_by: user.id,
-        accepted_by_name: existingProfile?.full_name || user.email,
-      })
-      .eq('id', invite.id)
+        accepted_by_name: user.user_metadata?.full_name || user.email,
+      }).eq('id', invite.id)
 
+      return new Response(
+        JSON.stringify({
+          success: true,
+          organisation_id: orgId,
+          organisation_name: orgName,
+          role: assignedRole,
+          department: invite.department,
+        }),
+        { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      )
+    }
+  }
+
+  // Flow B: User is not signed in, setting password directly via invite
+  const password = body.password ? String(body.password).trim() : ''
+  if (!password || password.length < 6) {
     return new Response(
-      JSON.stringify({
-        success: true,
-        organisation_id: orgId,
-        organisation_name: orgName,
-        role: assignedRole,
-        department: invite.department,
-      }),
-      { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      JSON.stringify({ error: 'Please choose a password with at least 6 characters.' }),
+      { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
     )
-  } catch (err: any) {
-    console.error('accept-invite edge function error:', err)
+  }
+
+  const fullName = body.full_name ? String(body.full_name).trim() : invite.email.split('@')[0]
+  let userId: string | null = null
+
+  // Create user directly with auto-confirmed email
+  const { data: createData, error: createError } = await adminClient.auth.admin.createUser({
+    email: invite.email,
+    password,
+    email_confirm: true,
+    user_metadata: {
+      full_name: fullName,
+      organisation_id: orgId,
+      organisation_name: orgName,
+      role: assignedRole,
+      department: invite.department,
+    },
+  })
+
+  if (!createError && createData?.user) {
+    userId = createData.user.id
+  } else if (createError) {
+    // If already registered, find user and update password and link org
+    const { data: listData } = await adminClient.auth.admin.listUsers()
+    const existing = listData?.users?.find((u) => u.email?.toLowerCase() === invite.email.toLowerCase())
+    if (existing) {
+      userId = existing.id
+      await adminClient.auth.admin.updateUserById(existing.id, {
+        password,
+        email_confirm: true,
+        user_metadata: {
+          ...(existing.user_metadata || {}),
+          full_name: fullName,
+          organisation_id: orgId,
+          organisation_name: orgName,
+          role: assignedRole,
+          department: invite.department,
+        },
+      })
+    }
+  }
+
+  if (!userId) {
     return new Response(
-      JSON.stringify({ error: err.message || 'Internal server error while accepting invite.' }),
+      JSON.stringify({ error: createError?.message || 'Failed to initialize account credentials.' }),
       { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
     )
   }
+
+  await adminClient.from('profiles').upsert(
+    {
+      id: userId,
+      organisation_id: orgId,
+      full_name: fullName,
+      department: invite.department || null,
+    },
+    { onConflict: 'id' }
+  )
+
+  await adminClient.from('user_roles').upsert(
+    {
+      user_id: userId,
+      organisation_id: orgId,
+      role: assignedRole,
+    },
+    { onConflict: 'user_id,organisation_id' }
+  )
+
+  await adminClient.from('org_invites').update({
+    status: 'accepted',
+    accepted_at: new Date().toISOString(),
+    accepted_by: userId,
+    accepted_by_name: fullName,
+  }).eq('id', invite.id)
+
+  return new Response(
+    JSON.stringify({
+      success: true,
+      email: invite.email,
+      organisation_id: orgId,
+      organisation_name: orgName,
+      role: assignedRole,
+      department: invite.department,
+    }),
+    { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+  )
+} catch (err: any) {
+  console.error('accept-invite edge function error:', err)
+  return new Response(
+    JSON.stringify({ error: err.message || 'Internal server error while accepting invite.' }),
+    { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+  )
+}
 })

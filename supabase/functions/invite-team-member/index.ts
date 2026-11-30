@@ -104,7 +104,106 @@ Deno.serve(async (req) => {
       )
     }
 
-    // 6. Trigger automated email via Supabase Auth Admin invite
+    // 6. Direct User Creation (Option A: Simple Initial Password by Admin)
+    const directCreate = Boolean(body.direct_create || body.directCreate || body.password)
+    const initialPassword = body.password ? String(body.password).trim() : ''
+
+    if (directCreate && initialPassword.length >= 6) {
+      let userId: string | null = null
+
+      // Try creating user directly with auto-confirmed email and initial password
+      const { data: createData, error: createError } = await adminClient.auth.admin.createUser({
+        email: normalizedEmail,
+        password: initialPassword,
+        email_confirm: true,
+        user_metadata: {
+          full_name: fullName || normalizedEmail.split('@')[0],
+          organisation_id: profile.organisation_id,
+          organisation_name: orgName,
+          role,
+          department,
+          must_change_password: true,
+        },
+      })
+
+      if (!createError && createData?.user) {
+        userId = createData.user.id
+      } else if (createError) {
+        console.warn('createUser notice:', createError.message)
+        // User may already exist in auth; find by email and update password + metadata
+        const { data: listData } = await adminClient.auth.admin.listUsers()
+        const existingUser = listData?.users?.find((u) => u.email?.toLowerCase() === normalizedEmail)
+        if (existingUser) {
+          userId = existingUser.id
+          await adminClient.auth.admin.updateUserById(existingUser.id, {
+            password: initialPassword,
+            email_confirm: true,
+            user_metadata: {
+              ...(existingUser.user_metadata || {}),
+              full_name: fullName || existingUser.user_metadata?.full_name || normalizedEmail.split('@')[0],
+              organisation_id: profile.organisation_id,
+              organisation_name: orgName,
+              role,
+              department,
+              must_change_password: true,
+            },
+          })
+        }
+      }
+
+      if (userId) {
+        // Link profile
+        await adminClient.from('profiles').upsert(
+          {
+            id: userId,
+            organisation_id: profile.organisation_id,
+            full_name: fullName || normalizedEmail.split('@')[0],
+            department: department || null,
+          },
+          { onConflict: 'id' }
+        )
+
+        // Link role
+        await adminClient.from('user_roles').upsert(
+          {
+            user_id: userId,
+            organisation_id: profile.organisation_id,
+            role,
+          },
+          { onConflict: 'user_id,organisation_id' }
+        )
+
+        // Mark org_invites as accepted
+        await adminClient
+          .from('org_invites')
+          .update({
+            status: 'accepted',
+            accepted_at: new Date().toISOString(),
+            accepted_by: userId,
+            accepted_by_name: fullName || normalizedEmail,
+          })
+          .eq('token', token)
+
+        return new Response(
+          JSON.stringify({
+            success: true,
+            directCreated: true,
+            email: normalizedEmail,
+            password: initialPassword,
+            role,
+            department,
+            fullName: fullName || normalizedEmail.split('@')[0],
+            token,
+            inviteLink,
+            organisationName: orgName,
+            message: `Account created for ${normalizedEmail} with initial password.`,
+          }),
+          { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        )
+      }
+    }
+
+    // 7. Standard automated email via Supabase Auth Admin invite
     let emailSent = false
     let alreadyRegistered = false
     let warningMsg: string | null = null

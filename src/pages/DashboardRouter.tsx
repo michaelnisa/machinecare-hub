@@ -14,10 +14,11 @@ import { PageLoader } from "@/components/PageLoader";
 const HrDashboard = lazy(() => import("@/pages/hr/HrDashboard"));
 const FinanceOverview = lazy(() => import("@/pages/finance/FinanceOverview"));
 const WorkshopDashboard = lazy(() => import("@/pages/fleet/WorkshopDashboard"));
+const InventoryDashboard = lazy(() => import("@/pages/inventory/Dashboard"));
 
 export default function DashboardRouter() {
   const { organisation, profile } = useAuth();
-  const { role, isOwner } = useUserRole();
+  const { role, isOwner, isManager } = useUserRole();
   const { isFleet, isGarage, isManufacturing, isGpsTracking } = useFeatureFlags();
 
   useEffect(() => {
@@ -32,6 +33,8 @@ export default function DashboardRouter() {
   const isAccountantRole = (role === "accountant" || dept === "finance" || dept === "accounting" || dept.includes("account")) && !isOwner;
   const isHrRole = (role === "hr" || dept === "hr" || dept.includes("human resource")) && !isOwner;
   const isTechnicianRole = (role === "technician" || dept === "workshop" || dept === "mechanic") && !isOwner;
+  const isStoresRole = (dept === "stores" || dept === "inventory" || dept.includes("spare part") || dept.includes("store")) && !isOwner && !isManager;
+  const isDispatcherRole = (role === "viewer" || dept === "dispatch" || dept === "fleet operations & dispatch" || dept.includes("dispatch")) && !isOwner && !isManager;
   const industry = organisation?.industry_profile;
 
   // 1. Safety department user or safety-only module subscription
@@ -64,6 +67,20 @@ export default function DashboardRouter() {
         <WorkshopDashboard />
       </Suspense>
     );
+  }
+
+  // 1.8. Stores & Spare Parts specialist defaults to Stores Inventory Dashboard
+  if (isStoresRole) {
+    return (
+      <Suspense fallback={<PageLoader />}>
+        <InventoryDashboard />
+      </Suspense>
+    );
+  }
+
+  // 1.9. Fleet Dispatcher defaults to Fleet Dashboard
+  if (isDispatcherRole) {
+    return <FleetDashboard />;
   }
 
   // 2. MachineCare GPS Tracking independent profile resolution

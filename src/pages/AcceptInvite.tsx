@@ -4,10 +4,30 @@ import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { Wrench, Loader2, CheckCircle2, ShieldCheck, UserCheck, AlertTriangle, ArrowRight, LogOut } from "lucide-react";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import {
+  Wrench,
+  Loader2,
+  CheckCircle2,
+  ShieldCheck,
+  UserCheck,
+  AlertTriangle,
+  ArrowRight,
+  LogOut,
+  Lock,
+  Eye,
+  EyeOff,
+  KeyRound,
+} from "lucide-react";
 import { LanguageSwitcher } from "@/components/LanguageSwitcher";
 import { toast } from "sonner";
-import { getInvitePreview, acceptOrgInvite, type InvitePreviewData } from "@/services/inviteService";
+import {
+  getInvitePreview,
+  acceptOrgInvite,
+  acceptOrgInviteWithPassword,
+  type InvitePreviewData,
+} from "@/services/inviteService";
 
 export default function AcceptInvite() {
   const { token } = useParams<{ token: string }>();
@@ -17,6 +37,13 @@ export default function AcceptInvite() {
   const [accepting, setAccepting] = useState(false);
   const [preview, setPreview] = useState<InvitePreviewData | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  // In-page password creation states for logged out invited users
+  const [fullName, setFullName] = useState("");
+  const [password, setPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+  const [isExistingUserMode, setIsExistingUserMode] = useState(false);
 
   useEffect(() => {
     (async () => {
@@ -54,6 +81,47 @@ export default function AcceptInvite() {
     } catch (err: any) {
       console.error("Accept invite error:", err);
       toast.error(err.message || "Failed to accept invite. Please try again.");
+    } finally {
+      setAccepting(false);
+    }
+  };
+
+  const handleJoinWithPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!token || !preview) return;
+
+    if (password.length < 6) {
+      return toast.error("Password must be at least 6 characters");
+    }
+
+    if (!isExistingUserMode && password !== confirmPassword) {
+      return toast.error("Passwords do not match");
+    }
+
+    setAccepting(true);
+    try {
+      if (isExistingUserMode) {
+        // Sign in first with existing account
+        const { error: signInErr } = await supabase.auth.signInWithPassword({
+          email: preview.email,
+          password,
+        });
+        if (signInErr) throw signInErr;
+        const res = await acceptOrgInvite(token);
+        toast.success(`Welcome to ${res.organisation_name}! You have joined as ${res.role}.`);
+      } else {
+        const res = await acceptOrgInviteWithPassword(token, password, fullName || preview.email.split("@")[0]);
+        toast.success(`Welcome to ${res.organisation_name}! You have joined as ${res.role}.`);
+      }
+
+      if (typeof window !== "undefined") {
+        localStorage.removeItem("mc_admin_active_org_id");
+      }
+      await refresh();
+      navigate("/dashboard", { replace: true });
+    } catch (err: any) {
+      console.error("Join with password error:", err);
+      toast.error(err.message || "Failed to join. Please check your password and try again.");
     } finally {
       setAccepting(false);
     }
@@ -216,22 +284,105 @@ export default function AcceptInvite() {
                   </div>
                 </div>
               ) : (
-                /* Logged out state */
-                <div className="space-y-2.5 pt-2">
-                  <Button asChild className="w-full font-semibold shadow-md" style={{ background: "var(--gradient-primary)" }}>
-                    <Link to={`/signup?invite=${token}&email=${encodeURIComponent(preview.email)}`}>
-                      Create Account & Join
-                    </Link>
+                /* Logged out state - Frictionless In-Page Setup */
+                <form onSubmit={handleJoinWithPassword} className="space-y-3 pt-2">
+                  <div className="rounded-xl border border-primary/20 bg-primary/5 p-3 text-xs text-muted-foreground flex items-start gap-2">
+                    <KeyRound className="h-4 w-4 text-primary shrink-0 mt-0.5" />
+                    <span>
+                      {isExistingUserMode
+                        ? "Enter your existing account password to join this organisation."
+                        : "Set your password below to activate your account and join immediately."}
+                    </span>
+                  </div>
+
+                  {!isExistingUserMode && (
+                    <div className="space-y-1">
+                      <Label htmlFor="join_name" className="text-xs">Your Full Name</Label>
+                      <Input
+                        id="join_name"
+                        value={fullName}
+                        onChange={(e) => setFullName(e.target.value)}
+                        placeholder="e.g. Farida Mwaimu"
+                        className="h-9 text-xs"
+                      />
+                    </div>
+                  )}
+
+                  <div className="space-y-1">
+                    <Label htmlFor="join_password" className="text-xs">
+                      {isExistingUserMode ? "Your Existing Account Password" : "Create Password (min 6 characters) *"}
+                    </Label>
+                    <div className="relative">
+                      <Input
+                        id="join_password"
+                        type={showPassword ? "text" : "password"}
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                        placeholder="••••••••"
+                        required
+                        className="h-9 text-xs pr-10"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowPassword(!showPassword)}
+                        className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground cursor-pointer"
+                      >
+                        {showPassword ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                      </button>
+                    </div>
+                  </div>
+
+                  {!isExistingUserMode && (
+                    <div className="space-y-1">
+                      <Label htmlFor="join_confirm_password" className="text-xs">Confirm Password *</Label>
+                      <Input
+                        id="join_confirm_password"
+                        type={showPassword ? "text" : "password"}
+                        value={confirmPassword}
+                        onChange={(e) => setConfirmPassword(e.target.value)}
+                        placeholder="Repeat password"
+                        required
+                        className="h-9 text-xs"
+                      />
+                    </div>
+                  )}
+
+                  <Button
+                    type="submit"
+                    disabled={accepting}
+                    className="w-full gap-2 font-semibold shadow-md cursor-pointer mt-1"
+                    style={{ background: "var(--gradient-primary)" }}
+                  >
+                    {accepting ? (
+                      <>
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                        Joining {preview.organisation_name}...
+                      </>
+                    ) : (
+                      <>
+                        <UserCheck className="h-4 w-4" />
+                        {isExistingUserMode ? `Sign In & Join ${preview.organisation_name}` : `Set Password & Join ${preview.organisation_name}`}
+                      </>
+                    )}
                   </Button>
-                  <Button asChild variant="outline" className="w-full font-medium">
-                    <Link to={`/login?next=/accept-invite/${token}`}>
-                      I already have an account
+
+                  <div className="flex items-center justify-between pt-1 text-[11px] text-muted-foreground">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsExistingUserMode(!isExistingUserMode);
+                        setPassword("");
+                        setConfirmPassword("");
+                      }}
+                      className="text-primary hover:underline cursor-pointer"
+                    >
+                      {isExistingUserMode ? "New user? Create a password" : "Already have an account? Sign in"}
+                    </button>
+                    <Link to="/login" className="hover:underline">
+                      Standard login
                     </Link>
-                  </Button>
-                  <p className="mt-3 text-center text-[11px] text-muted-foreground">
-                    If you have an existing account, click "I already have an account" to sign in and join directly with your assigned role.
-                  </p>
-                </div>
+                  </div>
+                </form>
               )}
             </div>
           )}

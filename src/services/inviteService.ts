@@ -78,3 +78,35 @@ export async function acceptOrgInvite(token: string): Promise<AcceptInviteResult
 
   throw new Error("Unable to accept invite. Please try again or ask your manager for a new link.");
 }
+
+export async function acceptOrgInviteWithPassword(
+  token: string,
+  password: string,
+  fullName?: string
+): Promise<AcceptInviteResult> {
+  const { data: fnData, error: fnError } = await supabase.functions.invoke("accept-invite", {
+    body: { token, password, full_name: fullName },
+  });
+
+  if (fnError) {
+    throw new Error(fnError.message || "Failed to accept invite");
+  }
+
+  if (fnData?.error) {
+    throw new Error(fnData.error);
+  }
+
+  if (fnData?.success && fnData?.email) {
+    // Automatically sign in the user now that credentials have been created
+    const { error: signInErr } = await supabase.auth.signInWithPassword({
+      email: fnData.email,
+      password,
+    });
+    if (signInErr) {
+      console.warn("Auto-signin notice:", signInErr.message);
+    }
+    return fnData as AcceptInviteResult;
+  }
+
+  throw new Error("Unable to activate your account. Please try again.");
+}

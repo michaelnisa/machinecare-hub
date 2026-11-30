@@ -28,6 +28,10 @@ import {
   Truck,
   Building2,
   Banknote,
+  KeyRound,
+  Check,
+  Sparkles,
+  ExternalLink,
 } from "lucide-react";
 import { Link } from "react-router-dom";
 import { toast } from "sonner";
@@ -386,57 +390,119 @@ function InviteDialog({
   onCreated: () => void;
   isFleetMode?: boolean;
 }) {
-  const { profile } = useAuth();
+  const { profile, organisation } = useAuth();
+  const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState("");
   const [role, setRole] = useState<Role>("technician");
   const [department, setDepartment] = useState(
-    isFleetMode ? "Fleet Operations & Dispatch" : "maintenance"
+    isFleetMode ? "Fleet Operations & Dispatch" : "Maintenance & Engineering"
   );
+  const [provisionMode, setProvisionMode] = useState<"direct_password" | "invite_link">("direct_password");
+  const [initialPassword, setInitialPassword] = useState("Logistix@2026");
   const [submitting, setSubmitting] = useState(false);
-  const [createdLink, setCreatedLink] = useState<string | null>(null);
+  const [createdResult, setCreatedResult] = useState<{
+    directCreated?: boolean;
+    email: string;
+    password?: string;
+    role: string;
+    department?: string;
+    fullName?: string;
+    inviteLink?: string;
+    organisationName?: string;
+  } | null>(null);
   const [emailDispatched, setEmailDispatched] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [copiedSummary, setCopiedSummary] = useState(false);
 
   const reset = () => {
+    setFullName("");
     setEmail("");
     setRole("technician");
-    setDepartment(isFleetMode ? "Fleet Operations & Dispatch" : "maintenance");
-    setCreatedLink(null);
+    setDepartment(isFleetMode ? "Fleet Operations & Dispatch" : "Maintenance & Engineering");
+    setProvisionMode("direct_password");
+    setInitialPassword("Logistix@2026");
+    setCreatedResult(null);
     setEmailDispatched(false);
     setStatusMessage(null);
+    setCopiedSummary(false);
+  };
+
+  const handleRoleChange = (newRole: Role) => {
+    setRole(newRole);
+    if (newRole === "hr") {
+      setDepartment(isFleetMode ? "Human Resources & Administration" : "Human Resources");
+    } else if (newRole === "accountant") {
+      setDepartment(isFleetMode ? "Finance & Accounts" : "Finance & Accounting");
+    } else if (newRole === "technician" || newRole === "engineer") {
+      setDepartment(isFleetMode ? "Workshop & Maintenance" : "Maintenance & Engineering");
+    } else if (newRole === "viewer") {
+      setDepartment(isFleetMode ? "Fleet Operations & Dispatch" : "Production & Operations");
+    }
   };
 
   const create = async () => {
     if (!profile) return;
     if (!email.trim() || !email.includes("@"))
-      return toast.error("Enter a valid email");
+      return toast.error("Enter a valid email address");
+
+    if (provisionMode === "direct_password" && initialPassword.trim().length < 6) {
+      return toast.error("Initial password must be at least 6 characters");
+    }
+
     setSubmitting(true);
     setStatusMessage(null);
 
     const normalizedEmail = email.trim().toLowerCase();
     const appOrigin = window.location.origin;
-    let finalLink = "";
-    let dispatched = false;
+    const orgName = organisation?.name || "the organisation";
 
     try {
+      const payload: any = {
+        email: normalizedEmail,
+        role,
+        department,
+        full_name: fullName.trim() || normalizedEmail.split("@")[0],
+        origin: appOrigin,
+      };
+
+      if (provisionMode === "direct_password") {
+        payload.password = initialPassword.trim();
+        payload.direct_create = true;
+      }
+
       const { data, error: fnError } = await supabase.functions.invoke("invite-team-member", {
-        body: {
-          email: normalizedEmail,
-          role,
-          department,
-          origin: appOrigin,
-        },
+        body: payload,
       });
 
       if (!fnError && data?.success) {
-        finalLink = data.inviteLink || `${appOrigin}/accept-invite/${data.token}`;
-        dispatched = Boolean(data.emailSent);
-        setEmailDispatched(dispatched);
-        setStatusMessage(data.message || (dispatched ? `Invite email sent to ${normalizedEmail}` : null));
-        if (dispatched) {
-          toast.success(`Automated invitation email sent to ${normalizedEmail}!`);
-        } else if (data.warning) {
-          toast.info(data.warning);
+        if (data.directCreated) {
+          setCreatedResult({
+            directCreated: true,
+            email: normalizedEmail,
+            password: initialPassword.trim(),
+            role,
+            department,
+            fullName: fullName.trim() || normalizedEmail.split("@")[0],
+            inviteLink: data.inviteLink || `${appOrigin}/accept-invite/${data.token}`,
+            organisationName: data.organisationName || orgName,
+          });
+          toast.success(`Account created directly for ${normalizedEmail}!`);
+        } else {
+          setCreatedResult({
+            directCreated: false,
+            email: normalizedEmail,
+            role,
+            department,
+            inviteLink: data.inviteLink || `${appOrigin}/accept-invite/${data.token}`,
+            organisationName: data.organisationName || orgName,
+          });
+          setEmailDispatched(Boolean(data.emailSent));
+          setStatusMessage(data.message || "Invite link ready");
+          if (data.emailSent) {
+            toast.success(`Automated invitation email sent to ${normalizedEmail}!`);
+          } else {
+            toast.success("Invite link generated");
+          }
         }
       } else {
         throw new Error(fnError?.message || data?.error || "Edge function invocation error");
@@ -471,15 +537,34 @@ function InviteDialog({
         setSubmitting(false);
         return toast.error(error.message);
       }
-      finalLink = `${appOrigin}/accept-invite/${data.token}`;
+
+      const fallbackLink = `${appOrigin}/accept-invite/${data.token}`;
+      setCreatedResult({
+        directCreated: false,
+        email: normalizedEmail,
+        role,
+        department,
+        inviteLink: fallbackLink,
+        organisationName: orgName,
+      });
       setEmailDispatched(false);
       setStatusMessage("Invite link created! Share the link below directly with your team member.");
       toast.success("Invite link generated");
     }
 
     setSubmitting(false);
-    setCreatedLink(finalLink);
     onCreated();
+  };
+
+  const copyWhatsAppCredentials = () => {
+    if (!createdResult) return;
+    const loginUrl = `${window.location.origin}/login`;
+    const msg = `Hello ${createdResult.fullName || "there"},\n\nYour MachineCare account for ${createdResult.organisationName || "our organization"} is ready!\n\n🌐 Login Portal: ${loginUrl}\n📧 Email: ${createdResult.email}\n🔑 Temporary Password: ${createdResult.password}\n🏢 Department: ${createdResult.department || "General"}\n\nPlease log in and update your permanent password on first sign-in.`;
+
+    navigator.clipboard.writeText(msg);
+    setCopiedSummary(true);
+    toast.success("Account credentials copied for WhatsApp / SMS!");
+    setTimeout(() => setCopiedSummary(false), 3000);
   };
 
   return (
@@ -490,72 +575,208 @@ function InviteDialog({
         onOpenChange(v);
       }}
     >
-      <DialogContent className="sm:max-w-lg">
+      <DialogContent className="sm:max-w-lg max-h-[90vh] overflow-y-auto">
         <DialogHeader>
-          <DialogTitle>Invite a team member</DialogTitle>
+          <DialogTitle className="flex items-center gap-2">
+            <UserPlus className="h-5 w-5 text-primary" />
+            <span>Add / Invite Team Member</span>
+          </DialogTitle>
         </DialogHeader>
-        {createdLink ? (
-          <div className="space-y-4">
-            {emailDispatched ? (
-              <div className="flex items-start gap-3 rounded-xl border border-emerald-500/20 bg-emerald-500/10 p-3 text-emerald-900 dark:text-emerald-200">
-                <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-emerald-600 dark:text-emerald-400" />
-                <div className="space-y-0.5 text-sm">
-                  <p className="font-semibold">Automated Email Dispatched</p>
-                  <p className="text-xs text-muted-foreground dark:text-emerald-300/80">
-                    Supabase Auth sent an official invite email directly to{" "}
-                    <span className="font-medium text-foreground">{email}</span> with their activation link.
-                  </p>
-                </div>
-              </div>
-            ) : statusMessage ? (
-              <div className="flex items-start gap-3 rounded-xl border border-amber-500/20 bg-amber-500/10 p-3 text-amber-900 dark:text-amber-200">
-                <Mail className="mt-0.5 h-5 w-5 shrink-0 text-amber-600 dark:text-amber-400" />
-                <div className="space-y-0.5 text-sm">
-                  <p className="font-semibold">Invite Ready</p>
-                  <p className="text-xs text-muted-foreground dark:text-amber-300/80">
-                    {statusMessage}
-                  </p>
-                </div>
-              </div>
-            ) : null}
 
-            <div className="space-y-2">
-              <p className="text-xs text-muted-foreground">
-                You can also copy the direct invitation link below to share manually via WhatsApp, Slack, or SMS:
-              </p>
-              <div className="flex gap-2">
-                <Input value={createdLink} readOnly className="font-mono text-xs" />
+        {createdResult ? (
+          <div className="space-y-4 pt-1">
+            {createdResult.directCreated ? (
+              <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-4 space-y-3 text-emerald-950 dark:text-emerald-100">
+                <div className="flex items-center gap-2.5">
+                  <div className="flex h-8 w-8 items-center justify-center rounded-full bg-emerald-600 text-white font-bold">
+                    <Check className="h-4 w-4" />
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-bold text-foreground">User Account Created & Ready!</h3>
+                    <p className="text-xs text-muted-foreground">
+                      This user can log in immediately. They will be prompted to set their personal password upon first login.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="rounded-lg bg-background border border-border p-3 space-y-2 text-xs font-mono">
+                  <div className="flex justify-between items-center py-0.5 border-b border-border/50">
+                    <span className="text-muted-foreground font-sans">Full Name:</span>
+                    <span className="font-semibold text-foreground">{createdResult.fullName || "—"}</span>
+                  </div>
+                  <div className="flex justify-between items-center py-0.5 border-b border-border/50">
+                    <span className="text-muted-foreground font-sans">Email:</span>
+                    <span className="font-semibold text-foreground">{createdResult.email}</span>
+                  </div>
+                  <div className="flex justify-between items-center py-0.5 border-b border-border/50">
+                    <span className="text-muted-foreground font-sans">Temporary Password:</span>
+                    <span className="font-bold text-primary bg-primary/10 px-2 py-0.5 rounded">
+                      {createdResult.password}
+                    </span>
+                  </div>
+                  <div className="flex justify-between items-center py-0.5 border-b border-border/50">
+                    <span className="text-muted-foreground font-sans">Assigned Role:</span>
+                    <span className="font-semibold text-foreground capitalize">{createdResult.role}</span>
+                  </div>
+                  <div className="flex justify-between items-center py-0.5">
+                    <span className="text-muted-foreground font-sans">Department:</span>
+                    <span className="font-semibold text-foreground">{createdResult.department || "Operations"}</span>
+                  </div>
+                </div>
+
                 <Button
                   type="button"
-                  variant="outline"
-                  onClick={() => {
-                    navigator.clipboard.writeText(createdLink);
-                    toast.success("Invite link copied");
-                  }}
+                  onClick={copyWhatsAppCredentials}
+                  className="w-full gap-2 font-semibold shadow-xs cursor-pointer"
+                  style={{ background: "var(--gradient-primary)" }}
                 >
-                  <Copy className="h-4 w-4" />
+                  {copiedSummary ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
+                  {copiedSummary ? "Credentials Copied!" : "Copy Details for WhatsApp / SMS"}
                 </Button>
               </div>
-            </div>
+            ) : (
+              <div className="space-y-4">
+                {emailDispatched ? (
+                  <div className="flex items-start gap-3 rounded-xl border border-emerald-500/20 bg-emerald-500/10 p-3 text-emerald-900 dark:text-emerald-200">
+                    <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                    <div className="space-y-0.5 text-sm">
+                      <p className="font-semibold">Automated Email Dispatched</p>
+                      <p className="text-xs text-muted-foreground dark:text-emerald-300/80">
+                        Supabase Auth sent an official activation email directly to{" "}
+                        <span className="font-medium text-foreground">{createdResult.email}</span>.
+                      </p>
+                    </div>
+                  </div>
+                ) : statusMessage ? (
+                  <div className="flex items-start gap-3 rounded-xl border border-amber-500/20 bg-amber-500/10 p-3 text-amber-900 dark:text-amber-200">
+                    <Mail className="mt-0.5 h-5 w-5 shrink-0 text-amber-600 dark:text-amber-400" />
+                    <div className="space-y-0.5 text-sm">
+                      <p className="font-semibold">Invite Ready</p>
+                      <p className="text-xs text-muted-foreground dark:text-amber-300/80">
+                        {statusMessage}
+                      </p>
+                    </div>
+                  </div>
+                ) : null}
+
+                {createdResult.inviteLink && (
+                  <div className="space-y-2">
+                    <p className="text-xs text-muted-foreground">
+                      Share the direct invitation link below with your team member:
+                    </p>
+                    <div className="flex gap-2">
+                      <Input value={createdResult.inviteLink} readOnly className="font-mono text-xs" />
+                      <Button
+                        type="button"
+                        variant="outline"
+                        onClick={() => {
+                          if (createdResult.inviteLink) {
+                            navigator.clipboard.writeText(createdResult.inviteLink);
+                            toast.success("Invite link copied");
+                          }
+                        }}
+                      >
+                        <Copy className="h-4 w-4" />
+                      </Button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         ) : (
-          <div className="space-y-4">
+          <div className="space-y-4 pt-1">
+            {/* Mode Selector */}
+            <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-muted/60 border border-border">
+              <button
+                type="button"
+                onClick={() => setProvisionMode("direct_password")}
+                className={cn(
+                  "flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg text-xs font-semibold transition-all cursor-pointer",
+                  provisionMode === "direct_password"
+                    ? "bg-background text-foreground shadow-xs border border-border"
+                    : "text-muted-foreground hover:text-foreground"
+                )}
+              >
+                <KeyRound className="h-3.5 w-3.5 text-primary" />
+                <span>Direct Password</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setProvisionMode("invite_link")}
+                className={cn(
+                  "flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg text-xs font-semibold transition-all cursor-pointer",
+                  provisionMode === "invite_link"
+                    ? "bg-background text-foreground shadow-xs border border-border"
+                    : "text-muted-foreground hover:text-foreground"
+                )}
+              >
+                <Mail className="h-3.5 w-3.5 text-primary" />
+                <span>Invite Link</span>
+              </button>
+            </div>
+
+            {provisionMode === "direct_password" && (
+              <div className="rounded-lg border border-primary/20 bg-primary/5 p-2.5 text-xs text-muted-foreground flex items-center gap-2">
+                <Sparkles className="h-4 w-4 text-primary shrink-0" />
+                <span>
+                  Admin creates an initial password. The member logs in directly and is prompted to choose their own password on first sign-in.
+                </span>
+              </div>
+            )}
+
             <div className="space-y-1.5">
-              <Label htmlFor="invite_email">Email address</Label>
+              <Label htmlFor="invite_name">Full name</Label>
+              <Input
+                id="invite_name"
+                value={fullName}
+                onChange={(e) => setFullName(e.target.value)}
+                placeholder="e.g. Farida Mwaimu"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="invite_email">Email address *</Label>
               <Input
                 id="invite_email"
                 type="email"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="teammate@company.com"
+                required
               />
             </div>
+
+            {provisionMode === "direct_password" && (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <Label htmlFor="invite_password">Initial Simple Password *</Label>
+                  <button
+                    type="button"
+                    onClick={() => setInitialPassword(`MC@${Math.floor(1000 + Math.random() * 9000)}!`)}
+                    className="text-[11px] text-primary hover:underline cursor-pointer"
+                  >
+                    Randomize
+                  </button>
+                </div>
+                <Input
+                  id="invite_password"
+                  value={initialPassword}
+                  onChange={(e) => setInitialPassword(e.target.value)}
+                  placeholder="Min 6 characters (e.g. Logistix@2026)"
+                />
+                <p className="text-[11px] text-muted-foreground">
+                  Give this password to the employee. They will be prompted to change it when they log in.
+                </p>
+              </div>
+            )}
+
             <div className="space-y-1.5">
-              <Label htmlFor="invite_role">Role</Label>
+              <Label htmlFor="invite_role">Role *</Label>
               <select
                 id="invite_role"
                 value={role}
-                onChange={(e) => setRole(e.target.value as Role)}
+                onChange={(e) => handleRoleChange(e.target.value as Role)}
                 className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
               >
                 {(isFleetMode ? FLEET_ROLES : STANDARD_ROLES).filter((r) => r !== "owner").map((r) => (
@@ -572,8 +793,9 @@ function InviteDialog({
                   : STANDARD_ROLE_DESC[role]}
               </p>
             </div>
+
             <div className="space-y-1.5">
-              <Label htmlFor="invite_department">Department</Label>
+              <Label htmlFor="invite_department">Department *</Label>
               <select
                 id="invite_department"
                 value={department}
@@ -582,27 +804,32 @@ function InviteDialog({
               >
                 {isFleetMode ? (
                   <>
+                    <option value="Human Resources & Administration">Human Resources & Administration</option>
+                    <option value="Finance & Accounts">Finance & Accounts</option>
                     <option value="Fleet Operations & Dispatch">Fleet Operations & Dispatch</option>
                     <option value="Workshop & Maintenance">Workshop & Maintenance</option>
                     <option value="Stores & Spare Parts">Stores & Spare Parts</option>
                     <option value="Procurement & Sourcing">Procurement & Sourcing</option>
-                    <option value="Finance & Trip Billing">Finance & Trip Billing</option>
                     <option value="Safety & Journey Management">Safety & Journey Management</option>
+                    <option value="Executive Management">Executive Management</option>
                   </>
                 ) : (
                   <>
-                    <option value="maintenance">Maintenance & Engineering</option>
-                    <option value="safety">Safety & EHS</option>
-                    <option value="production">Production & Operations</option>
-                    <option value="management">Management & Leadership</option>
+                    <option value="Human Resources & Administration">Human Resources & Administration</option>
+                    <option value="Finance & Accounting">Finance & Accounting</option>
+                    <option value="Maintenance & Engineering">Maintenance & Engineering</option>
+                    <option value="Safety & EHS">Safety & EHS</option>
+                    <option value="Production & Operations">Production & Operations</option>
+                    <option value="Management & Leadership">Management & Leadership</option>
                   </>
                 )}
               </select>
             </div>
           </div>
         )}
+
         <DialogFooter>
-          {createdLink ? (
+          {createdResult ? (
             <Button
               onClick={() => {
                 reset();
@@ -619,10 +846,12 @@ function InviteDialog({
               <Button onClick={create} disabled={submitting}>
                 {submitting ? (
                   <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                ) : provisionMode === "direct_password" ? (
+                  <KeyRound className="mr-2 h-4 w-4" />
                 ) : (
                   <Send className="mr-2 h-4 w-4" />
                 )}
-                Send invite
+                {provisionMode === "direct_password" ? "Create & Authorize Account" : "Generate Invite"}
               </Button>
             </>
           )}

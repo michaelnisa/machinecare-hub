@@ -14,6 +14,7 @@ import { TechnicianQrModal } from "@/components/TechnicianQrModal";
 import { PlatformAdminOrgSwitcher } from "@/components/admin/PlatformAdminOrgSwitcher";
 import { isEnterpriseFleet } from "@/lib/fleetTiers";
 import { isLogistixwareAccount, purgeLogistixwareMockData } from "@/services/customerService";
+import { ForcePasswordChangeModal } from "@/components/auth/ForcePasswordChangeModal";
 
 export default function AppLayout() {
   const { user, loading, organisation } = useAuth();
@@ -50,6 +51,7 @@ export default function AppLayout() {
 
   return (
     <div className="flex min-h-screen w-full bg-background">
+      <ForcePasswordChangeModal />
       {/* Desktop sidebar */}
       <aside className="hidden w-64 shrink-0 border-r border-sidebar-border bg-sidebar md:block">
         <Sidebar />
