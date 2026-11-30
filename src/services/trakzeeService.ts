@@ -993,16 +993,19 @@ export async function directClientSyncTrakzeeAlerts(
     }
 
     // 2. Load existing machines for this organisation only to match plates & IMEIs
-    const { data: rawMachines, error: mErr } = await supabase
-      .from("machines")
-      .select("id, name, plate_number, notes")
-      .eq("organisation_id", targetOrgId);
+    let rawMachines: any[] = [];
+    try {
+      const { data, error: mErr } = await supabase
+        .from("machines")
+        .select("id, name, plate_number, notes")
+        .eq("organisation_id", targetOrgId);
 
-    if (mErr) {
-      return { success: false, alerts: [], alerts_inserted: 0, error: `Failed to load fleet machines: ${mErr.message}` };
-    }
+      if (!mErr && data) {
+        rawMachines = data;
+      }
+    } catch (_) {}
 
-    const machines = (rawMachines || []).map((m: any) => {
+    const machines = rawMachines.map((m: any) => {
       let imei: string | null = null;
       let notesObj: any = {};
       if (m.notes && typeof m.notes === "string" && m.notes.startsWith("{")) {
@@ -1056,10 +1059,16 @@ export async function directClientSyncTrakzeeAlerts(
           const match = machines.find((m: any) => {
             if (imei && m.telematics_imei && normalizePlate(m.telematics_imei) === normalizePlate(imei)) return true;
             if (normPlate && m.plate_number && normalizePlate(m.plate_number) === normPlate) return true;
+            if (normPlate && m.name && normalizePlate(m.name).includes(normPlate)) return true;
+            if (normPlate && m.plate_number && normPlate.includes(normalizePlate(m.plate_number))) return true;
             return false;
           });
 
-          if (!match) continue; // In this account only
+          // In Logistixware's account, all alerts belong to this organisation.
+          // Never drop an alert if vehicle is not yet registered in local DB.
+          const vehicleId = match?.id || (machines[0]?.id || targetOrgId);
+          const vehiclePlate = match?.plate_number || rawPlate || "Fleet Truck";
+          const vehicleName = match?.name || rawPlate || "Commercial Vehicle";
 
           const rawAlertType = String(item.alert_type || item.Alert_Type || item.alert || "Warning");
           const speed = Number(item.speed || item.Speed || 0);
@@ -1072,9 +1081,9 @@ export async function directClientSyncTrakzeeAlerts(
           parsedAlerts.push({
             id: `trakzee-alert-${item.alert_id || item.id || Math.random().toString(36).slice(2, 9)}`,
             organisation_id: targetOrgId,
-            vehicle_id: match.id,
-            vehicle_plate: match.plate_number || rawPlate,
-            vehicle_name: match.name,
+            vehicle_id: vehicleId,
+            vehicle_plate: vehiclePlate,
+            vehicle_name: vehicleName,
             driver_name: driver,
             alert_type: classification.alertType,
             severity: classification.severity,
@@ -1114,15 +1123,18 @@ export async function directClientSyncTrakzeeAlerts(
         for (const tVehicle of liveVehicles) {
           const rawPlate = String(tVehicle.Vehicle_No || tVehicle.Vehicle_Name || "").trim();
           const normPlate = normalizePlate(rawPlate);
-          const imei = String(tVehicle.Imeino || "").trim();
-
           const match = machines.find((m: any) => {
             if (imei && m.telematics_imei && normalizePlate(m.telematics_imei) === normalizePlate(imei)) return true;
             if (normPlate && m.plate_number && normalizePlate(m.plate_number) === normPlate) return true;
+            if (normPlate && m.name && normalizePlate(m.name).includes(normPlate)) return true;
+            if (normPlate && m.plate_number && normPlate.includes(normalizePlate(m.plate_number))) return true;
             return false;
           });
 
-          if (!match) continue; // In this account only
+          // In this account, all telemetry belongs to Logistixware; do not discard alerts
+          const vehicleId = match?.id || (machines[0]?.id || targetOrgId);
+          const vehiclePlate = match?.plate_number || rawPlate || "Fleet Truck";
+          const vehicleName = match?.name || rawPlate || "Commercial Vehicle";
 
           const speed = tVehicle.Speed !== undefined && tVehicle.Speed !== "--" ? Number(tVehicle.Speed) : 0;
           const status = String(tVehicle.Status || "");
@@ -1137,16 +1149,16 @@ export async function directClientSyncTrakzeeAlerts(
           if (speed > 80 || status.toLowerCase().includes("speed")) {
             const isSevere = speed >= 95;
             parsedAlerts.push({
-              id: `trakzee-live-spd-${match.id}-${new Date(gpsTime).getTime() || Date.now()}`,
+              id: `trakzee-live-spd-${match?.id || rawPlate}-${new Date(gpsTime).getTime() || Date.now()}`,
               organisation_id: targetOrgId,
-              vehicle_id: match.id,
-              vehicle_plate: match.plate_number || rawPlate,
-              vehicle_name: match.name,
+              vehicle_id: vehicleId,
+              vehicle_plate: vehiclePlate,
+              vehicle_name: vehicleName,
               driver_name: driver,
               alert_type: "overspeed",
               severity: isSevere ? "critical" : "warning",
               title: `Live Over Speed Alert: ${Math.round(speed)} km/h`,
-              message: `Truck ${match.plate_number || rawPlate} recorded ${Math.round(speed)} km/h exceeding 80 km/h commercial transit threshold.`,
+              message: `Truck ${vehiclePlate} recorded ${Math.round(speed)} km/h exceeding 80 km/h commercial transit threshold.`,
               speed_kmh: speed,
               latitude: lat,
               longitude: lng,
@@ -1160,16 +1172,16 @@ export async function directClientSyncTrakzeeAlerts(
           // Check for external power cut / battery disconnection
           if (volt !== null && volt === 0) {
             parsedAlerts.push({
-              id: `trakzee-live-pwr-${match.id}-${new Date(gpsTime).getTime() || Date.now()}`,
+              id: `trakzee-live-pwr-${match?.id || rawPlate}-${new Date(gpsTime).getTime() || Date.now()}`,
               organisation_id: targetOrgId,
-              vehicle_id: match.id,
-              vehicle_plate: match.plate_number || rawPlate,
-              vehicle_name: match.name,
+              vehicle_id: vehicleId,
+              vehicle_plate: vehiclePlate,
+              vehicle_name: vehicleName,
               driver_name: driver,
               alert_type: "power_cut",
               severity: "critical",
               title: "Tracker Power Disconnection / Sabotage",
-              message: `External power dropped to 0V on truck ${match.plate_number || rawPlate}. GPS device operating on internal backup.`,
+              message: `External power dropped to 0V on truck ${vehiclePlate}. GPS device operating on internal backup.`,
               speed_kmh: speed,
               latitude: lat,
               longitude: lng,
@@ -1183,16 +1195,16 @@ export async function directClientSyncTrakzeeAlerts(
           // Check for SOS / Alarm
           if (status.toLowerCase().includes("sos") || status.toLowerCase().includes("panic")) {
             parsedAlerts.push({
-              id: `trakzee-live-sos-${match.id}-${new Date(gpsTime).getTime() || Date.now()}`,
+              id: `trakzee-live-sos-${match?.id || rawPlate}-${new Date(gpsTime).getTime() || Date.now()}`,
               organisation_id: targetOrgId,
-              vehicle_id: match.id,
-              vehicle_plate: match.plate_number || rawPlate,
-              vehicle_name: match.name,
+              vehicle_id: vehicleId,
+              vehicle_plate: vehiclePlate,
+              vehicle_name: vehicleName,
               driver_name: driver,
               alert_type: "sos",
               severity: "critical",
               title: "Emergency SOS Panic Alert",
-              message: `Cabin panic button pressed on truck ${match.plate_number || rawPlate}. Immediate controller verification required.`,
+              message: `Cabin panic button pressed on truck ${vehiclePlate}. Immediate controller verification required.`,
               speed_kmh: speed,
               latitude: lat,
               longitude: lng,
@@ -1212,32 +1224,37 @@ export async function directClientSyncTrakzeeAlerts(
     let insertedCount = 0;
     if (parsedAlerts.length > 0) {
       try {
-        const rowsToInsert = parsedAlerts.map((a) => ({
-          organisation_id: targetOrgId,
-          vehicle_id: a.vehicle_id,
-          alert_type: a.alert_type,
-          severity: a.severity,
-          title: a.title,
-          message: a.message,
-          latitude: a.latitude,
-          longitude: a.longitude,
-          event_time: a.event_time,
-          is_acknowledged: false,
-          notes: JSON.stringify({
-            source: a.source,
-            driver_name: a.driver_name,
-            speed_kmh: a.speed_kmh,
-            location: a.location,
-            duration: a.duration,
-          }),
-        }));
+        const validVehicleIds = new Set(machines.map((m: any) => m.id));
+        const rowsToInsert = parsedAlerts
+          .filter((a) => a.vehicle_id && validVehicleIds.has(a.vehicle_id))
+          .map((a) => ({
+            organisation_id: targetOrgId,
+            vehicle_id: a.vehicle_id,
+            alert_type: a.alert_type,
+            severity: a.severity,
+            title: a.title,
+            message: a.message,
+            latitude: a.latitude,
+            longitude: a.longitude,
+            event_time: a.event_time,
+            is_acknowledged: false,
+            notes: JSON.stringify({
+              source: a.source,
+              driver_name: a.driver_name,
+              speed_kmh: a.speed_kmh,
+              location: a.location,
+              duration: a.duration,
+            }),
+          }));
 
-        const { error: insErr } = await (supabase as any)
-          .from("gps_alerts")
-          .insert(rowsToInsert);
+        if (rowsToInsert.length > 0) {
+          const { error: insErr } = await (supabase as any)
+            .from("gps_alerts")
+            .insert(rowsToInsert);
 
-        if (!insErr) {
-          insertedCount = rowsToInsert.length;
+          if (!insErr) {
+            insertedCount = rowsToInsert.length;
+          }
         }
       } catch (dbErr) {
         console.warn("[Trakzee] Database insert into gps_alerts fallback:", dbErr);

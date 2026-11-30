@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
+import { isLogistixwareAccount } from "@/services/customerService";
 import { toast } from "sonner";
 import {
   Users,
@@ -417,18 +418,44 @@ export function FinancePayroll() {
         }
       }
 
+      const isLogistix = isLogistixwareAccount(organisation) || (orgId && orgId.toLowerCase().includes("logistix"));
       const cached = localStorage.getItem(storageKey);
       if (cached) {
-        setWorkers(JSON.parse(cached));
+        try {
+          const parsed = JSON.parse(cached);
+          if (Array.isArray(parsed)) {
+            if (isLogistix) {
+              const cleaned = parsed.filter((w: any) => !String(w.id || "").startsWith("w-00") && !String(w.employee_id || "").startsWith("EMP-010"));
+              localStorage.setItem(storageKey, JSON.stringify(cleaned));
+              setWorkers(cleaned);
+            } else {
+              setWorkers(parsed);
+            }
+          } else {
+            setWorkers([]);
+          }
+        } catch {
+          setWorkers([]);
+        }
+      } else if (isLogistix) {
+        setWorkers([]);
+        localStorage.setItem(storageKey, JSON.stringify([]));
       } else {
         setWorkers(DEFAULT_SAMPLE_WORKERS);
         localStorage.setItem(storageKey, JSON.stringify(DEFAULT_SAMPLE_WORKERS));
       }
     } catch (err) {
       console.warn("Workers fetch fallback:", err);
+      const isLogistix = isLogistixwareAccount(organisation) || (orgId && orgId.toLowerCase().includes("logistix"));
       const cached = localStorage.getItem(storageKey);
-      if (cached) setWorkers(JSON.parse(cached));
-      else setWorkers(DEFAULT_SAMPLE_WORKERS);
+      if (cached) {
+        try {
+          const parsed = JSON.parse(cached);
+          setWorkers(isLogistix && Array.isArray(parsed) ? parsed.filter((w: any) => !String(w.id || "").startsWith("w-00")) : parsed);
+        } catch {
+          setWorkers([]);
+        }
+      } else setWorkers(isLogistix ? [] : DEFAULT_SAMPLE_WORKERS);
     } finally {
       setLoadingWorkers(false);
     }
@@ -437,6 +464,7 @@ export function FinancePayroll() {
   // Load Overtime Logs
   const loadOvertime = async () => {
     const storageKey = `mc_staff_overtime_${orgId || "default"}`;
+    const isLogistix = isLogistixwareAccount(organisation) || (orgId && orgId.toLowerCase().includes("logistix"));
     try {
       if (orgId) {
         const { data, error } = await supabase
@@ -472,7 +500,25 @@ export function FinancePayroll() {
 
       const cached = localStorage.getItem(storageKey);
       if (cached) {
-        setOvertimeLogs(JSON.parse(cached));
+        try {
+          const parsed = JSON.parse(cached);
+          if (Array.isArray(parsed)) {
+            if (isLogistix) {
+              const cleaned = parsed.filter((o: any) => !String(o.id || "").startsWith("ot-00"));
+              localStorage.setItem(storageKey, JSON.stringify(cleaned));
+              setOvertimeLogs(cleaned);
+            } else {
+              setOvertimeLogs(parsed);
+            }
+          } else {
+            setOvertimeLogs([]);
+          }
+        } catch {
+          setOvertimeLogs([]);
+        }
+      } else if (isLogistix) {
+        setOvertimeLogs([]);
+        localStorage.setItem(storageKey, JSON.stringify([]));
       } else {
         setOvertimeLogs(DEFAULT_SAMPLE_OVERTIME);
         localStorage.setItem(storageKey, JSON.stringify(DEFAULT_SAMPLE_OVERTIME));
@@ -480,8 +526,14 @@ export function FinancePayroll() {
     } catch (err) {
       console.warn("Overtime fetch fallback:", err);
       const cached = localStorage.getItem(storageKey);
-      if (cached) setOvertimeLogs(JSON.parse(cached));
-      else setOvertimeLogs(DEFAULT_SAMPLE_OVERTIME);
+      if (cached) {
+        try {
+          const parsed = JSON.parse(cached);
+          setOvertimeLogs(isLogistix && Array.isArray(parsed) ? parsed.filter((o: any) => !String(o.id || "").startsWith("ot-00")) : parsed);
+        } catch {
+          setOvertimeLogs([]);
+        }
+      } else setOvertimeLogs(isLogistix ? [] : DEFAULT_SAMPLE_OVERTIME);
     }
   };
 

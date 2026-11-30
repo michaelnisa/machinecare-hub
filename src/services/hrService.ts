@@ -822,13 +822,40 @@ export const DEFAULT_STAFF_LOANS: StaffLoanRecord[] = [
 // Data Access & Synchronization APIs
 // -------------------------------------------------------------
 
+export function isLogistixwareOrg(orgId?: string | null): boolean {
+  if (!orgId) return false;
+  if (orgId === "df6b0c4b-e56b-4694-838a-0381eb480043") return true;
+  const lower = orgId.toLowerCase();
+  return lower.includes("logistix") || lower.includes("logistics ware");
+}
+
 export function getHrEmployees(orgId: string): HrEmployee[] {
-  if (typeof window === "undefined") return DEFAULT_HR_EMPLOYEES;
+  const isLogistix = isLogistixwareOrg(orgId);
+  if (typeof window === "undefined") return isLogistix ? [] : DEFAULT_HR_EMPLOYEES;
   const key = `mc_hr_employees_${orgId || "default"}`;
   try {
     const raw = localStorage.getItem(key);
-    if (raw) return JSON.parse(raw);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        if (isLogistix) {
+          const cleaned = parsed.filter(
+            (e: any) => !String(e.id || "").startsWith("emp-00") && !String(e.employee_id || "").startsWith("EMP-00")
+          );
+          if (cleaned.length !== parsed.length) {
+            localStorage.setItem(key, JSON.stringify(cleaned));
+          }
+          return cleaned;
+        }
+        return parsed;
+      }
+    }
   } catch {}
+
+  if (isLogistix) {
+    localStorage.setItem(key, JSON.stringify([]));
+    return [];
+  }
   localStorage.setItem(key, JSON.stringify(DEFAULT_HR_EMPLOYEES));
   return DEFAULT_HR_EMPLOYEES;
 }
@@ -882,12 +909,30 @@ export function deleteHrEmployee(orgId: string, id: string): void {
 }
 
 export function getLeaveBalances(orgId: string): LeaveBalanceRecord[] {
-  if (typeof window === "undefined") return DEFAULT_LEAVE_BALANCES;
+  const isLogistix = isLogistixwareOrg(orgId);
+  if (typeof window === "undefined") return isLogistix ? [] : DEFAULT_LEAVE_BALANCES;
   const key = `mc_hr_leaves_${orgId || "default"}`;
   try {
     const raw = localStorage.getItem(key);
-    if (raw) return JSON.parse(raw);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        if (isLogistix) {
+          const cleaned = parsed.filter((b: any) => !String(b.id || "").startsWith("lv-bal-"));
+          if (cleaned.length !== parsed.length) {
+            localStorage.setItem(key, JSON.stringify(cleaned));
+          }
+          return cleaned;
+        }
+        return parsed;
+      }
+    }
   } catch {}
+
+  if (isLogistix) {
+    localStorage.setItem(key, JSON.stringify([]));
+    return [];
+  }
   localStorage.setItem(key, JSON.stringify(DEFAULT_LEAVE_BALANCES));
   return DEFAULT_LEAVE_BALANCES;
 }
@@ -906,12 +951,30 @@ export function saveLeaveBalance(orgId: string, balance: LeaveBalanceRecord): vo
 }
 
 export function getLeaveApplications(orgId: string): LeaveApplication[] {
-  if (typeof window === "undefined") return DEFAULT_LEAVE_APPLICATIONS;
+  const isLogistix = isLogistixwareOrg(orgId);
+  if (typeof window === "undefined") return isLogistix ? [] : DEFAULT_LEAVE_APPLICATIONS;
   const key = `mc_hr_leave_apps_${orgId || "default"}`;
   try {
     const raw = localStorage.getItem(key);
-    if (raw) return JSON.parse(raw);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        if (isLogistix) {
+          const cleaned = parsed.filter((a: any) => !String(a.id || "").startsWith("lv-app-"));
+          if (cleaned.length !== parsed.length) {
+            localStorage.setItem(key, JSON.stringify(cleaned));
+          }
+          return cleaned;
+        }
+        return parsed;
+      }
+    }
   } catch {}
+
+  if (isLogistix) {
+    localStorage.setItem(key, JSON.stringify([]));
+    return [];
+  }
   localStorage.setItem(key, JSON.stringify(DEFAULT_LEAVE_APPLICATIONS));
   return DEFAULT_LEAVE_APPLICATIONS;
 }
@@ -950,12 +1013,32 @@ export function saveLeaveApplication(orgId: string, app: LeaveApplication): void
 }
 
 export function getProbationEvaluations(orgId: string): ProbationEvaluation[] {
-  if (typeof window === "undefined") return DEFAULT_PROBATION_EVALUATIONS;
+  const isLogistix = isLogistixwareOrg(orgId);
+  if (typeof window === "undefined") return isLogistix ? [] : DEFAULT_PROBATION_EVALUATIONS;
   const key = `mc_hr_probations_${orgId || "default"}`;
   try {
     const raw = localStorage.getItem(key);
-    if (raw) return JSON.parse(raw);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        if (isLogistix) {
+          const cleaned = parsed.filter(
+            (p: any) => !String(p.id || "").startsWith("prb-00") && !String(p.evaluation_number || "").startsWith("PRB-2026-00")
+          );
+          if (cleaned.length !== parsed.length) {
+            localStorage.setItem(key, JSON.stringify(cleaned));
+          }
+          return cleaned;
+        }
+        return parsed;
+      }
+    }
   } catch {}
+
+  if (isLogistix) {
+    localStorage.setItem(key, JSON.stringify([]));
+    return [];
+  }
   localStorage.setItem(key, JSON.stringify(DEFAULT_PROBATION_EVALUATIONS));
   return DEFAULT_PROBATION_EVALUATIONS;
 }
@@ -984,12 +1067,32 @@ export function saveProbationEvaluation(orgId: string, evalRecord: ProbationEval
 }
 
 export function getStaffLoans(orgId: string): StaffLoanRecord[] {
-  if (typeof window === "undefined") return DEFAULT_STAFF_LOANS;
+  const isLogistix = isLogistixwareOrg(orgId);
+  if (typeof window === "undefined") return isLogistix ? [] : DEFAULT_STAFF_LOANS;
   const key = `mc_hr_loans_${orgId || "default"}`;
   try {
     const raw = localStorage.getItem(key);
-    if (raw) return JSON.parse(raw);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        if (isLogistix) {
+          const cleaned = parsed.filter(
+            (l: any) => !String(l.id || "").startsWith("loan-00") && !String(l.loan_reference || "").startsWith("LN-2026-00")
+          );
+          if (cleaned.length !== parsed.length) {
+            localStorage.setItem(key, JSON.stringify(cleaned));
+          }
+          return cleaned;
+        }
+        return parsed;
+      }
+    }
   } catch {}
+
+  if (isLogistix) {
+    localStorage.setItem(key, JSON.stringify([]));
+    return [];
+  }
   localStorage.setItem(key, JSON.stringify(DEFAULT_STAFF_LOANS));
   return DEFAULT_STAFF_LOANS;
 }
@@ -1008,6 +1111,7 @@ export function saveStaffLoan(orgId: string, loan: StaffLoanRecord): void {
 }
 
 export const hrService = {
+  isLogistixwareOrg,
   getEmployees: getHrEmployees,
   saveEmployee: saveHrEmployee,
   deleteEmployee: deleteHrEmployee,

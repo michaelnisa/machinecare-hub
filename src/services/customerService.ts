@@ -156,10 +156,164 @@ export function isLogistixwareAccount(org?: { id?: string | null; name?: string 
 
 /**
  * Retrieves all registered customers (standard + custom) for dropdowns and filter pills.
+ * For Logistixware accounts, mock customers are excluded, showing only real registered clients.
  */
 export function getRegisteredCustomers(
-  _org?: { id?: string | null; name?: string | null } | null
+  org?: { id?: string | null; name?: string | null } | null
 ): RegisteredCustomer[] {
   const custom = getCustomCustomers();
+  if (isLogistixwareAccount(org)) {
+    return custom;
+  }
   return [...LOGISTIXWARE_CUSTOMERS, ...custom];
 }
+
+/**
+ * Completely purges all cached mock and test records for the Logistixware account from localStorage.
+ */
+export function purgeLogistixwareMockData(orgId?: string | null): void {
+  if (typeof window === "undefined") return;
+  const targetOrgId = orgId || "df6b0c4b-e56b-4694-838a-0381eb480043";
+
+  try {
+    // 1. HR Mock Employees, Leaves, Probation, and Loans
+    const hrEmpKey = `mc_hr_employees_${targetOrgId}`;
+    const rawEmp = localStorage.getItem(hrEmpKey);
+    if (rawEmp) {
+      try {
+        const list = JSON.parse(rawEmp);
+        if (Array.isArray(list)) {
+          const cleaned = list.filter((e: any) => !String(e.id || "").startsWith("emp-00") && !String(e.employee_id || "").startsWith("EMP-00"));
+          localStorage.setItem(hrEmpKey, JSON.stringify(cleaned));
+        }
+      } catch (_) {
+        localStorage.removeItem(hrEmpKey);
+      }
+    }
+
+    const hrBalKey = `mc_leave_balances_${targetOrgId}`;
+    const rawBal = localStorage.getItem(hrBalKey);
+    if (rawBal) {
+      try {
+        const list = JSON.parse(rawBal);
+        if (Array.isArray(list)) {
+          const cleaned = list.filter((b: any) => !String(b.id || "").startsWith("lv-bal-"));
+          localStorage.setItem(hrBalKey, JSON.stringify(cleaned));
+        }
+      } catch (_) {
+        localStorage.removeItem(hrBalKey);
+      }
+    }
+
+    const hrAppKey = `mc_leave_applications_${targetOrgId}`;
+    const rawApp = localStorage.getItem(hrAppKey);
+    if (rawApp) {
+      try {
+        const list = JSON.parse(rawApp);
+        if (Array.isArray(list)) {
+          const cleaned = list.filter((a: any) => !String(a.id || "").startsWith("lv-app-"));
+          localStorage.setItem(hrAppKey, JSON.stringify(cleaned));
+        }
+      } catch (_) {
+        localStorage.removeItem(hrAppKey);
+      }
+    }
+
+    const hrPrbKey = `mc_probation_evaluations_${targetOrgId}`;
+    const rawPrb = localStorage.getItem(hrPrbKey);
+    if (rawPrb) {
+      try {
+        const list = JSON.parse(rawPrb);
+        if (Array.isArray(list)) {
+          const cleaned = list.filter((p: any) => !String(p.id || "").startsWith("prb-00") && !String(p.evaluation_number || "").startsWith("PRB-2026-00"));
+          localStorage.setItem(hrPrbKey, JSON.stringify(cleaned));
+        }
+      } catch (_) {
+        localStorage.removeItem(hrPrbKey);
+      }
+    }
+
+    const hrLoanKey = `mc_staff_loans_${targetOrgId}`;
+    const rawLoan = localStorage.getItem(hrLoanKey);
+    if (rawLoan) {
+      try {
+        const list = JSON.parse(rawLoan);
+        if (Array.isArray(list)) {
+          const cleaned = list.filter((l: any) => !String(l.id || "").startsWith("loan-00") && !String(l.loan_reference || "").startsWith("LN-2026-00"));
+          localStorage.setItem(hrLoanKey, JSON.stringify(cleaned));
+        }
+      } catch (_) {
+        localStorage.removeItem(hrLoanKey);
+      }
+    }
+
+    // 2. Finance Payroll Workers and Overtime
+    const payrollWorkersKey = `mc_staff_workers_${targetOrgId}`;
+    const rawWorkers = localStorage.getItem(payrollWorkersKey);
+    if (rawWorkers) {
+      try {
+        const list = JSON.parse(rawWorkers);
+        if (Array.isArray(list)) {
+          const cleaned = list.filter((w: any) => !String(w.id || "").startsWith("w-00") && !String(w.employee_id || "").startsWith("EMP-010"));
+          localStorage.setItem(payrollWorkersKey, JSON.stringify(cleaned));
+        }
+      } catch (_) {
+        localStorage.removeItem(payrollWorkersKey);
+      }
+    }
+
+    const payrollOtKey = `mc_staff_overtime_${targetOrgId}`;
+    const rawOt = localStorage.getItem(payrollOtKey);
+    if (rawOt) {
+      try {
+        const list = JSON.parse(rawOt);
+        if (Array.isArray(list)) {
+          const cleaned = list.filter((o: any) => !String(o.id || "").startsWith("ot-00"));
+          localStorage.setItem(payrollOtKey, JSON.stringify(cleaned));
+        }
+      } catch (_) {
+        localStorage.removeItem(payrollOtKey);
+      }
+    }
+
+    // 3. Budgets & Daily Ledger
+    const budgetKey = `company_budgets_${targetOrgId}`;
+    const rawBudget = localStorage.getItem(budgetKey);
+    if (rawBudget) {
+      try {
+        const list = JSON.parse(rawBudget);
+        if (Array.isArray(list)) {
+          const cleaned = list.filter((b: any) => !String(b.id || "").startsWith("b-daily-") && !String(b.id || "").startsWith("b-monthly-"));
+          localStorage.setItem(budgetKey, JSON.stringify(cleaned));
+        }
+      } catch (_) {
+        localStorage.removeItem(budgetKey);
+      }
+    }
+
+    // Clear sample daily ledger entries
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith(`mc_daily_budget_${targetOrgId}`)) {
+        try {
+          const val = localStorage.getItem(k);
+          if (val) {
+            const list = JSON.parse(val);
+            if (Array.isArray(list)) {
+              const cleaned = list.filter((item: any) => !String(item.id || "").startsWith("sample-"));
+              localStorage.setItem(k, JSON.stringify(cleaned));
+            }
+          }
+        } catch (_) {}
+      }
+    }
+
+    // 4. Test driver complaints & spares fixtures
+    localStorage.removeItem(`machinecare_driver_complaints_${targetOrgId}`);
+    localStorage.removeItem(`smart_parts_catalog_${targetOrgId}`);
+    localStorage.removeItem(`smart_parts_issuance_${targetOrgId}`);
+  } catch (err) {
+    console.warn("Notice: purgeLogistixwareMockData encountered an error:", err);
+  }
+}
+

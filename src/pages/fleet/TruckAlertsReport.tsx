@@ -64,8 +64,8 @@ export default function TruckAlertsReport() {
   const [alerts, setAlerts] = useState<TrakzeeTruckAlert[]>([]);
   const [viewMode, setViewMode] = useState<"dashboard" | "document">("dashboard");
 
-  // Filters
-  const [timePeriod, setTimePeriod] = useState<"today" | "yesterday" | "7days" | "30days" | "all">("today");
+  // Filters - default to "all" so active and historical violations are immediately visible
+  const [timePeriod, setTimePeriod] = useState<"today" | "yesterday" | "7days" | "30days" | "all">("all");
   const [truckFilter, setTruckFilter] = useState("all");
   const [alertTypeFilter, setAlertTypeFilter] = useState("all");
   const [severityFilter, setSeverityFilter] = useState("all");
@@ -81,6 +81,27 @@ export default function TruckAlertsReport() {
   // Print Container Ref
   const printRef = useRef<HTMLDivElement>(null);
 
+  // Sync Live Alerts from Trakzee API
+  const handleSyncAlerts = async (silent = false) => {
+    if (!orgId) return;
+    setSyncing(true);
+    try {
+      if (!silent) toast.info("Connecting to Trakzee API to fetch latest truck alerts...");
+      const res = await syncTrakzeeAlerts(orgId);
+      if (res.success) {
+        setAlerts(res.alerts);
+        setLastSyncedAt(new Date().toLocaleTimeString());
+        if (!silent) toast.success(`Trakzee sync complete: ${res.alerts.length} truck alerts recorded.`);
+      } else if (!silent) {
+        toast.error(res.error || "Failed to sync Trakzee alerts");
+      }
+    } catch (err: any) {
+      if (!silent) toast.error(err?.message || "Sync failed");
+    } finally {
+      setSyncing(false);
+    }
+  };
+
   // Load Alerts for this account only
   const loadAlerts = async () => {
     if (!orgId) return;
@@ -88,6 +109,9 @@ export default function TruckAlertsReport() {
     try {
       const data = await getTrakzeeTruckAlerts(orgId);
       setAlerts(data);
+      if (data.length === 0) {
+        handleSyncAlerts(true);
+      }
     } catch (err: any) {
       console.warn("Error loading stored alerts:", err);
       toast.error("Failed to load truck telematics alerts");
@@ -99,27 +123,6 @@ export default function TruckAlertsReport() {
   useEffect(() => {
     loadAlerts();
   }, [orgId]);
-
-  // Sync Live Alerts from Trakzee API
-  const handleSyncAlerts = async () => {
-    if (!orgId) return;
-    setSyncing(true);
-    try {
-      toast.info("Connecting to Trakzee API to fetch latest truck alerts...");
-      const res = await syncTrakzeeAlerts(orgId);
-      if (res.success) {
-        setAlerts(res.alerts);
-        setLastSyncedAt(new Date().toLocaleTimeString());
-        toast.success(`Trakzee sync complete: ${res.alerts.length} truck alerts recorded.`);
-      } else {
-        toast.error(res.error || "Failed to sync Trakzee alerts");
-      }
-    } catch (err: any) {
-      toast.error(err?.message || "Sync failed");
-    } finally {
-      setSyncing(false);
-    }
-  };
 
   // Distinct trucks for selector
   const availableTrucks = useMemo(() => {

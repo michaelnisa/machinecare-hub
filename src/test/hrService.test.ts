@@ -315,4 +315,47 @@ describe("HR Department Service & Driver Registration Tests", () => {
       expect(parsedNotes.next_of_kin_2_address).toBe("Mbagala Rangi Tatu, Dar es Salaam");
     });
   });
+
+  describe("Logistixware Clean Slate & Mock Removal", () => {
+    const logistixOrgId = "df6b0c4b-e56b-4694-838a-0381eb480043";
+
+    it("identifies Logistixware organization correctly", () => {
+      expect(hrService.isLogistixwareOrg(logistixOrgId)).toBe(true);
+      expect(hrService.isLogistixwareOrg("org_logistixware_fleet")).toBe(true);
+      expect(hrService.isLogistixwareOrg("org_other")).toBe(false);
+    });
+
+    it("never seeds mock employees or mock loans for Logistixware", () => {
+      const employees = hrService.getEmployees(logistixOrgId);
+      expect(employees).toEqual([]);
+
+      const balances = hrService.getLeaveBalances(logistixOrgId);
+      expect(balances).toEqual([]);
+
+      const apps = hrService.getLeaveApplications(logistixOrgId);
+      expect(apps).toEqual([]);
+
+      const probations = hrService.getProbationEvaluations(logistixOrgId);
+      expect(probations).toEqual([]);
+
+      const loans = hrService.getStaffLoans(logistixOrgId);
+      expect(loans).toEqual([]);
+    });
+
+    it("purges any existing cached mock records from localStorage for Logistixware", () => {
+      // Seed mock records directly into localStorage
+      localStorage.setItem(
+        `mc_hr_employees_${logistixOrgId}`,
+        JSON.stringify([
+          { id: "emp-001", employee_id: "EMP-001", full_name: "Mock Farida" },
+          { id: "emp-real-101", employee_id: "EMP-REAL", full_name: "Real Driver" },
+        ])
+      );
+
+      const employees = hrService.getEmployees(logistixOrgId);
+      expect(employees.length).toBe(1);
+      expect(employees[0].full_name).toBe("Real Driver");
+    });
+  });
 });
+

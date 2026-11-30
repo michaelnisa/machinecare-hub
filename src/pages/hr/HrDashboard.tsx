@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useAuth } from "@/contexts/AuthContext";
 import { useUserRole } from "@/hooks/useUserRole";
+import { isLogistixwareAccount, purgeLogistixwareMockData } from "@/services/customerService";
 import {
   getHrEmployees,
   saveHrEmployee,
@@ -197,7 +198,7 @@ export default function HrDashboard() {
     supervisor_comments: "",
     supervisor_name: profile?.full_name || "Department Head",
     hr_compliance_comments: "Evaluated in accordance with Tanzania Employment and Labour Relations Act (ELRA) 2004.",
-    hr_officer_name: "Farida A. Mwaimu",
+    hr_officer_name: profile?.full_name || "HR Officer",
     ceo_decision: "Approved" as "Approved" | "Disapproved",
     ceo_comments: "Approved. Formal permanent appointment confirmed.",
     ceo_name: "Managing Director",
@@ -227,8 +228,11 @@ export default function HrDashboard() {
   };
 
   useEffect(() => {
+    if (isLogistixwareAccount(organisation) || (orgId && orgId.toLowerCase().includes("logistix"))) {
+      purgeLogistixwareMockData(orgId);
+    }
     loadData();
-  }, [orgId]);
+  }, [orgId, organisation]);
 
   // Tab switch handler
   const handleTabChange = (val: string) => {
@@ -393,7 +397,7 @@ export default function HrDashboard() {
         status: "pending",
       },
       hr_approval: {
-        hr_name: "Farida A. Mwaimu",
+        hr_name: profile?.full_name || "HR Officer",
         status: "pending",
       },
       status: "pending_supervisor",
@@ -408,6 +412,8 @@ export default function HrDashboard() {
 
   // Approve Leave Application
   const handleApproveLeave = (app: LeaveApplication) => {
+    const approverName = profile?.full_name || "HR Officer";
+    const approverSig = approverName ? `${approverName.slice(0, 1)}. ${approverName.split(" ").slice(-1)[0]}` : "Approved";
     const updated: LeaveApplication = {
       ...app,
       supervisor_approval: {
@@ -419,8 +425,8 @@ export default function HrDashboard() {
       },
       hr_approval: {
         ...app.hr_approval,
-        hr_name: "Farida A. Mwaimu",
-        signature: "F. Mwaimu",
+        hr_name: approverName,
+        signature: approverSig,
         date: new Date().toISOString().slice(0, 10),
         status: "approved",
         comments: `Statutory entitlement verified. Deducted ${app.number_of_days} days.`,
@@ -496,7 +502,7 @@ export default function HrDashboard() {
       section_4_hr_review: {
         hr_officer_name: probationForm.hr_officer_name,
         compliance_comments: probationForm.hr_compliance_comments,
-        hr_signature: "F. Mwaimu",
+        hr_signature: probationForm.hr_officer_name ? `${probationForm.hr_officer_name.slice(0, 1)}. ${probationForm.hr_officer_name.split(" ").slice(-1)[0]}` : "HR Dept",
         date: new Date().toISOString().slice(0, 10),
       },
       section_5_ceo_approval: {
@@ -550,9 +556,9 @@ export default function HrDashboard() {
       applicant_date: new Date().toISOString().slice(0, 10),
       supervisor_name: profile?.full_name || "Department Head",
       supervisor_status: "approved",
-      hr_name: "Farida A. Mwaimu",
+      hr_name: profile?.full_name || "HR Officer",
       hr_status: "approved",
-      finance_approver: "Gilseeda George Mkwama",
+      finance_approver: "Finance Manager",
       finance_status: "approved",
       status: "approved_active",
       created_at: new Date().toISOString(),

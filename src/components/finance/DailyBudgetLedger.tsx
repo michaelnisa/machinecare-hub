@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
+import { isLogistixwareAccount } from "@/services/customerService";
 import { toast } from "sonner";
 import {
   Plus,
@@ -343,15 +344,32 @@ export function DailyBudgetLedger({
       }
 
       // Fallback to local storage or initial sample data for today
+      const isLogistix = isLogistixwareAccount(organisation) || (orgId && orgId.toLowerCase().includes("logistix"));
       const cached = localStorage.getItem(storageKey);
       if (cached) {
         try {
-          setEntries(JSON.parse(cached));
-          setLoading(false);
-          return;
+          const parsed = JSON.parse(cached);
+          if (Array.isArray(parsed)) {
+            if (isLogistix) {
+              const cleaned = parsed.filter((item: any) => !String(item.id || "").startsWith("sample-"));
+              localStorage.setItem(storageKey, JSON.stringify(cleaned));
+              setEntries(cleaned);
+            } else {
+              setEntries(parsed);
+            }
+            setLoading(false);
+            return;
+          }
         } catch {
           // parse error
         }
+      }
+
+      if (isLogistix) {
+        setEntries([]);
+        localStorage.setItem(storageKey, JSON.stringify([]));
+        setLoading(false);
+        return;
       }
 
       // If empty for today and no cache, seed with realistic East African fleet samples
@@ -367,9 +385,17 @@ export function DailyBudgetLedger({
     } catch (err) {
       console.error("Error loading daily budget entries:", err);
       // Fallback
+      const isLogistix = isLogistixwareAccount(organisation) || (orgId && orgId.toLowerCase().includes("logistix"));
       const cached = localStorage.getItem(storageKey);
       if (cached) {
-        setEntries(JSON.parse(cached));
+        try {
+          const parsed = JSON.parse(cached);
+          setEntries(isLogistix && Array.isArray(parsed) ? parsed.filter((item: any) => !String(item.id || "").startsWith("sample-")) : parsed);
+        } catch {
+          setEntries([]);
+        }
+      } else {
+        setEntries([]);
       }
     } finally {
       setLoading(false);

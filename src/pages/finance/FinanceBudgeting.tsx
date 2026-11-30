@@ -1,5 +1,6 @@
 import { useEffect, useState, useMemo, useRef } from "react";
 import { useAuth } from "@/contexts/AuthContext";
+import { isLogistixwareAccount } from "@/services/customerService";
 import { supabase } from "@/integrations/supabase/client";
 import { PageLoader } from "@/components/PageLoader";
 import { Button } from "@/components/ui/button";
@@ -357,18 +358,31 @@ export default function FinanceBudgeting() {
   const loadData = async () => {
     setLoading(true);
     try {
+      const isLogistix = isLogistixwareAccount(organisation) || (orgId && orgId.toLowerCase().includes("logistix"));
       const storageKey = `company_budgets_${orgId}`;
       let loadedBudgets: BudgetItem[] = [];
       const saved = localStorage.getItem(storageKey);
       if (saved) {
         try {
-          loadedBudgets = JSON.parse(saved);
+          const parsed = JSON.parse(saved);
+          if (Array.isArray(parsed)) {
+            if (isLogistix) {
+              loadedBudgets = parsed.filter(
+                (b: any) => !String(b.id || "").startsWith("b-daily-") && !String(b.id || "").startsWith("b-monthly-")
+              );
+              if (loadedBudgets.length !== parsed.length) {
+                localStorage.setItem(storageKey, JSON.stringify(loadedBudgets));
+              }
+            } else {
+              loadedBudgets = parsed;
+            }
+          }
         } catch (e) {
           console.error("Failed to parse saved budgets", e);
         }
       }
 
-      if (loadedBudgets.length === 0) {
+      if (loadedBudgets.length === 0 && !isLogistix) {
         loadedBudgets = INITIAL_BUDGET_TEMPLATES;
         localStorage.setItem(storageKey, JSON.stringify(INITIAL_BUDGET_TEMPLATES));
       }

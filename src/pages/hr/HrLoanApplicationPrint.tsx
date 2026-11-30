@@ -217,7 +217,7 @@ export default function HrLoanApplicationPrint() {
                 2. Human Resources
               </span>
               <div>
-                <span className="text-slate-500">Name:</span> {loan.hr_name || "Farida A. Mwaimu"}
+                <span className="text-slate-500">Name:</span> {loan.hr_name || "HR Officer"}
               </div>
               <div className="pt-3">
                 <span className="text-slate-500">Status:</span>{" "}
@@ -227,7 +227,9 @@ export default function HrLoanApplicationPrint() {
               </div>
               <div className="pt-2 border-t border-slate-200 flex justify-between">
                 <span className="text-slate-500">Sign:</span>
-                <span className="font-serif italic font-bold">F. Mwaimu</span>
+                <span className="font-serif italic font-bold">
+                  {loan.hr_name ? `${loan.hr_name.slice(0, 1)}. ${loan.hr_name.split(" ").slice(-1)[0]}` : "HR Dept"}
+                </span>
               </div>
             </div>
 
@@ -237,7 +239,7 @@ export default function HrLoanApplicationPrint() {
                 3. Finance / MD Approval
               </span>
               <div>
-                <span className="text-slate-500">Name:</span> {loan.finance_approver || "Gilseeda George Mkwama"}
+                <span className="text-slate-500">Name:</span> {loan.finance_approver || "Finance Manager"}
               </div>
               <div className="pt-3">
                 <span className="text-slate-500">Status:</span>{" "}
@@ -247,7 +249,9 @@ export default function HrLoanApplicationPrint() {
               </div>
               <div className="pt-2 border-t border-slate-200 flex justify-between">
                 <span className="text-slate-500">Sign:</span>
-                <span className="font-serif italic font-bold">G. Mkwama</span>
+                <span className="font-serif italic font-bold">
+                  {loan.finance_approver ? `${loan.finance_approver.slice(0, 1)}. ${loan.finance_approver.split(" ").slice(-1)[0]}` : "Finance Dept"}
+                </span>
               </div>
             </div>
           </div>
