@@ -1,4 +1,6 @@
+import { lazy, Suspense } from "react";
 import { useAuth } from "@/contexts/AuthContext";
+import { useUserRole } from "@/hooks/useUserRole";
 import { useFeatureFlags } from "@/platform/feature_flags/useFeatureFlags";
 import Dashboard from "@/pages/Dashboard";
 import FleetDashboard from "@/pages/fleet/FleetDashboard";
@@ -6,18 +8,55 @@ import GarageDashboard from "@/pages/garage/GarageDashboard";
 import Safety from "@/pages/Safety";
 import ProductionOverview from "@/pages/production/Overview";
 import GpsLiveMap from "@/pages/gps/GpsLiveMap";
+import { PageLoader } from "@/components/PageLoader";
+
+const HrDashboard = lazy(() => import("@/pages/hr/HrDashboard"));
+const FinanceOverview = lazy(() => import("@/pages/finance/FinanceOverview"));
+const WorkshopDashboard = lazy(() => import("@/pages/fleet/WorkshopDashboard"));
 
 export default function DashboardRouter() {
   const { organisation, profile } = useAuth();
+  const { role, isOwner } = useUserRole();
   const { isFleet, isGarage, isManufacturing, isGpsTracking } = useFeatureFlags();
 
   const enabledMods = organisation?.enabled_modules;
-  const isSafetyDept = profile?.department === "safety";
+  const dept = (profile?.department || "").toLowerCase().trim();
+  const isSafetyDept = dept === "safety";
+  const isAccountantRole = (role === "accountant" || dept === "finance" || dept === "accounting" || dept.includes("account")) && !isOwner;
+  const isHrRole = (role === "hr" || dept === "hr" || dept.includes("human resource")) && !isOwner;
+  const isTechnicianRole = (role === "technician" || dept === "workshop" || dept === "mechanic") && !isOwner;
   const industry = organisation?.industry_profile;
 
   // 1. Safety department user or safety-only module subscription
   if (isSafetyDept || (enabledMods?.length === 1 && enabledMods[0] === "safety")) {
     return <Safety />;
+  }
+
+  // 1.5. HR Role or HR Department user defaults immediately to HR Hub
+  if (isHrRole) {
+    return (
+      <Suspense fallback={<PageLoader />}>
+        <HrDashboard />
+      </Suspense>
+    );
+  }
+
+  // 1.6. Accountant or Finance Department user defaults immediately to Financial Overview
+  if (isAccountantRole) {
+    return (
+      <Suspense fallback={<PageLoader />}>
+        <FinanceOverview />
+      </Suspense>
+    );
+  }
+
+  // 1.7. Workshop Technician defaults immediately to Workshop Dashboard
+  if (isTechnicianRole) {
+    return (
+      <Suspense fallback={<PageLoader />}>
+        <WorkshopDashboard />
+      </Suspense>
+    );
   }
 
   // 2. MachineCare GPS Tracking independent profile resolution

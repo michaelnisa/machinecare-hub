@@ -95,7 +95,8 @@ const NOK_RELATIONS = [
 
 export default function HrDashboard() {
   const [searchParams, setSearchParams] = useSearchParams();
-  const currentTab = searchParams.get("tab") || "employees";
+  const rawTab = searchParams.get("tab") || "employees";
+  const currentTab = rawTab === "leave-matrix" ? "leave" : rawTab;
 
   const { organisation, profile, user } = useAuth();
   const { isManager } = useUserRole();
