@@ -175,8 +175,9 @@ export function Sidebar() {
       id: "dept-hr",
       label: "HR Department",
       items: [
+        { to: "/hr", label: "HR Dashboard", icon: LayoutDashboard },
         { to: "/fleet/drivers", label: "Driver Management & KYC", icon: Contact },
-        { to: "/hr", label: "Staff & Employee Register", icon: Users },
+        { to: "/hr?tab=employees", label: "Staff & Employee Register", icon: Users },
         { to: "/hr?tab=leave-matrix", label: "Statutory Leave Matrix", icon: FileSpreadsheet },
         { to: "/hr?tab=leave-applications", label: "Leave Applications", icon: ClipboardCheck },
         { to: "/hr?tab=probation", label: "Probation Evaluations", icon: Clock },
@@ -1090,6 +1091,14 @@ export function Sidebar() {
 
       // Overview
       const isProductionOnly = enabledMods.includes("production") && !enabledMods.includes("maintenance");
+      const isFleetOnly =
+        enabledMods.includes("fleet") &&
+        !enabledMods.includes("production") &&
+        !enabledMods.includes("maintenance");
+      const isGarageOnly =
+        enabledMods.includes("workshop") &&
+        !enabledMods.includes("production") &&
+        !enabledMods.includes("maintenance");
       dynamicGroups.push({
         id: "overview",
         label: "Overview",

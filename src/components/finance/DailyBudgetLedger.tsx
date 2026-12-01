@@ -184,8 +184,8 @@ export function DailyBudgetLedger({
   onDateChange,
   className,
 }: DailyBudgetLedgerProps) {
-  const { currentOrganisation } = useAuth();
-  const orgId = currentOrganisation?.id;
+  const { organisation } = useAuth();
+  const orgId = organisation?.id;
 
   const [date, setDate] = useState<string>(
     propDate || new Date().toISOString().slice(0, 10)

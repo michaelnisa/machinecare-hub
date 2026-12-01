@@ -13,7 +13,7 @@ import { PageLoader, EmptyState } from "@/components/PageLoader";
 import { StatusBadge } from "@/components/StatusBadge";
 import { CoverImage } from "@/components/CoverImage";
 import { scheduleStatus } from "@/lib/machine-constants";
-import { formatNumber } from "@/lib/format";
+import { formatNumber, formatDate } from "@/lib/format";
 import { 
   Truck, 
   Search, 

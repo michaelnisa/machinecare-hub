@@ -153,6 +153,7 @@ export default function FinanceTrips() {
         const meta = parseCargoMeta(t.cargo_description);
         const cargoText = extractCleanCargo(t.cargo_description, t.purpose || meta?.purpose);
         const rate = Number(meta?.exchange_rate) || 2600;
+        const sFloat: any = meta?.safari_float;
 
         // Sub-expenses from expenseMap or fallback to metadata expenses & safari_float
         let subExpenses = expenseMap.get(t.id) || 0;
@@ -165,7 +166,6 @@ export default function FinanceTrips() {
             }, 0);
           }
           // Also factor in Safari Float road expenses if not yet in trip_expenses
-          const sFloat: any = meta?.safari_float;
           if (sFloat) {
             const floatReceipts = sFloat.verified_receipts || sFloat.receipts || [];
             if (Array.isArray(floatReceipts) && floatReceipts.length > 0) {

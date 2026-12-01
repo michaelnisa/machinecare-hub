@@ -359,7 +359,7 @@ describe("HR Department Service & Driver Registration Tests", () => {
 
     it("successfully persists and retrieves user-submitted leave applications, loans, and probations for Logistixware", () => {
       // 1. Submit leave application
-      const userApp: hrService.LeaveApplication = {
+      const userApp: LeaveApplication = {
         id: `lapp-${Date.now()}`,
         application_number: "LAPP-2026-001",
         employee_id: "EMP-001",
@@ -388,7 +388,7 @@ describe("HR Department Service & Driver Registration Tests", () => {
       expect(apps[0].employee_name).toBe("Baraka Mwita");
 
       // 2. Submit staff loan
-      const userLoan: hrService.StaffLoanRecord = {
+      const userLoan: StaffLoanRecord = {
         id: `loan-${Date.now()}`,
         loan_reference: "LN-2026-001",
         employee_id: "EMP-001",
@@ -415,7 +415,7 @@ describe("HR Department Service & Driver Registration Tests", () => {
       expect(loans[0].employee_name).toBe("Baraka Mwita");
 
       // 3. Submit probation evaluation
-      const userPrb: hrService.ProbationEvaluation = {
+      const userPrb: ProbationEvaluation = {
         id: `prb-${Date.now()}`,
         evaluation_number: "PRB-2026-001",
         employee_id: "EMP-001",
@@ -457,6 +457,74 @@ describe("HR Department Service & Driver Registration Tests", () => {
       const probations = hrService.getProbationEvaluations(logistixOrgId);
       expect(probations.length).toBe(1);
       expect(probations[0].evaluation_number).toBe("PRB-2026-001");
+    });
+
+    it("deducts paternity leave once without double-deducting and syncs/cleans up leave balances on employee edit/delete", () => {
+      const emp: HrEmployee = {
+        id: "emp-sync-1",
+        employee_id: "EMP-777",
+        full_name: "Neema Lucas",
+        department: "Fleet Operations",
+        designation: "Fleet Coordinator",
+        employment_type: "permanent",
+        location: "Dar-es-salaam",
+        phone: "+255 755 000 111",
+        residential_address: "Kinondoni, Dar es Salaam",
+        date_of_joining: "2026-01-01",
+        base_salary_tzs: 1100000,
+        payment_method: "bank",
+        status: "active",
+        next_of_kin_1: {
+          name: "Lucas John",
+          relation: "Spouse",
+          phone: "+255 755 000 222",
+          address: "Kinondoni",
+        },
+        created_at: new Date().toISOString(),
+      };
+      hrService.saveEmployee(logistixOrgId, emp);
+
+      const leaveApp: LeaveApplication = {
+        id: "lapp-pat-1",
+        application_number: "LAPP-2026-777",
+        employee_id: "EMP-777",
+        employee_name: "Neema Lucas",
+        department: "Fleet Operations",
+        designation: "Fleet Coordinator",
+        leave_type: "Paternity leave",
+        start_date: "2026-08-01",
+        end_date: "2026-08-03",
+        number_of_days: 3,
+        reason_for_leave: "Paternity leave",
+        phone_number: "+255 755 000 111",
+        email_address: "",
+        emergency_contact_name: "Lucas John",
+        emergency_contact_phone: "+255 755 000 222",
+        supervisor_approval: { supervisor_name: "Mgr", status: "approved" },
+        hr_approval: { hr_name: "HR", status: "approved" },
+        status: "approved",
+        created_at: new Date().toISOString(),
+      };
+      hrService.saveLeaveApplication(logistixOrgId, leaveApp);
+      // Saving the already-approved application again should NOT double deduct
+      hrService.saveLeaveApplication(logistixOrgId, leaveApp);
+
+      let balances = hrService.getLeaveBalances(logistixOrgId);
+      const row = balances.find((b) => b.employee_id === "EMP-777");
+      expect(row?.paternity_taken).toBe(3);
+      expect(row?.paternity_balance).toBe(4);
+
+      // Editing employee updates leave matrix metadata
+      hrService.saveEmployee(logistixOrgId, { ...emp, designation: "Senior Fleet Coordinator", location: "Tunduma" });
+      balances = hrService.getLeaveBalances(logistixOrgId);
+      const updatedRow = balances.find((b) => b.employee_id === "EMP-777");
+      expect(updatedRow?.job_name).toBe("Senior Fleet Coordinator");
+      expect(updatedRow?.location_name).toBe("Tunduma");
+
+      // Deleting employee removes leave balance row
+      hrService.deleteEmployee(logistixOrgId, "emp-sync-1");
+      balances = hrService.getLeaveBalances(logistixOrgId);
+      expect(balances.find((b) => b.employee_id === "EMP-777")).toBeUndefined();
     });
   });
 });

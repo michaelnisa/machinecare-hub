@@ -282,8 +282,8 @@ const DEFAULT_SAMPLE_OVERTIME: OvertimeLog[] = [
 ];
 
 export function FinancePayroll() {
-  const { currentOrganisation } = useAuth();
-  const orgId = currentOrganisation?.id;
+  const { organisation } = useAuth();
+  const orgId = organisation?.id;
 
   const [activeTab, setActiveTab] = useState<"workers" | "overtime" | "payroll">("workers");
 

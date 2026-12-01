@@ -56,6 +56,7 @@ import {
   type ActiveDriverSession,
 } from "@/components/fleet/DriverSignInModal";
 import { QuickFuelDialog } from "@/components/QuickFuelDialog";
+import { TripExpenseDialog } from "@/components/TripExpenseDialog";
 import { DriverComplaintModal } from "@/components/fleet/DriverComplaintModal";
 import {
   SAFE_MACHINE_COLUMNS,
@@ -1102,8 +1103,10 @@ export default function DriverPortal() {
           open={expenseDialogOpen}
           onOpenChange={setExpenseDialogOpen}
           tripId={activeTrip.id}
-          expenseType={expenseDialogType}
-          onExpenseCreated={() => {
+          machineId={assignedVehicle?.id || activeTrip.machine_id || ""}
+          orgId={organisation?.id || activeTrip.organisation_id}
+          defaultType={expenseDialogType}
+          onSaved={() => {
             toast.success(isSwahili ? "Gharama imehifadhiwa kikamilifu" : "Expense saved successfully");
           }}
         />

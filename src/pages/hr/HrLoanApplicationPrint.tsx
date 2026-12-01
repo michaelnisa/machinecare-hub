@@ -113,7 +113,7 @@ export default function HrLoanApplicationPrint() {
             <div className="flex items-baseline">
               <span className="w-48 font-semibold text-slate-700">• Basic Monthly Salary:</span>
               <span className="flex-1 border-b border-slate-400 font-bold px-2 py-0.5 text-slate-900">
-                TZS {formatMoney(loan.basic_salary_tzs)}
+                {formatMoney(loan.basic_salary_tzs)}
               </span>
             </div>
           </div>
@@ -128,7 +128,7 @@ export default function HrLoanApplicationPrint() {
             <div className="flex items-baseline">
               <span className="w-48 font-semibold text-slate-700">• Amount Requested:</span>
               <span className="flex-1 border-b border-slate-400 font-bold text-base px-2 py-0.5 text-primary">
-                TZS {formatMoney(loan.loan_amount_tzs)}
+                {formatMoney(loan.loan_amount_tzs)}
               </span>
             </div>
             <div className="flex items-baseline">
@@ -147,7 +147,7 @@ export default function HrLoanApplicationPrint() {
               <div className="flex items-baseline">
                 <span className="w-36 font-semibold text-slate-700">• Monthly Deduction:</span>
                 <span className="flex-1 border-b border-slate-400 font-bold px-2 py-0.5 text-slate-900">
-                  TZS {formatMoney(loan.monthly_deduction_tzs)} / month
+                  {formatMoney(loan.monthly_deduction_tzs)} / month
                 </span>
               </div>
             </div>
@@ -166,7 +166,7 @@ export default function HrLoanApplicationPrint() {
             Section 3: Irrevocable Payroll Deduction Authorization
           </h3>
           <p className="text-xs text-slate-600 leading-relaxed bg-slate-50 p-3 rounded border border-slate-300">
-            I hereby irrevocably authorize <strong>{companyName}</strong> to deduct <strong>TZS {formatMoney(loan.monthly_deduction_tzs)}</strong> every month from my monthly salary starting from next payroll cycle until the full loan amount of <strong>TZS {formatMoney(loan.loan_amount_tzs)}</strong> is completely repaid. In the event of contract termination or departure before full settlement, any outstanding balance shall be offset against my terminal dues and accrued allowances.
+            I hereby irrevocably authorize <strong>{companyName}</strong> to deduct <strong>{formatMoney(loan.monthly_deduction_tzs)}</strong> every month from my monthly salary starting from next payroll cycle until the full loan amount of <strong>{formatMoney(loan.loan_amount_tzs)}</strong> is completely repaid. In the event of contract termination or departure before full settlement, any outstanding balance shall be offset against my terminal dues and accrued allowances.
           </p>
           <div className="grid grid-cols-2 gap-4 pt-2 text-sm">
             <div className="flex items-baseline">
@@ -201,13 +201,15 @@ export default function HrLoanApplicationPrint() {
               </div>
               <div className="pt-3">
                 <span className="text-slate-500">Status:</span>{" "}
-                <strong className={loan.supervisor_status === "approved" ? "text-emerald-700" : "text-amber-700"}>
-                  {loan.supervisor_status === "approved" ? "RECOMMENDED" : "PENDING"}
+                <strong className={loan.supervisor_status === "approved" ? "text-emerald-700" : loan.supervisor_status === "rejected" ? "text-rose-700" : "text-amber-700"}>
+                  {loan.supervisor_status === "approved" ? "RECOMMENDED" : loan.supervisor_status === "rejected" ? "REJECTED" : "PENDING"}
                 </strong>
               </div>
               <div className="pt-2 border-t border-slate-200 flex justify-between">
                 <span className="text-slate-500">Sign:</span>
-                <span className="font-serif italic font-bold">Approved</span>
+                <span className="font-serif italic font-bold">
+                  {loan.supervisor_status === "approved" ? "Approved" : loan.supervisor_status === "rejected" ? "Rejected" : "Pending"}
+                </span>
               </div>
             </div>
 

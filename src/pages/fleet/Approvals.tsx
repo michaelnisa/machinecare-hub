@@ -12,7 +12,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { PageLoader, EmptyState } from "@/components/PageLoader";
 import { toast } from "sonner";
-import { formatMoney, formatNumber } from "@/lib/format";
+import { formatDate, formatMoney, formatNumber } from "@/lib/format";
 import {
   CheckCircle2,
   AlertTriangle,
@@ -40,6 +40,9 @@ import {
   Building2,
   Package,
   FileCheck,
+  Users,
+  Calendar,
+  Printer,
 } from "lucide-react";
 import {
   getFleetApprovalRequests,
@@ -53,7 +56,65 @@ import {
   type FleetApprovalPriority,
   type ApprovalStageId,
 } from "@/services/fleetApprovalService";
+import {
+  getLeaveApplications,
+  saveLeaveApplication,
+  getStaffLoans,
+  saveStaffLoan,
+  getProbationEvaluations,
+  saveProbationEvaluation,
+  type LeaveApplication,
+  type StaffLoanRecord,
+  type ProbationEvaluation,
+} from "@/services/hrService";
 import { isEnterpriseFleet } from "@/lib/fleetTiers";
+
+type HrApprovalItem =
+  | {
+      id: string;
+      kind: "leave";
+      reference: string;
+      title: string;
+      subtitle: string;
+      department: string;
+      requesterName: string;
+      status: "pending" | "approved" | "rejected";
+      amountLabel: string;
+      amountTzs: number;
+      createdAt: string;
+      printPath: string;
+      raw: LeaveApplication;
+    }
+  | {
+      id: string;
+      kind: "loan";
+      reference: string;
+      title: string;
+      subtitle: string;
+      department: string;
+      requesterName: string;
+      status: "pending" | "approved" | "rejected";
+      amountLabel: string;
+      amountTzs: number;
+      createdAt: string;
+      printPath: string;
+      raw: StaffLoanRecord;
+    }
+  | {
+      id: string;
+      kind: "probation";
+      reference: string;
+      title: string;
+      subtitle: string;
+      department: string;
+      requesterName: string;
+      status: "pending" | "approved" | "rejected";
+      amountLabel: string;
+      amountTzs: number;
+      createdAt: string;
+      printPath: string;
+      raw: ProbationEvaluation;
+    };
 
 const TYPE_CONFIG: Record<
   FleetApprovalType,
@@ -134,15 +195,20 @@ export default function FleetApprovals() {
   const { organisation } = useIndustry();
   const isEnterprise = isEnterpriseFleet(organisation);
   const isMultiDepartment = isEnterprise;
+  const canReview = isManager || isOwner || role === "engineer" || role === "accountant";
 
+  const [searchParams] = useSearchParams();
   const [loading, setLoading] = useState(true);
   const [requests, setRequests] = useState<FleetApprovalRequest[]>([]);
+  const [hrRequests, setHrRequests] = useState<HrApprovalItem[]>([]);
   const [vehicles, setVehicles] = useState<any[]>([]);
-  const [activeTab, setActiveTab] = useState<string>("all");
+  const [activeTab, setActiveTab] = useState<string>(() => searchParams.get("tab") || "all");
   const [searchQuery, setSearchQuery] = useState("");
 
   // Modals
   const [selectedRequest, setSelectedRequest] = useState<FleetApprovalRequest | null>(null);
+  const [selectedHrRequest, setSelectedHrRequest] = useState<HrApprovalItem | null>(null);
+  const [hrReviewNote, setHrReviewNote] = useState("");
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [disburseModalOpen, setDisburseModalOpen] = useState(false);
 
@@ -172,9 +238,10 @@ export default function FleetApprovals() {
   ]);
   const [creating, setCreating] = useState(false);
 
-  // Cross-department URL Query Param Sync (Workshop / Procurement / Stores -> Approvals)
-  const [searchParams] = useSearchParams();
+  // Cross-department URL Query Param Sync (Workshop / Procurement / Stores / HR -> Approvals)
   useEffect(() => {
+    const qTab = searchParams.get("tab");
+    if (qTab) setActiveTab(qTab);
     if (searchParams.get("new") === "1") {
       setCreateModalOpen(true);
       const qType = searchParams.get("type");
@@ -226,6 +293,66 @@ export default function FleetApprovals() {
       ]);
       setRequests(appData);
       setVehicles(vData ?? []);
+
+      // Load HR Department requests (Leave Applications, Staff Loans & Probation Evaluations)
+      const leaveItems: HrApprovalItem[] = getLeaveApplications(orgId).map((app) => ({
+        id: `hr-leave-${app.id}`,
+        kind: "leave",
+        reference: app.application_number,
+        title: `${app.leave_type} — ${app.employee_name}`,
+        subtitle: `${app.number_of_days} day(s) • ${formatDate(app.start_date)} to ${formatDate(app.end_date)} • ${app.reason_for_leave}`,
+        department: app.department || "HR Department",
+        requesterName: app.employee_name,
+        status: app.status.startsWith("pending") ? "pending" : app.status === "approved" ? "approved" : "rejected",
+        amountLabel: `${app.number_of_days} Days`,
+        amountTzs: 0,
+        createdAt: app.created_at,
+        printPath: `/hr/leave/${app.id}/print`,
+        raw: app,
+      }));
+
+      const loanItems: HrApprovalItem[] = getStaffLoans(orgId).map((ln) => ({
+        id: `hr-loan-${ln.id}`,
+        kind: "loan",
+        reference: ln.loan_reference,
+        title: `Staff Loan / Advance — ${ln.employee_name}`,
+        subtitle: `${ln.purpose_of_loan} • ${ln.repayment_period_months} mo @ ${formatMoney(ln.monthly_deduction_tzs)}/mo`,
+        department: ln.department || "HR Department",
+        requesterName: ln.employee_name,
+        status: ln.status === "pending_approval" ? "pending" : ln.status === "rejected" ? "rejected" : "approved",
+        amountLabel: formatMoney(ln.loan_amount_tzs),
+        amountTzs: ln.loan_amount_tzs || 0,
+        createdAt: ln.created_at,
+        printPath: `/hr/loans/${ln.id}/print`,
+        raw: ln,
+      }));
+
+      const probationItems: HrApprovalItem[] = getProbationEvaluations(orgId).map((prb) => ({
+        id: `hr-probation-${prb.id}`,
+        kind: "probation",
+        reference: prb.evaluation_number,
+        title: `Probation Evaluation — ${prb.employee_name}`,
+        subtitle: `${prb.job_title} • Supervisor Rec: ${prb.section_3_supervisor_evaluation.recommendation}`,
+        department: prb.department || "HR Department",
+        requesterName: prb.employee_name,
+        status:
+          prb.status === "under_review" || prb.section_5_ceo_approval?.final_decision === "Pending"
+            ? "pending"
+            : prb.section_5_ceo_approval?.final_decision === "Disapproved" || prb.status === "contract_terminated"
+            ? "rejected"
+            : "approved",
+        amountLabel: prb.section_3_supervisor_evaluation.recommendation.split(" ")[0],
+        amountTzs: 0,
+        createdAt: prb.created_at,
+        printPath: `/hr/probation/${prb.id}/print`,
+        raw: prb,
+      }));
+
+      setHrRequests(
+        [...leaveItems, ...loanItems, ...probationItems].sort(
+          (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
+        ),
+      );
     } catch (e: any) {
       console.warn("Failed to load fleet approvals:", e);
       toast.error("Failed to load approval workflows");
@@ -238,28 +365,37 @@ export default function FleetApprovals() {
     loadData();
   }, [orgId]);
 
-  // Metric Computations
+  // Metric Computations (Fleet + HR Requests)
   const metrics = useMemo(() => {
-    const pendingReview = requests.filter(
-      (r) => r.status.startsWith("pending")
-    ).length;
+    const fleetPending = requests.filter((r) => r.status.startsWith("pending")).length;
+    const hrPending = hrRequests.filter((h) => h.status === "pending").length;
+    const pendingReview = fleetPending + hrPending;
+
     const emergencyCount = requests.filter(
-      (r) => r.priority === "emergency" && r.status !== "approved" && r.status !== "disbursed"
+      (r) => r.priority === "emergency" && r.status !== "approved" && r.status !== "disbursed",
     ).length;
-    const approvedCount = requests.filter(
-      (r) => r.status === "approved" || r.status === "disbursed"
+
+    const fleetApproved = requests.filter(
+      (r) => r.status === "approved" || r.status === "disbursed",
     ).length;
-    const totalCommitted = requests
+    const hrApproved = hrRequests.filter((h) => h.status === "approved").length;
+    const approvedCount = fleetApproved + hrApproved;
+
+    const fleetCommitted = requests
       .filter((r) => r.status === "approved" || r.status === "disbursed")
       .reduce((sum, r) => sum + (r.currency === "TZS" ? r.amount : r.amount * 2600), 0);
+    const hrLoanCommitted = hrRequests
+      .filter((h) => h.kind === "loan" && h.status === "approved")
+      .reduce((sum, h) => sum + h.amountTzs, 0);
+    const totalCommitted = fleetCommitted + hrLoanCommitted;
 
-    return { pendingReview, emergencyCount, approvedCount, totalCommitted };
-  }, [requests]);
+    return { pendingReview, hrPending, emergencyCount, approvedCount, totalCommitted };
+  }, [requests, hrRequests]);
 
-  // Tab Filtering
+  // Tab Filtering (Fleet Requisitions)
   const filteredRequests = useMemo(() => {
+    if (activeTab === "hr") return [];
     return requests.filter((r) => {
-      // Search text filter
       const matchesSearch =
         !searchQuery ||
         r.request_number.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -280,6 +416,123 @@ export default function FleetApprovals() {
       return true;
     });
   }, [requests, activeTab, searchQuery]);
+
+  // Tab Filtering (HR Leave, Loans & Probation Requests)
+  const filteredHrRequests = useMemo(() => {
+    if (!["all", "pending", "hr", "approved", "rejected"].includes(activeTab)) {
+      return [];
+    }
+    return hrRequests.filter((h) => {
+      const q = searchQuery.trim().toLowerCase();
+      const matchesSearch =
+        !q ||
+        h.reference.toLowerCase().includes(q) ||
+        h.title.toLowerCase().includes(q) ||
+        h.subtitle.toLowerCase().includes(q) ||
+        h.requesterName.toLowerCase().includes(q) ||
+        h.department.toLowerCase().includes(q);
+      if (!matchesSearch) return false;
+      if (activeTab === "all" || activeTab === "hr") return true;
+      return h.status === activeTab;
+    });
+  }, [hrRequests, activeTab, searchQuery]);
+
+  // Handle Management Approve / Reject for HR Requests
+  const handleHrReview = async (
+    item: HrApprovalItem,
+    decision: "approved" | "rejected",
+    note?: string,
+  ) => {
+    const reviewerName = profile?.full_name || "Management";
+    const today = new Date().toISOString().slice(0, 10);
+    const sig = reviewerName
+      ? `${reviewerName.slice(0, 1)}. ${reviewerName.split(" ").slice(-1)[0]}`
+      : reviewerName;
+
+    if (item.kind === "leave") {
+      const app = item.raw;
+      const updated: LeaveApplication = {
+        ...app,
+        supervisor_approval: {
+          ...app.supervisor_approval,
+          supervisor_name: app.supervisor_approval.supervisor_name || reviewerName,
+          signature: decision === "approved" ? "Approved" : "Rejected",
+          date: today,
+          status: decision,
+        },
+        hr_approval: {
+          ...app.hr_approval,
+          hr_name: app.hr_approval.hr_name || reviewerName,
+          signature: sig,
+          date: today,
+          status: decision,
+          comments:
+            note?.trim() ||
+            (decision === "approved"
+              ? `Approved by Management. Deducted ${app.number_of_days} days.`
+              : "Leave application declined by Management."),
+        },
+        status: decision,
+      };
+      saveLeaveApplication(orgId, updated);
+      toast.success(
+        decision === "approved"
+          ? `Leave ${app.application_number} approved & deducted from leave balance.`
+          : `Leave ${app.application_number} rejected.`,
+      );
+    } else if (item.kind === "loan") {
+      const ln = item.raw;
+      const updated: StaffLoanRecord = {
+        ...ln,
+        supervisor_status: decision === "approved" ? "approved" : "rejected",
+        hr_status: decision === "approved" ? "approved" : "rejected",
+        finance_approver: reviewerName,
+        finance_status: decision === "approved" ? "approved" : "rejected",
+        status: decision === "approved" ? "approved_active" : "rejected",
+      };
+      saveStaffLoan(orgId, updated);
+      toast.success(
+        decision === "approved"
+          ? `Staff loan ${ln.loan_reference} approved and activated for payroll deduction.`
+          : `Staff loan ${ln.loan_reference} rejected.`,
+      );
+    } else {
+      const prb = item.raw;
+      const updated: ProbationEvaluation = {
+        ...prb,
+        section_5_ceo_approval: {
+          ...prb.section_5_ceo_approval,
+          ceo_name: reviewerName,
+          final_decision: decision === "approved" ? "Approved" : "Disapproved",
+          ceo_comments:
+            note?.trim() ||
+            (decision === "approved"
+              ? "Approved by Management. Formal permanent appointment confirmed."
+              : "Deferred / probation extended by Management."),
+          ceo_signature: sig,
+          date: today,
+        },
+        status:
+          decision === "approved"
+            ? prb.section_3_supervisor_evaluation.recommendation === "Extend Probation Period"
+              ? "probation_extended"
+              : prb.section_3_supervisor_evaluation.recommendation === "Terminate Contract"
+              ? "contract_terminated"
+              : "confirmed_permanent"
+            : "probation_extended",
+      };
+      saveProbationEvaluation(orgId, updated);
+      toast.success(
+        decision === "approved"
+          ? `Probation review ${prb.evaluation_number} confirmed.`
+          : `Probation review ${prb.evaluation_number} extended / deferred.`,
+      );
+    }
+
+    setSelectedHrRequest(null);
+    setHrReviewNote("");
+    await loadData();
+  };
 
   // Handle Review Step (Approve or Reject)
   const handleReviewStep = async (decision: "approved" | "rejected" | "info_requested") => {
@@ -584,6 +837,7 @@ export default function FleetApprovals() {
           {[
             { id: "all", label: "All Requests" },
             { id: "pending", label: "Pending Review", count: metrics.pendingReview },
+            { id: "hr", label: "HR & Staff Requests", count: metrics.hrPending },
             { id: "emergency", label: "Corridor Emergency", count: metrics.emergencyCount, alert: true },
             { id: "spare_parts", label: "Spare Parts" },
             { id: "trip_float", label: "Trip Safari Float" },
@@ -631,14 +885,14 @@ export default function FleetApprovals() {
         </div>
       </div>
 
-      {filteredRequests.length === 0 ? (
+      {filteredRequests.length === 0 && filteredHrRequests.length === 0 ? (
         <EmptyState
           icon={<FileText className="h-6 w-6" />}
           title="No approval requisitions found"
           description={
             searchQuery || activeTab !== "all"
               ? "No requisitions match your current search or tab filter."
-              : "No requisitions have been submitted yet. Submit a requisition for spare parts, highway rescue, tyre replacement, or trip safari float."
+              : "No requisitions have been submitted yet. Submit a requisition for spare parts, highway rescue, tyre replacement, trip safari float, or HR requests."
           }
           action={
             <Button onClick={() => setCreateModalOpen(true)} className="gap-1.5 text-xs">
@@ -648,6 +902,124 @@ export default function FleetApprovals() {
         />
       ) : (
         <div className="space-y-3">
+          {/* HR & Staff Approval Requests (Leave, Staff Loans, Probation Confirmations) */}
+          {filteredHrRequests.map((hrItem) => {
+            const isPending = hrItem.status === "pending";
+            const isApproved = hrItem.status === "approved";
+            const kindLabel =
+              hrItem.kind === "leave"
+                ? "HR • Leave Application"
+                : hrItem.kind === "loan"
+                ? "HR • Staff Loan & Advance"
+                : "HR • Probation Evaluation";
+            const kindBadgeCls =
+              hrItem.kind === "leave"
+                ? "bg-blue-500/10 border-blue-500/30 text-blue-700 dark:text-blue-300"
+                : hrItem.kind === "loan"
+                ? "bg-purple-500/10 border-purple-500/30 text-purple-700 dark:text-purple-300"
+                : "bg-amber-500/10 border-amber-500/30 text-amber-700 dark:text-amber-300";
+
+            return (
+              <div
+                key={hrItem.id}
+                className={`rounded-xl border bg-card p-4 shadow-sm transition-all hover:border-primary/50 ${
+                  isPending ? "border-primary/30" : "border-border"
+                }`}
+              >
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono text-xs font-bold text-foreground">
+                        {hrItem.reference}
+                      </span>
+                      <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-semibold border ${kindBadgeCls}`}>
+                        {hrItem.kind === "leave" ? (
+                          <Calendar className="h-3 w-3" />
+                        ) : hrItem.kind === "loan" ? (
+                          <DollarSign className="h-3 w-3" />
+                        ) : (
+                          <Users className="h-3 w-3" />
+                        )}
+                        {kindLabel}
+                      </span>
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide border ${
+                          isPending
+                            ? "bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/30"
+                            : isApproved
+                            ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30"
+                            : "bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-500/30"
+                        }`}
+                      >
+                        {isPending ? "Awaiting Management" : isApproved ? "Approved" : "Rejected"}
+                      </span>
+                    </div>
+
+                    <h3 className="text-base font-semibold tracking-tight text-foreground">
+                      {hrItem.title}
+                    </h3>
+                    <p className="text-xs text-muted-foreground max-w-3xl">
+                      {hrItem.subtitle}
+                    </p>
+                  </div>
+
+                  <div className="text-right space-y-1">
+                    <div className="text-lg font-bold text-foreground">
+                      {hrItem.amountLabel}
+                    </div>
+                    <p className="text-[11px] text-muted-foreground">
+                      {hrItem.requesterName} · {hrItem.department}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="mt-4 pt-3 border-t border-border flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] text-muted-foreground">
+                    Submitted {formatDate(hrItem.createdAt)} · Synced with HR Department
+                  </span>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    {isPending && (
+                      <>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => handleHrReview(hrItem, "rejected")}
+                          className="gap-1 text-xs h-8 text-rose-600 hover:bg-rose-500/10 border-rose-500/30"
+                        >
+                          <X className="h-3.5 w-3.5" /> {hrItem.kind === "probation" ? "Extend / Defer" : "Reject"}
+                        </Button>
+                        <Button
+                          size="sm"
+                          onClick={() => handleHrReview(hrItem, "approved")}
+                          className="gap-1 text-xs h-8 bg-emerald-600 hover:bg-emerald-700 text-white"
+                        >
+                          <Check className="h-3.5 w-3.5" /> Approve
+                        </Button>
+                      </>
+                    )}
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => {
+                        setHrReviewNote("");
+                        setSelectedHrRequest(hrItem);
+                      }}
+                      className="gap-1 text-xs h-8"
+                    >
+                      <Eye className="h-3.5 w-3.5" /> Review Dossier
+                    </Button>
+                    <Button variant="ghost" size="sm" asChild className="gap-1 text-xs h-8">
+                      <Link to={hrItem.printPath}>
+                        <Printer className="h-3.5 w-3.5" /> Print Form
+                      </Link>
+                    </Button>
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+
           {filteredRequests.map((req) => {
             const typeConf = TYPE_CONFIG[req.request_type] || TYPE_CONFIG.spare_parts;
             const priorityConf = PRIORITY_BADGES[req.priority] || PRIORITY_BADGES.standard;
@@ -1111,6 +1483,87 @@ export default function FleetApprovals() {
 
             <DialogFooter className="mt-3">
               <Button variant="outline" onClick={() => setSelectedRequest(null)}>
+                Close
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      )}
+
+      {/* HR Request Management Review Modal */}
+      {selectedHrRequest && (
+        <Dialog open={Boolean(selectedHrRequest)} onOpenChange={(open) => !open && setSelectedHrRequest(null)}>
+          <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
+            <DialogHeader>
+              <DialogTitle className="flex items-center gap-2 text-lg">
+                <Users className="h-5 w-5 text-primary" />
+                {selectedHrRequest.reference}: {selectedHrRequest.title}
+              </DialogTitle>
+              <p className="text-xs text-muted-foreground">
+                {selectedHrRequest.department} • Submitted {formatDate(selectedHrRequest.createdAt)}
+              </p>
+            </DialogHeader>
+
+            <div className="space-y-4 text-xs">
+              <div className="rounded-xl border bg-muted/20 p-3.5 space-y-2">
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">Employee:</span>
+                  <strong className="text-foreground">{selectedHrRequest.requesterName}</strong>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">Request Value / Term:</span>
+                  <strong className="text-primary">{selectedHrRequest.amountLabel}</strong>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">Current Status:</span>
+                  <strong className="uppercase">{selectedHrRequest.status}</strong>
+                </div>
+                <div className="pt-2 border-t text-foreground">
+                  <span className="text-muted-foreground block mb-1">Details:</span>
+                  {selectedHrRequest.subtitle}
+                </div>
+              </div>
+
+              {selectedHrRequest.status === "pending" && (
+                <div className="space-y-2 rounded-xl border border-primary/20 bg-primary/5 p-3.5">
+                  <Label className="text-xs font-semibold text-primary">
+                    Management Decision Remarks (Optional)
+                  </Label>
+                  <Textarea
+                    value={hrReviewNote}
+                    onChange={(e) => setHrReviewNote(e.target.value)}
+                    placeholder="Add management approval directive or rejection reason..."
+                    className="text-xs bg-background h-20"
+                  />
+                  <div className="flex flex-wrap justify-end gap-2 pt-1">
+                    <Button
+                      size="sm"
+                      variant="destructive"
+                      onClick={() => handleHrReview(selectedHrRequest, "rejected", hrReviewNote)}
+                      className="text-xs gap-1"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                      {selectedHrRequest.kind === "probation" ? "Extend / Defer" : "Reject Request"}
+                    </Button>
+                    <Button
+                      size="sm"
+                      onClick={() => handleHrReview(selectedHrRequest, "approved", hrReviewNote)}
+                      className="text-xs bg-emerald-600 hover:bg-emerald-700 text-white gap-1"
+                    >
+                      <Check className="h-3.5 w-3.5" /> Approve Request
+                    </Button>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <DialogFooter className="flex items-center justify-between sm:justify-between w-full">
+              <Button variant="outline" size="sm" asChild className="gap-1.5 text-xs">
+                <Link to={selectedHrRequest.printPath}>
+                  <Printer className="h-3.5 w-3.5" /> Print Official HR Form
+                </Link>
+              </Button>
+              <Button variant="outline" onClick={() => setSelectedHrRequest(null)}>
                 Close
               </Button>
             </DialogFooter>

@@ -42,9 +42,10 @@ import {
 } from "@/components/ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { toast } from "sonner";
-import { formatMoney, initials } from "@/lib/format";
+import { formatMoney, formatDate, initials } from "@/lib/format";
 import { supabase } from "@/integrations/supabase/client";
 import { CoverImage } from "@/components/CoverImage";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
 import {
   Users,
   UserPlus,
@@ -76,7 +77,32 @@ import {
   UserCheck,
   Upload,
   User,
+  Banknote,
+  CreditCard,
+  LayoutDashboard,
+  ShieldCheck,
+  ArrowUpRight,
+  BarChart3,
 } from "lucide-react";
+
+function getNextSequenceCode(prefix: string, existingCodes: string[], pad = 3): string {
+  let maxNum = 0;
+  for (const code of existingCodes) {
+    if (!code.startsWith(prefix)) continue;
+    const num = Number(code.slice(prefix.length));
+    if (!Number.isNaN(num) && num > maxNum) maxNum = num;
+  }
+  return `${prefix}${String(maxNum + 1).padStart(pad, "0")}`;
+}
+
+function calcInclusiveDays(start: string, end: string): number {
+  if (!start || !end) return 1;
+  const s = new Date(`${start}T00:00:00`);
+  const e = new Date(`${end}T00:00:00`);
+  if (Number.isNaN(s.getTime()) || Number.isNaN(e.getTime())) return 1;
+  const diff = Math.round((e.getTime() - s.getTime()) / 86400000) + 1;
+  return Math.max(1, diff);
+}
 
 const DEPARTMENTS = [
   "Fleet Operations",
@@ -100,7 +126,7 @@ const NOK_RELATIONS = [
 
 export default function HrDashboard() {
   const [searchParams, setSearchParams] = useSearchParams();
-  const rawTab = searchParams.get("tab") || "employees";
+  const rawTab = searchParams.get("tab") || "overview";
   const currentTab = rawTab === "leave-matrix" ? "leave" : rawTab;
 
   const { organisation, profile, user } = useAuth();
@@ -118,11 +144,14 @@ export default function HrDashboard() {
   const [search, setSearch] = useState("");
   const [deptFilter, setDeptFilter] = useState("all");
   const [statusFilter, setStatusFilter] = useState("all");
+  const [driverOnlyFilter, setDriverOnlyFilter] = useState(false);
+  const [leaveSearch, setLeaveSearch] = useState("");
 
   // Modals
   const [employeeModalOpen, setEmployeeModalOpen] = useState(false);
   const [editingEmployee, setEditingEmployee] = useState<HrEmployee | null>(null);
   const [viewEmployee, setViewEmployee] = useState<HrEmployee | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<HrEmployee | null>(null);
 
   const [leaveAppModalOpen, setLeaveAppModalOpen] = useState(false);
   const [leaveLogModalOpen, setLeaveLogModalOpen] = useState(false);
@@ -130,6 +159,8 @@ export default function HrDashboard() {
 
   const [probationModalOpen, setProbationModalOpen] = useState(false);
   const [loanModalOpen, setLoanModalOpen] = useState(false);
+  const [repayLoanTarget, setRepayLoanTarget] = useState<StaffLoanRecord | null>(null);
+  const [repayAmount, setRepayAmount] = useState<number>(0);
 
   // Next of Kin Photo states
   const [nok1PhotoFile, setNok1PhotoFile] = useState<File | null>(null);
@@ -229,8 +260,8 @@ export default function HrDashboard() {
     supervisor_name: profile?.full_name || "Department Head",
     hr_compliance_comments: "Evaluated in accordance with Tanzania Employment and Labour Relations Act (ELRA) 2004.",
     hr_officer_name: profile?.full_name || "HR Officer",
-    ceo_decision: "Approved" as "Approved" | "Disapproved",
-    ceo_comments: "Approved. Formal permanent appointment confirmed.",
+    ceo_decision: "Pending" as "Pending" | "Approved" | "Disapproved",
+    ceo_comments: "",
     ceo_name: "Managing Director",
   });
 
@@ -276,9 +307,13 @@ export default function HrDashboard() {
     setNok1PhotoPreview(null);
     setNok2PhotoFile(null);
     setNok2PhotoPreview(null);
-    const count = employees.length + 1;
+    const nextCode = getNextSequenceCode(
+      "EMP-",
+      employees.map((e) => e.employee_id),
+      3,
+    );
     setEmployeeForm({
-      employee_id: `EMP-${String(count).padStart(3, "0")}`,
+      employee_id: nextCode,
       full_name: "",
       department: "Fleet Operations",
       designation: "Heavy Commercial Driver",
@@ -447,7 +482,12 @@ export default function HrDashboard() {
     if (!leaveAppForm.reason_for_leave.trim()) return toast.error("Reason for leave is required");
     if (leaveAppForm.number_of_days <= 0) return toast.error("Leave days must be greater than 0");
 
-    const appNumber = `LAPP-2026-${String(leaveApplications.length + 1).padStart(3, "0")}`;
+    const year = new Date().getFullYear();
+    const appNumber = getNextSequenceCode(
+      `LAPP-${year}-`,
+      leaveApplications.map((a) => a.application_number),
+      3,
+    );
     const newApp: LeaveApplication = {
       id: `lapp-${Date.now()}`,
       application_number: appNumber,
@@ -570,7 +610,12 @@ export default function HrDashboard() {
     e.preventDefault();
     if (!probationForm.employee_name.trim()) return toast.error("Employee name is required");
 
-    const evalNum = `PRB-2026-${String(probations.length + 1).padStart(3, "0")}`;
+    const year = new Date().getFullYear();
+    const evalNum = getNextSequenceCode(
+      `PRB-${year}-`,
+      probations.map((p) => p.evaluation_number),
+      3,
+    );
     const newPrb: ProbationEvaluation = {
       id: `prb-${Date.now()}`,
       evaluation_number: evalNum,
@@ -607,15 +652,24 @@ export default function HrDashboard() {
       section_5_ceo_approval: {
         ceo_name: probationForm.ceo_name,
         final_decision: probationForm.ceo_decision,
-        ceo_comments: probationForm.ceo_comments,
-        ceo_signature: "Approved",
-        date: new Date().toISOString().slice(0, 10),
+        ceo_comments:
+          probationForm.ceo_comments ||
+          (probationForm.ceo_decision === "Pending"
+            ? "Awaiting Management / CEO final decision."
+            : "Decision recorded."),
+        ceo_signature: probationForm.ceo_decision === "Pending" ? undefined : probationForm.ceo_decision,
+        date: probationForm.ceo_decision === "Pending" ? undefined : new Date().toISOString().slice(0, 10),
       },
-      status: probationForm.recommendation === "Confirm Appointment (Permanent)" && probationForm.ceo_decision === "Approved"
-        ? "confirmed_permanent"
-        : probationForm.recommendation === "Extend Probation Period"
-        ? "probation_extended"
-        : "under_review",
+      status:
+        probationForm.ceo_decision === "Pending"
+          ? "under_review"
+          : probationForm.recommendation === "Confirm Appointment (Permanent)" && probationForm.ceo_decision === "Approved"
+          ? "confirmed_permanent"
+          : probationForm.recommendation === "Extend Probation Period"
+          ? "probation_extended"
+          : probationForm.recommendation === "Terminate Contract"
+          ? "contract_terminated"
+          : "under_review",
       created_at: new Date().toISOString(),
     };
 
@@ -632,7 +686,12 @@ export default function HrDashboard() {
     if (!loanForm.purpose_of_loan.trim()) return toast.error("Loan purpose is required");
     if (loanForm.loan_amount_tzs <= 0) return toast.error("Loan amount must be greater than 0");
 
-    const loanRef = `LN-2026-${String(loans.length + 1).padStart(3, "0")}`;
+    const year = new Date().getFullYear();
+    const loanRef = getNextSequenceCode(
+      `LN-${year}-`,
+      loans.map((l) => l.loan_reference),
+      3,
+    );
     const monthlyDeduction = Math.round(loanForm.loan_amount_tzs / (loanForm.repayment_period_months || 1));
 
     const newLoan: StaffLoanRecord = {
@@ -657,16 +716,16 @@ export default function HrDashboard() {
       supervisor_status: "approved",
       hr_name: profile?.full_name || "HR Officer",
       hr_status: "approved",
-      finance_approver: "Finance Manager",
-      finance_status: "approved",
-      status: "approved_active",
+      finance_approver: "Management / Finance",
+      finance_status: "pending",
+      status: "pending_approval",
       created_at: new Date().toISOString(),
     };
 
     saveStaffLoan(orgId, newLoan);
     loadData();
     setLoanModalOpen(false);
-    toast.success(`Staff loan application ${loanRef} created and activated for monthly payroll deduction.`);
+    toast.success(`Staff loan application ${loanRef} submitted for Management & Finance approval.`);
   };
 
   // Approve Staff Loan
@@ -697,6 +756,82 @@ export default function HrDashboard() {
     toast.error(`Staff loan ${ln.loan_reference} rejected.`);
   };
 
+  // Record Loan Repayment Installment
+  const handleRecordLoanRepayment = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!repayLoanTarget) return;
+    const amt = Math.max(0, Number(repayAmount) || 0);
+    if (amt <= 0) return toast.error("Enter a valid repayment amount");
+    const newRepaid = Math.min(
+      repayLoanTarget.loan_amount_tzs,
+      (repayLoanTarget.amount_repaid_tzs || 0) + amt,
+    );
+    const newRemaining = Math.max(0, repayLoanTarget.loan_amount_tzs - newRepaid);
+    const updated: StaffLoanRecord = {
+      ...repayLoanTarget,
+      amount_repaid_tzs: newRepaid,
+      remaining_balance_tzs: newRemaining,
+      status: newRemaining === 0 ? "fully_repaid" : repayLoanTarget.status,
+    };
+    saveStaffLoan(orgId, updated);
+    loadData();
+    setRepayLoanTarget(null);
+    toast.success(
+      newRemaining === 0
+        ? `Loan ${repayLoanTarget.loan_reference} marked as fully repaid!`
+        : `Recorded ${formatMoney(amt)} repayment on ${repayLoanTarget.loan_reference}.`,
+    );
+  };
+
+  // Approve / Confirm Probation Evaluation
+  const handleApproveProbation = (prb: ProbationEvaluation) => {
+    const reviewerName = profile?.full_name || "Management";
+    const updated: ProbationEvaluation = {
+      ...prb,
+      section_5_ceo_approval: {
+        ...prb.section_5_ceo_approval,
+        ceo_name: reviewerName,
+        final_decision: "Approved",
+        ceo_comments:
+          prb.section_5_ceo_approval.ceo_comments &&
+          !prb.section_5_ceo_approval.ceo_comments.startsWith("Awaiting")
+            ? prb.section_5_ceo_approval.ceo_comments
+            : "Approved by Management. Permanent appointment confirmed.",
+        ceo_signature: reviewerName,
+        date: new Date().toISOString().slice(0, 10),
+      },
+      status:
+        prb.section_3_supervisor_evaluation.recommendation === "Extend Probation Period"
+          ? "probation_extended"
+          : prb.section_3_supervisor_evaluation.recommendation === "Terminate Contract"
+          ? "contract_terminated"
+          : "confirmed_permanent",
+    };
+    saveProbationEvaluation(orgId, updated);
+    loadData();
+    toast.success(`Probation evaluation ${prb.evaluation_number} confirmed.`);
+  };
+
+  // Disapprove / Extend Probation Evaluation
+  const handleRejectProbation = (prb: ProbationEvaluation) => {
+    const reviewerName = profile?.full_name || "Management";
+    const updated: ProbationEvaluation = {
+      ...prb,
+      section_5_ceo_approval: {
+        ...prb.section_5_ceo_approval,
+        ceo_name: reviewerName,
+        final_decision: "Disapproved",
+        ceo_comments: "Probation confirmation deferred / extended for further review.",
+        ceo_signature: reviewerName,
+        date: new Date().toISOString().slice(0, 10),
+      },
+      status: "probation_extended",
+    };
+    saveProbationEvaluation(orgId, updated);
+    loadData();
+    toast.info(`Probation evaluation ${prb.evaluation_number} marked as probation extended.`);
+  };
+
   // Filtered employees
   const filteredEmployees = useMemo(() => {
     return employees.filter((e) => {
@@ -708,9 +843,87 @@ export default function HrDashboard() {
         e.phone.includes(search);
       const matchDept = deptFilter === "all" || e.department === deptFilter;
       const matchStatus = statusFilter === "all" || e.status === statusFilter;
-      return matchSearch && matchDept && matchStatus;
+      const matchDriver = !driverOnlyFilter || Boolean(e.is_driver);
+      return matchSearch && matchDept && matchStatus && matchDriver;
     });
-  }, [employees, search, deptFilter, statusFilter]);
+  }, [employees, search, deptFilter, statusFilter, driverOnlyFilter]);
+
+  const filteredLeaveBalances = useMemo(() => {
+    if (!leaveSearch.trim()) return leaveBalances;
+    const q = leaveSearch.toLowerCase();
+    return leaveBalances.filter(
+      (b) =>
+        b.employee_name.toLowerCase().includes(q) ||
+        b.employee_id.toLowerCase().includes(q) ||
+        b.job_name.toLowerCase().includes(q) ||
+        b.location_name.toLowerCase().includes(q),
+    );
+  }, [leaveBalances, leaveSearch]);
+
+  // HR Overview Dashboard Analytics
+  const hrMetrics = useMemo(() => {
+    const totalPayrollTzs = employees
+      .filter((e) => e.status !== "terminated" && e.status !== "suspended")
+      .reduce((sum, e) => sum + (Number(e.base_salary_tzs) || 0), 0);
+
+    const dualNokCount = employees.filter(
+      (e) => Boolean(e.next_of_kin_1?.name && e.next_of_kin_2?.name),
+    ).length;
+    const kycCompliancePct =
+      employees.length > 0 ? Math.round((dualNokCount / employees.length) * 100) : 0;
+
+    const deptCounts = new Map<string, number>();
+    for (const emp of employees) {
+      const d = emp.department || "Unassigned";
+      deptCounts.set(d, (deptCounts.get(d) || 0) + 1);
+    }
+    const departmentBreakdown = Array.from(deptCounts.entries())
+      .map(([department, count]) => ({
+        department,
+        count,
+        pct: employees.length > 0 ? Math.round((count / employees.length) * 100) : 0,
+      }))
+      .sort((a, b) => b.count - a.count);
+
+    const pendingLeaves = leaveApplications.filter((a) => a.status.startsWith("pending"));
+    const pendingLoans = loans.filter((l) => l.status === "pending_approval");
+    const pendingProbations = probations.filter(
+      (p) => p.status === "under_review" || p.section_5_ceo_approval?.final_decision === "Pending",
+    );
+
+    const totalPendingApprovals =
+      pendingLeaves.length + pendingLoans.length + pendingProbations.length;
+
+    const leaveTotals = leaveBalances.reduce(
+      (acc, b) => {
+        acc.annualDue += b.annual_due || 0;
+        acc.annualTaken += b.annual_taken || 0;
+        acc.compassionateDue += b.compassionate_due || 0;
+        acc.compassionateTaken += b.compassionate_taken || 0;
+        acc.sickDue += b.sick_due || 0;
+        acc.sickTaken += b.sick_taken || 0;
+        return acc;
+      },
+      { annualDue: 0, annualTaken: 0, compassionateDue: 0, compassionateTaken: 0, sickDue: 0, sickTaken: 0 },
+    );
+
+    const outstandingLoanBalance = loans
+      .filter((l) => l.status === "approved_active")
+      .reduce((sum, l) => sum + (l.remaining_balance_tzs || 0), 0);
+
+    return {
+      totalPayrollTzs,
+      dualNokCount,
+      kycCompliancePct,
+      departmentBreakdown,
+      pendingLeaves,
+      pendingLoans,
+      pendingProbations,
+      totalPendingApprovals,
+      leaveTotals,
+      outstandingLoanBalance,
+    };
+  }, [employees, leaveApplications, loans, probations, leaveBalances]);
 
   // Export leave matrix to CSV
   const handleExportLeaveMatrixCsv = () => {
@@ -764,23 +977,33 @@ export default function HrDashboard() {
       {/* Header Banner */}
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between border-b pb-5">
         <div>
-          <div className="flex items-center gap-2">
-            <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-primary/10 text-primary">
+          <div className="flex items-center gap-3">
+            <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-primary/10 text-primary border border-primary/20 shadow-xs">
               <Users className="h-5 w-5" />
             </div>
             <div>
               <h1 className="text-2xl font-bold tracking-tight text-foreground">
-                Human Resources (HR) & Personnel Department
+                Human Resources (HR) & Personnel Hub
               </h1>
               <p className="text-xs text-muted-foreground">
-                Workforce directory, statutory leave tracking, performance evaluations, and employee records.
+                Workforce directory, dual-NOK driver KYC, ELRA statutory leave matrix, probation reviews &amp; staff loans.
               </p>
             </div>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <Button onClick={openNewEmployee} className="gap-2 cursor-pointer shadow-sm">
+          <Button variant="outline" size="sm" asChild className="gap-1.5 text-xs">
+            <Link to="/fleet/drivers">
+              <Truck className="h-3.5 w-3.5 text-emerald-600" /> Driver KYC
+            </Link>
+          </Button>
+          <Button variant="outline" size="sm" asChild className="gap-1.5 text-xs">
+            <Link to="/finance/payroll">
+              <Banknote className="h-3.5 w-3.5 text-primary" /> Staff Payroll
+            </Link>
+          </Button>
+          <Button onClick={openNewEmployee} size="sm" className="gap-2 cursor-pointer shadow-sm">
             <UserPlus className="h-4 w-4" /> Register Employee
           </Button>
         </div>
@@ -788,19 +1011,25 @@ export default function HrDashboard() {
 
       {/* Top Level Metric Cards */}
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
-        <div className="rounded-xl border bg-card p-4 shadow-sm hover:border-border/80 hover:shadow-xs transition-all">
+        <div className="rounded-xl border bg-card p-4 shadow-sm hover:border-primary/30 hover:shadow-xs transition-all">
           <div className="flex items-center justify-between text-muted-foreground">
             <span className="text-xs font-medium">Total Staff Register</span>
-            <Users className="h-4 w-4 text-muted-foreground" />
+            <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-primary/10 text-primary">
+              <Users className="h-3.5 w-3.5" />
+            </div>
           </div>
           <div className="mt-2 text-2xl font-bold text-foreground">{employees.length}</div>
-          <p className="text-[11px] text-muted-foreground mt-0.5">Permanent & active contracts</p>
+          <p className="text-[11px] text-muted-foreground mt-0.5">
+            {employees.filter((e) => e.is_driver).length} fleet drivers • {employees.filter((e) => !e.is_driver).length} office/yard
+          </p>
         </div>
 
-        <div className="rounded-xl border bg-card p-4 shadow-sm hover:border-border/80 hover:shadow-xs transition-all">
+        <div className="rounded-xl border bg-card p-4 shadow-sm hover:border-emerald-500/30 hover:shadow-xs transition-all">
           <div className="flex items-center justify-between text-muted-foreground">
             <span className="text-xs font-medium">Permanent Staff</span>
-            <UserCheck className="h-4 w-4 text-muted-foreground" />
+            <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
+              <UserCheck className="h-3.5 w-3.5" />
+            </div>
           </div>
           <div className="mt-2 text-2xl font-bold text-foreground">
             {employees.filter((e) => e.employment_type === "permanent" || e.status === "active").length}
@@ -808,43 +1037,68 @@ export default function HrDashboard() {
           <p className="text-[11px] text-muted-foreground mt-0.5">Confirmed appointments</p>
         </div>
 
-        <div className="rounded-xl border bg-card p-4 shadow-sm hover:border-border/80 hover:shadow-xs transition-all">
+        <div className="rounded-xl border bg-card p-4 shadow-sm hover:border-blue-500/30 hover:shadow-xs transition-all">
           <div className="flex items-center justify-between text-muted-foreground">
-            <span className="text-xs font-medium">On Leave Today</span>
-            <Calendar className="h-4 w-4 text-muted-foreground" />
+            <span className="text-xs font-medium">Approved Leaves</span>
+            <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-blue-500/10 text-blue-600 dark:text-blue-400">
+              <Calendar className="h-3.5 w-3.5" />
+            </div>
           </div>
           <div className="mt-2 text-2xl font-bold text-foreground">
             {leaveApplications.filter((a) => a.status === "approved").length}
           </div>
-          <p className="text-[11px] text-muted-foreground mt-0.5">Statutory leave approved</p>
+          <p className="text-[11px] text-muted-foreground mt-0.5">
+            {leaveApplications.filter((a) => a.status.startsWith("pending")).length} pending review
+          </p>
         </div>
 
-        <div className="rounded-xl border bg-card p-4 shadow-sm hover:border-border/80 hover:shadow-xs transition-all">
+        <div className="rounded-xl border bg-card p-4 shadow-sm hover:border-amber-500/30 hover:shadow-xs transition-all">
           <div className="flex items-center justify-between text-muted-foreground">
             <span className="text-xs font-medium">Under Probation</span>
-            <Clock className="h-4 w-4 text-muted-foreground" />
+            <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-amber-500/10 text-amber-600 dark:text-amber-400">
+              <Clock className="h-3.5 w-3.5" />
+            </div>
           </div>
           <div className="mt-2 text-2xl font-bold text-foreground">
             {employees.filter((e) => e.employment_type === "probation" || e.status === "probation").length}
           </div>
-          <p className="text-[11px] text-muted-foreground mt-0.5">3-Month evaluation window</p>
+          <p className="text-[11px] text-muted-foreground mt-0.5">
+            {probations.length} evaluation{probations.length === 1 ? "" : "s"} logged
+          </p>
         </div>
 
-        <div className="rounded-xl border bg-card p-4 shadow-sm hover:border-border/80 hover:shadow-xs transition-all">
+        <div className="rounded-xl border bg-card p-4 shadow-sm hover:border-purple-500/30 hover:shadow-xs transition-all">
           <div className="flex items-center justify-between text-muted-foreground">
             <span className="text-xs font-medium">Active Staff Loans</span>
-            <DollarSign className="h-4 w-4 text-muted-foreground" />
+            <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-purple-500/10 text-purple-600 dark:text-purple-400">
+              <DollarSign className="h-3.5 w-3.5" />
+            </div>
           </div>
           <div className="mt-2 text-2xl font-bold text-foreground">
             {loans.filter((l) => l.status === "approved_active").length}
           </div>
-          <p className="text-[11px] text-muted-foreground mt-0.5">Monthly payroll deduction</p>
+          <p className="text-[11px] text-muted-foreground mt-0.5">
+            {formatMoney(
+              loans
+                .filter((l) => l.status === "approved_active")
+                .reduce((s, l) => s + (l.monthly_deduction_tzs || 0), 0),
+            )}{" "}
+            / mo deduction
+          </p>
         </div>
       </div>
 
       {/* Main Tabs */}
       <Tabs value={currentTab} onValueChange={handleTabChange} className="space-y-4">
         <TabsList className="bg-muted/60 p-1 flex-wrap h-auto">
+          <TabsTrigger value="overview" className="gap-2 text-xs">
+            <LayoutDashboard className="h-4 w-4" /> HR Dashboard
+            {hrMetrics.totalPendingApprovals > 0 && (
+              <span className="ml-0.5 rounded-full bg-amber-500/20 text-amber-700 dark:text-amber-300 px-1.5 py-0.2 text-[10px] font-bold">
+                {hrMetrics.totalPendingApprovals}
+              </span>
+            )}
+          </TabsTrigger>
           <TabsTrigger value="employees" className="gap-2 text-xs">
             <Users className="h-4 w-4" /> Employee Register ({employees.length})
           </TabsTrigger>
@@ -858,9 +1112,320 @@ export default function HrDashboard() {
             <Clock className="h-4 w-4" /> Probation Evaluations ({probations.length})
           </TabsTrigger>
           <TabsTrigger value="loans" className="gap-2 text-xs">
-            <DollarSign className="h-4 w-4" /> Staff Loans & Advances ({loans.length})
+            <DollarSign className="h-4 w-4" /> Staff Loans &amp; Advances ({loans.length})
           </TabsTrigger>
         </TabsList>
+
+        {/* ------------------------------------------------------------- */}
+        {/* TAB 0: HR DEPARTMENT OVERVIEW DASHBOARD                       */}
+        {/* ------------------------------------------------------------- */}
+        <TabsContent value="overview" className="space-y-5">
+          {/* Executive Summary Banner */}
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="rounded-xl border border-primary/20 bg-card p-4 shadow-sm">
+              <div className="flex items-center justify-between text-xs text-muted-foreground">
+                <span className="font-medium uppercase tracking-wider text-[11px]">Monthly Base Payroll</span>
+                <Banknote className="h-4 w-4 text-primary" />
+              </div>
+              <div className="mt-2 text-xl font-bold text-foreground font-mono">
+                {formatMoney(hrMetrics.totalPayrollTzs)}
+              </div>
+              <p className="text-[11px] text-muted-foreground mt-1">
+                Across {employees.filter((e) => e.status !== "terminated").length} active personnel
+              </p>
+            </div>
+
+            <div className="rounded-xl border border-amber-500/20 bg-card p-4 shadow-sm">
+              <div className="flex items-center justify-between text-xs text-muted-foreground">
+                <span className="font-medium uppercase tracking-wider text-[11px]">Pending Approvals</span>
+                <ShieldCheck className="h-4 w-4 text-amber-600 dark:text-amber-400" />
+              </div>
+              <div className="mt-2 text-2xl font-bold text-foreground">
+                {hrMetrics.totalPendingApprovals}
+              </div>
+              <div className="mt-1 flex items-center justify-between text-[11px]">
+                <span className="text-muted-foreground">
+                  {hrMetrics.pendingLeaves.length} leave · {hrMetrics.pendingLoans.length} loan · {hrMetrics.pendingProbations.length} probation
+                </span>
+                <Link to="/fleet/approvals?tab=hr" className="text-primary font-semibold hover:underline inline-flex items-center gap-0.5">
+                  Mgmt <ArrowUpRight className="h-3 w-3" />
+                </Link>
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-emerald-500/20 bg-card p-4 shadow-sm">
+              <div className="flex items-center justify-between text-xs text-muted-foreground">
+                <span className="font-medium uppercase tracking-wider text-[11px]">Dual-NOK KYC Coverage</span>
+                <HeartHandshake className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+              </div>
+              <div className="mt-2 text-2xl font-bold text-foreground">
+                {hrMetrics.kycCompliancePct}%
+              </div>
+              <p className="text-[11px] text-muted-foreground mt-1">
+                {hrMetrics.dualNokCount} of {employees.length} dossiers with 2 emergency contacts
+              </p>
+            </div>
+
+            <div className="rounded-xl border border-purple-500/20 bg-card p-4 shadow-sm">
+              <div className="flex items-center justify-between text-xs text-muted-foreground">
+                <span className="font-medium uppercase tracking-wider text-[11px]">Loan Portfolio Balance</span>
+                <CreditCard className="h-4 w-4 text-purple-600 dark:text-purple-400" />
+              </div>
+              <div className="mt-2 text-xl font-bold text-foreground font-mono">
+                {formatMoney(hrMetrics.outstandingLoanBalance)}
+              </div>
+              <p className="text-[11px] text-muted-foreground mt-1">
+                Outstanding staff advance balance
+              </p>
+            </div>
+          </div>
+
+          <div className="grid gap-4 lg:grid-cols-3">
+            {/* Pending HR Requests Queue (Synced with Management Approvals) */}
+            <div className="lg:col-span-2 rounded-xl border bg-card p-5 space-y-4 shadow-sm">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-3">
+                <div className="flex items-center gap-2">
+                  <ShieldCheck className="h-4 w-4 text-primary" />
+                  <div>
+                    <h3 className="text-sm font-bold text-foreground">
+                      HR Requests &amp; Management Approval Queue
+                    </h3>
+                    <p className="text-[11px] text-muted-foreground">
+                      Leave applications, staff loans, and probation confirmations synced directly with Management Approvals.
+                    </p>
+                  </div>
+                </div>
+                <Button variant="outline" size="sm" asChild className="h-8 text-xs gap-1.5">
+                  <Link to="/fleet/approvals?tab=hr">
+                    Open in Management Approvals <ArrowUpRight className="h-3.5 w-3.5" />
+                  </Link>
+                </Button>
+              </div>
+
+              {hrMetrics.totalPendingApprovals === 0 ? (
+                <div className="rounded-xl border border-dashed bg-muted/20 p-8 text-center space-y-2">
+                  <CheckCircle2 className="mx-auto h-7 w-7 text-emerald-600 dark:text-emerald-400" />
+                  <p className="text-sm font-semibold text-foreground">All HR requests are up to date</p>
+                  <p className="text-xs text-muted-foreground">
+                    New leave applications, staff loan requests, or probation reviews submitted here will appear both in this queue and in Management &amp; Executive Approvals.
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  {hrMetrics.pendingLeaves.map((app) => (
+                    <div
+                      key={app.id}
+                      className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-background p-3.5 hover:border-primary/40 transition-colors"
+                    >
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono text-[11px] font-bold text-foreground">{app.application_number}</span>
+                          <Badge variant="outline" className="bg-blue-500/10 text-blue-700 dark:text-blue-300 border-blue-500/30 text-[10px]">
+                            Leave Application
+                          </Badge>
+                          <span className="text-[11px] text-muted-foreground">
+                            {app.number_of_days} days • {formatDate(app.start_date)} – {formatDate(app.end_date)}
+                          </span>
+                        </div>
+                        <p className="text-xs font-semibold text-foreground">
+                          {app.employee_name} — <span className="font-normal text-muted-foreground">{app.leave_type} ({app.department})</span>
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <Button size="sm" variant="outline" onClick={() => handleApproveLeave(app)} className="h-7 text-xs gap-1 text-emerald-600 border-emerald-500/30 hover:bg-emerald-500/10">
+                          <Check className="h-3.5 w-3.5" /> Approve
+                        </Button>
+                        <Button size="sm" variant="outline" onClick={() => handleRejectLeave(app)} className="h-7 text-xs gap-1 text-rose-600 border-rose-500/30 hover:bg-rose-500/10">
+                          <X className="h-3.5 w-3.5" /> Reject
+                        </Button>
+                        <Button size="sm" variant="ghost" asChild className="h-7 px-2 text-xs">
+                          <Link to={`/hr/leave/${app.id}/print`} title="Print Form">
+                            <Printer className="h-3.5 w-3.5" />
+                          </Link>
+                        </Button>
+                      </div>
+                    </div>
+                  ))}
+
+                  {hrMetrics.pendingLoans.map((ln) => (
+                    <div
+                      key={ln.id}
+                      className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-background p-3.5 hover:border-primary/40 transition-colors"
+                    >
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono text-[11px] font-bold text-foreground">{ln.loan_reference}</span>
+                          <Badge variant="outline" className="bg-purple-500/10 text-purple-700 dark:text-purple-300 border-purple-500/30 text-[10px]">
+                            Staff Loan / Advance
+                          </Badge>
+                          <span className="text-[11px] font-bold text-primary font-mono">
+                            {formatMoney(ln.loan_amount_tzs)}
+                          </span>
+                          <span className="text-[11px] text-muted-foreground">
+                            ({ln.repayment_period_months} mo @ {formatMoney(ln.monthly_deduction_tzs)}/mo)
+                          </span>
+                        </div>
+                        <p className="text-xs font-semibold text-foreground">
+                          {ln.employee_name} — <span className="font-normal text-muted-foreground">{ln.purpose_of_loan}</span>
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <Button size="sm" variant="outline" onClick={() => handleApproveLoan(ln)} className="h-7 text-xs gap-1 text-emerald-600 border-emerald-500/30 hover:bg-emerald-500/10">
+                          <Check className="h-3.5 w-3.5" /> Approve
+                        </Button>
+                        <Button size="sm" variant="outline" onClick={() => handleRejectLoan(ln)} className="h-7 text-xs gap-1 text-rose-600 border-rose-500/30 hover:bg-rose-500/10">
+                          <X className="h-3.5 w-3.5" /> Reject
+                        </Button>
+                        <Button size="sm" variant="ghost" asChild className="h-7 px-2 text-xs">
+                          <Link to={`/hr/loans/${ln.id}/print`} title="Print Form">
+                            <Printer className="h-3.5 w-3.5" />
+                          </Link>
+                        </Button>
+                      </div>
+                    </div>
+                  ))}
+
+                  {hrMetrics.pendingProbations.map((prb) => (
+                    <div
+                      key={prb.id}
+                      className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-background p-3.5 hover:border-primary/40 transition-colors"
+                    >
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono text-[11px] font-bold text-foreground">{prb.evaluation_number}</span>
+                          <Badge variant="outline" className="bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/30 text-[10px]">
+                            Probation Review
+                          </Badge>
+                          <span className="text-[11px] text-muted-foreground">
+                            Rec: {prb.section_3_supervisor_evaluation.recommendation}
+                          </span>
+                        </div>
+                        <p className="text-xs font-semibold text-foreground">
+                          {prb.employee_name} — <span className="font-normal text-muted-foreground">{prb.job_title} ({prb.department})</span>
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <Button size="sm" variant="outline" onClick={() => handleApproveProbation(prb)} className="h-7 text-xs gap-1 text-emerald-600 border-emerald-500/30 hover:bg-emerald-500/10">
+                          <Check className="h-3.5 w-3.5" /> Confirm
+                        </Button>
+                        <Button size="sm" variant="outline" onClick={() => handleRejectProbation(prb)} className="h-7 text-xs gap-1 text-amber-600 border-amber-500/30 hover:bg-amber-500/10">
+                          <Clock className="h-3.5 w-3.5" /> Extend
+                        </Button>
+                        <Button size="sm" variant="ghost" asChild className="h-7 px-2 text-xs">
+                          <Link to={`/hr/probation/${prb.id}/print`} title="Print Form">
+                            <Printer className="h-3.5 w-3.5" />
+                          </Link>
+                        </Button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Department Headcount & Quick Actions */}
+            <div className="space-y-4">
+              <div className="rounded-xl border bg-card p-5 space-y-3 shadow-sm">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-sm font-bold text-foreground flex items-center gap-2">
+                    <BarChart3 className="h-4 w-4 text-primary" /> Workforce by Department
+                  </h3>
+                  <Button variant="ghost" size="sm" onClick={() => handleTabChange("employees")} className="h-7 text-xs text-primary">
+                    View All
+                  </Button>
+                </div>
+
+                {hrMetrics.departmentBreakdown.length === 0 ? (
+                  <p className="text-xs text-muted-foreground py-4 text-center">
+                    No employees registered yet.
+                  </p>
+                ) : (
+                  <div className="space-y-2.5">
+                    {hrMetrics.departmentBreakdown.map((dept) => (
+                      <div key={dept.department} className="space-y-1">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="font-medium text-foreground truncate max-w-[180px]">{dept.department}</span>
+                          <span className="font-mono text-muted-foreground">{dept.count} ({dept.pct}%)</span>
+                        </div>
+                        <div className="h-1.5 w-full rounded-full bg-muted overflow-hidden">
+                          <div className="h-full bg-primary rounded-full transition-all" style={{ width: `${dept.pct}%` }} />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Statutory Leave Utilization */}
+              <div className="rounded-xl border bg-card p-5 space-y-3 shadow-sm">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-sm font-bold text-foreground flex items-center gap-2">
+                    <FileSpreadsheet className="h-4 w-4 text-blue-600 dark:text-blue-400" /> Leave Utilization
+                  </h3>
+                  <Button variant="ghost" size="sm" onClick={() => handleTabChange("leave")} className="h-7 text-xs text-primary">
+                    Open Matrix
+                  </Button>
+                </div>
+                <div className="space-y-2 text-xs">
+                  {[
+                    {
+                      label: "Annual Leave",
+                      taken: hrMetrics.leaveTotals.annualTaken,
+                      due: hrMetrics.leaveTotals.annualDue,
+                      color: "bg-blue-500",
+                    },
+                    {
+                      label: "Compassionate",
+                      taken: hrMetrics.leaveTotals.compassionateTaken,
+                      due: hrMetrics.leaveTotals.compassionateDue,
+                      color: "bg-amber-500",
+                    },
+                    {
+                      label: "Sick Leave",
+                      taken: hrMetrics.leaveTotals.sickTaken,
+                      due: hrMetrics.leaveTotals.sickDue,
+                      color: "bg-rose-500",
+                    },
+                  ].map((item) => {
+                    const pct = item.due > 0 ? Math.min(100, Math.round((item.taken / item.due) * 100)) : 0;
+                    return (
+                      <div key={item.label} className="space-y-1">
+                        <div className="flex justify-between">
+                          <span className="text-muted-foreground">{item.label}</span>
+                          <span className="font-mono font-medium text-foreground">
+                            {item.taken} / {item.due} days
+                          </span>
+                        </div>
+                        <div className="h-1.5 w-full rounded-full bg-muted overflow-hidden">
+                          <div className={`h-full ${item.color} rounded-full`} style={{ width: `${pct}%` }} />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Quick Workflows */}
+              <div className="rounded-xl border bg-card p-5 space-y-2.5 shadow-sm">
+                <h3 className="text-sm font-bold text-foreground">Quick HR Workflows</h3>
+                <div className="grid grid-cols-2 gap-2">
+                  <Button variant="outline" size="sm" onClick={openNewEmployee} className="justify-start gap-1.5 text-xs h-8">
+                    <UserPlus className="h-3.5 w-3.5 text-primary" /> Add Staff
+                  </Button>
+                  <Button variant="outline" size="sm" onClick={() => handleTabChange("leave-applications")} className="justify-start gap-1.5 text-xs h-8">
+                    <FileText className="h-3.5 w-3.5 text-blue-600" /> Leave Form
+                  </Button>
+                  <Button variant="outline" size="sm" onClick={() => handleTabChange("probation")} className="justify-start gap-1.5 text-xs h-8">
+                    <Clock className="h-3.5 w-3.5 text-amber-600" /> Probation
+                  </Button>
+                  <Button variant="outline" size="sm" onClick={() => handleTabChange("loans")} className="justify-start gap-1.5 text-xs h-8">
+                    <DollarSign className="h-3.5 w-3.5 text-purple-600" /> Staff Loan
+                  </Button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </TabsContent>
 
         {/* ------------------------------------------------------------- */}
         {/* TAB 1: EMPLOYEES & STAFF MASTER REGISTER                      */}
@@ -870,7 +1435,7 @@ export default function HrDashboard() {
             <div className="relative w-full sm:w-72">
               <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
               <Input
-                placeholder="Search staff by name or ID..."
+                placeholder="Search staff by name, ID, role or phone..."
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 className="pl-9 h-9 text-xs"
@@ -878,6 +1443,17 @@ export default function HrDashboard() {
             </div>
 
             <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+              <Button
+                type="button"
+                variant={driverOnlyFilter ? "default" : "outline"}
+                size="sm"
+                onClick={() => setDriverOnlyFilter((v) => !v)}
+                className="h-9 gap-1.5 text-xs"
+              >
+                <Truck className="h-3.5 w-3.5" />
+                Fleet Drivers ({employees.filter((e) => e.is_driver).length})
+              </Button>
+
               <Select value={deptFilter} onValueChange={setDeptFilter}>
                 <SelectTrigger className="h-9 text-xs w-[180px]">
                   <SelectValue placeholder="Department" />
@@ -900,6 +1476,7 @@ export default function HrDashboard() {
                   <SelectItem value="probation">Probation</SelectItem>
                   <SelectItem value="on_leave">On Leave</SelectItem>
                   <SelectItem value="suspended">Suspended</SelectItem>
+                  <SelectItem value="terminated">Terminated</SelectItem>
                 </SelectContent>
               </Select>
             </div>
@@ -911,14 +1488,53 @@ export default function HrDashboard() {
                 <thead className="bg-muted/60 text-muted-foreground uppercase text-[11px] font-semibold border-b">
                   <tr>
                     <th className="py-3.5 px-4">Employee ID</th>
-                    <th className="py-3.5 px-4">Full Name</th>
-                    <th className="py-3.5 px-4">Department & Job Title</th>
+                    <th className="py-3.5 px-4">Full Name &amp; Contact</th>
+                    <th className="py-3.5 px-4">Department &amp; Job Title</th>
                     <th className="py-3.5 px-4">Status</th>
                     <th className="py-3.5 px-4 text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border">
-                  {filteredEmployees.map((emp) => (
+                  {filteredEmployees.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} className="py-12 px-4 text-center">
+                        <div className="mx-auto max-w-sm space-y-2">
+                          <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-full bg-muted text-muted-foreground">
+                            <Users className="h-5 w-5" />
+                          </div>
+                          <p className="text-sm font-semibold text-foreground">
+                            {employees.length === 0 ? "No staff registered yet" : "No matching employees found"}
+                          </p>
+                          <p className="text-xs text-muted-foreground">
+                            {employees.length === 0
+                              ? "Register your employees and drivers with residential addresses and dual Next-of-Kin contacts."
+                              : "Try clearing or adjusting your search and department filters."}
+                          </p>
+                          <div className="pt-2">
+                            {employees.length === 0 ? (
+                              <Button size="sm" onClick={openNewEmployee} className="gap-1.5">
+                                <UserPlus className="h-3.5 w-3.5" /> Register First Employee
+                              </Button>
+                            ) : (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                onClick={() => {
+                                  setSearch("");
+                                  setDeptFilter("all");
+                                  setStatusFilter("all");
+                                  setDriverOnlyFilter(false);
+                                }}
+                              >
+                                Clear Filters
+                              </Button>
+                            )}
+                          </div>
+                        </div>
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredEmployees.map((emp) => (
                     <tr
                       key={emp.id}
                       onClick={() => setViewEmployee(emp)}
@@ -931,24 +1547,34 @@ export default function HrDashboard() {
                       </td>
                       <td className="py-3.5 px-4">
                         <div className="font-bold text-foreground text-sm flex items-center gap-2.5">
-                          <div className="h-8 w-8 rounded-full bg-primary/10 text-primary font-bold text-xs flex items-center justify-center shrink-0 border border-primary/20">
+                          <div className="h-9 w-9 rounded-full bg-primary/10 text-primary font-bold text-xs flex items-center justify-center shrink-0 border border-primary/20">
                             {initials(emp.full_name)}
                           </div>
                           <div>
                             <span className="group-hover:text-primary transition-colors block">
                               {emp.full_name}
                             </span>
-                            {emp.is_driver && (
-                              <span className="inline-flex items-center text-[10px] font-semibold text-emerald-600 bg-emerald-500/10 px-1.5 py-0.2 rounded mt-0.5">
-                                Fleet Driver
-                              </span>
-                            )}
+                            <div className="flex flex-wrap items-center gap-1.5 mt-0.5 text-[11px] font-normal text-muted-foreground">
+                              <span>{emp.phone}</span>
+                              {emp.is_driver && (
+                                <span className="inline-flex items-center text-[10px] font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-500/10 px-1.5 py-0.2 rounded">
+                                  Fleet Driver
+                                </span>
+                              )}
+                              {emp.next_of_kin_2?.name && (
+                                <span className="inline-flex items-center text-[10px] font-medium text-primary bg-primary/10 px-1.5 py-0.2 rounded">
+                                  Dual NOK
+                                </span>
+                              )}
+                            </div>
                           </div>
                         </div>
                       </td>
                       <td className="py-3.5 px-4">
                         <div className="font-semibold text-foreground">{emp.designation}</div>
-                        <div className="text-[11px] text-muted-foreground">{emp.department}</div>
+                        <div className="text-[11px] text-muted-foreground">
+                          {emp.department} • {emp.location || "Dar-es-salaam"}
+                        </div>
                       </td>
                       <td className="py-3.5 px-4">
                         <Badge
@@ -957,10 +1583,10 @@ export default function HrDashboard() {
                             emp.status === "active"
                               ? "bg-primary/10 text-primary border-primary/20 capitalize font-medium"
                               : emp.status === "probation"
-                              ? "bg-amber-50 text-amber-700 border-amber-300 capitalize font-medium"
+                              ? "bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/30 capitalize font-medium"
                               : emp.status === "on_leave"
-                              ? "bg-blue-50 text-blue-700 border-blue-300 capitalize font-medium"
-                              : "bg-rose-50 text-rose-700 border-rose-300 capitalize font-medium"
+                              ? "bg-blue-500/10 text-blue-700 dark:text-blue-300 border-blue-500/30 capitalize font-medium"
+                              : "bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-500/30 capitalize font-medium"
                           }
                         >
                           {emp.status.replace("_", " ")}
@@ -989,13 +1615,7 @@ export default function HrDashboard() {
                           <Button
                             variant="ghost"
                             size="sm"
-                            onClick={() => {
-                              if (window.confirm(`Delete ${emp.full_name} from staff directory?`)) {
-                                deleteHrEmployee(orgId, emp.id);
-                                loadData();
-                                toast.success("Employee removed");
-                              }
-                            }}
+                            onClick={() => setDeleteTarget(emp)}
                             title="Delete"
                             className="h-8 w-8 p-0 text-destructive hover:bg-destructive/10"
                           >
@@ -1004,7 +1624,7 @@ export default function HrDashboard() {
                         </div>
                       </td>
                     </tr>
-                  ))}
+                  )))}
                 </tbody>
               </table>
             </div>
@@ -1012,24 +1632,33 @@ export default function HrDashboard() {
         </TabsContent>
 
         {/* ------------------------------------------------------------- */}
-        {/* TAB 2: LEAVE TRACKING MATRIX (REPLICA OF SPREADSHEET IMAGES)  */}
+        {/* TAB 2: LEAVE TRACKING MATRIX (ELRA STATUTORY BALANCES)        */}
         {/* ------------------------------------------------------------- */}
         <TabsContent value="leave" className="space-y-4">
-          <div className="flex flex-col sm:flex-row items-center justify-between gap-3 bg-card p-3 rounded-xl border">
+          <div className="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-3 bg-card p-3 rounded-xl border">
             <div>
               <h3 className="text-sm font-bold text-foreground flex items-center gap-2">
-                <FileSpreadsheet className="h-4 w-4 text-muted-foreground" /> Annual & Statutory Leave Matrix
+                <FileSpreadsheet className="h-4 w-4 text-primary" /> Annual &amp; Statutory Leave Matrix
               </h3>
               <p className="text-xs text-muted-foreground">
-                Annual (28 Days) • Compassionate (7 Days) • Sick Leave (126 Days) • Paternity (7 Days)
+                Annual (28d) • Compassionate (7d) • Sick (126d) • Paternity (7d) • Maternity (84d)
               </p>
             </div>
-            <div className="flex items-center gap-2">
-              <Button variant="outline" size="sm" onClick={handleExportLeaveMatrixCsv} className="gap-2">
-                <Download className="h-4 w-4" /> Export CSV
+            <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto">
+              <div className="relative flex-1 sm:w-56">
+                <Search className="absolute left-2.5 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
+                <Input
+                  placeholder="Filter staff..."
+                  value={leaveSearch}
+                  onChange={(e) => setLeaveSearch(e.target.value)}
+                  className="pl-8 h-8 text-xs"
+                />
+              </div>
+              <Button variant="outline" size="sm" onClick={handleExportLeaveMatrixCsv} className="gap-1.5 h-8 text-xs">
+                <Download className="h-3.5 w-3.5" /> Export CSV
               </Button>
-              <Button size="sm" onClick={() => window.print()} className="gap-2">
-                <Printer className="h-4 w-4" /> Print Roster
+              <Button size="sm" onClick={() => window.print()} className="gap-1.5 h-8 text-xs">
+                <Printer className="h-3.5 w-3.5" /> Print Roster
               </Button>
             </div>
           </div>
@@ -1037,65 +1666,70 @@ export default function HrDashboard() {
           <div className="rounded-xl border bg-card overflow-hidden shadow-sm">
             <div className="overflow-x-auto">
               <table className="w-full text-xs text-left border-collapse">
-                <thead className="text-[11px] font-bold uppercase tracking-wider text-slate-800">
-                  <tr className="border-b bg-slate-100">
+                <thead className="text-[11px] font-bold uppercase tracking-wider text-foreground">
+                  <tr className="border-b bg-muted/70">
                     <th className="py-2.5 px-3 border-r">S/N</th>
                     <th className="py-2.5 px-3 border-r min-w-[150px]">Employee Name</th>
-                    <th className="py-2.5 px-3 border-r">Job Name</th>
-                    <th className="py-2.5 px-3 border-r">Location</th>
-                    <th className="py-2.5 px-3 border-r">Vacpack</th>
-                    
+                    <th className="py-2.5 px-3 border-r">Job Title</th>
+                    <th className="py-2.5 px-3 border-r">Station</th>
+
                     {/* Annual Leave Header */}
-                    <th className="py-2.5 px-3 bg-blue-100/70 text-blue-900 border-r text-center" colSpan={3}>
-                      Annual Leave (28 Days)
+                    <th className="py-2.5 px-3 bg-blue-500/10 text-blue-800 dark:text-blue-200 border-r text-center" colSpan={3}>
+                      Annual (28d)
                     </th>
 
                     {/* Compassionate Leave Header */}
-                    <th className="py-2.5 px-3 bg-amber-100/70 text-amber-900 border-r text-center" colSpan={3}>
-                      Compassionate (7 Days)
+                    <th className="py-2.5 px-3 bg-amber-500/10 text-amber-800 dark:text-amber-200 border-r text-center" colSpan={3}>
+                      Compassionate (7d)
                     </th>
 
                     {/* Sick Leave Header */}
-                    <th className="py-2.5 px-3 bg-rose-100/70 text-rose-900 border-r text-center" colSpan={3}>
-                      Sick Leave (126 Days)
+                    <th className="py-2.5 px-3 bg-rose-500/10 text-rose-800 dark:text-rose-200 border-r text-center" colSpan={3}>
+                      Sick (126d)
+                    </th>
+
+                    {/* Paternity / Maternity */}
+                    <th className="py-2.5 px-3 bg-purple-500/10 text-purple-800 dark:text-purple-200 border-r text-center" colSpan={2}>
+                      Parental Bal
                     </th>
 
                     <th className="py-2.5 px-3 text-right">Action</th>
                   </tr>
-                  <tr className="border-b bg-slate-50 text-[10px] text-muted-foreground">
+                  <tr className="border-b bg-muted/40 text-[10px] text-muted-foreground">
                     <th className="py-1 px-3 border-r">#</th>
                     <th className="py-1 px-3 border-r">NAME</th>
                     <th className="py-1 px-3 border-r">TITLE</th>
                     <th className="py-1 px-3 border-r">STATION</th>
-                    <th className="py-1 px-3 border-r">SCHEME</th>
-                    
-                    {/* Annual Columns */}
-                    <th className="py-1 px-2 text-center border-r bg-blue-50/50">DUE</th>
-                    <th className="py-1 px-2 text-center border-r bg-blue-50/50 font-bold text-rose-600">TAKEN</th>
-                    <th className="py-1 px-2 text-center border-r bg-blue-50/50 font-bold text-foreground">BAL</th>
 
-                    {/* Compassionate Columns */}
-                    <th className="py-1 px-2 text-center border-r bg-amber-50/50">DUE</th>
-                    <th className="py-1 px-2 text-center border-r bg-amber-50/50 font-bold text-rose-600">TAKEN</th>
-                    <th className="py-1 px-2 text-center border-r bg-amber-50/50 font-bold text-foreground">BAL</th>
+                    <th className="py-1 px-2 text-center border-r bg-blue-500/5">DUE</th>
+                    <th className="py-1 px-2 text-center border-r bg-blue-500/5 font-bold text-rose-600 dark:text-rose-400">TAKEN</th>
+                    <th className="py-1 px-2 text-center border-r bg-blue-500/5 font-bold text-foreground">BAL</th>
 
-                    {/* Sick Leave Columns */}
-                    <th className="py-1 px-2 text-center border-r bg-rose-50/50">DUE</th>
-                    <th className="py-1 px-2 text-center border-r bg-rose-50/50 font-bold text-rose-600">TAKEN</th>
-                    <th className="py-1 px-2 text-center border-r bg-rose-50/50 font-bold text-foreground">BAL</th>
+                    <th className="py-1 px-2 text-center border-r bg-amber-500/5">DUE</th>
+                    <th className="py-1 px-2 text-center border-r bg-amber-500/5 font-bold text-rose-600 dark:text-rose-400">TAKEN</th>
+                    <th className="py-1 px-2 text-center border-r bg-amber-500/5 font-bold text-foreground">BAL</th>
+
+                    <th className="py-1 px-2 text-center border-r bg-rose-500/5">DUE</th>
+                    <th className="py-1 px-2 text-center border-r bg-rose-500/5 font-bold text-rose-600 dark:text-rose-400">TAKEN</th>
+                    <th className="py-1 px-2 text-center border-r bg-rose-500/5 font-bold text-foreground">BAL</th>
+
+                    <th className="py-1 px-2 text-center border-r bg-purple-500/5">PAT</th>
+                    <th className="py-1 px-2 text-center border-r bg-purple-500/5">MAT</th>
 
                     <th className="py-1 px-3 text-right">LOG</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border">
-                  {leaveBalances.length === 0 ? (
+                  {filteredLeaveBalances.length === 0 ? (
                     <tr>
-                      <td colSpan={15} className="py-8 text-center text-muted-foreground font-sans">
-                        No registered staff records found. Add employees in the Staff Register to automatically track statutory leave balances.
+                      <td colSpan={16} className="py-10 text-center text-muted-foreground font-sans">
+                        {leaveBalances.length === 0
+                          ? "No registered staff records found. Add employees in the Employee Register to automatically track statutory leave balances."
+                          : "No employees match your leave matrix search."}
                       </td>
                     </tr>
                   ) : (
-                    leaveBalances.map((b, idx) => (
+                    filteredLeaveBalances.map((b, idx) => (
                     <tr key={b.id} className="hover:bg-muted/30 font-mono">
                       <td className="py-2.5 px-3 border-r text-muted-foreground font-sans">{idx + 1}</td>
                       <td className="py-2.5 px-3 border-r font-sans font-bold text-foreground">
@@ -1103,11 +1737,10 @@ export default function HrDashboard() {
                       </td>
                       <td className="py-2.5 px-3 border-r font-sans text-muted-foreground">{b.job_name}</td>
                       <td className="py-2.5 px-3 border-r font-sans text-muted-foreground">{b.location_name}</td>
-                      <td className="py-2.5 px-3 border-r font-sans text-[11px] text-muted-foreground">{b.vacpack_name}</td>
 
                       {/* Annual */}
                       <td className="py-2.5 px-2 text-center border-r">{b.annual_due}</td>
-                      <td className="py-2.5 px-2 text-center border-r text-rose-600 font-bold">
+                      <td className="py-2.5 px-2 text-center border-r text-rose-600 dark:text-rose-400 font-bold">
                         {b.annual_taken > 0 ? b.annual_taken : "—"}
                       </td>
                       <td className="py-2.5 px-2 text-center border-r font-bold text-foreground">
@@ -1116,7 +1749,7 @@ export default function HrDashboard() {
 
                       {/* Compassionate */}
                       <td className="py-2.5 px-2 text-center border-r">{b.compassionate_due}</td>
-                      <td className="py-2.5 px-2 text-center border-r text-rose-600 font-bold">
+                      <td className="py-2.5 px-2 text-center border-r text-rose-600 dark:text-rose-400 font-bold">
                         {b.compassionate_taken > 0 ? b.compassionate_taken : "—"}
                       </td>
                       <td className="py-2.5 px-2 text-center border-r font-bold text-foreground">
@@ -1125,14 +1758,22 @@ export default function HrDashboard() {
 
                       {/* Sick Leave */}
                       <td className="py-2.5 px-2 text-center border-r">{b.sick_due}</td>
-                      <td className="py-2.5 px-2 text-center border-r text-rose-600 font-bold">
+                      <td className="py-2.5 px-2 text-center border-r text-rose-600 dark:text-rose-400 font-bold">
                         {b.sick_taken > 0 ? b.sick_taken : "—"}
                       </td>
                       <td className="py-2.5 px-2 text-center border-r font-bold text-foreground">
                         {b.sick_balance}
                       </td>
 
-                      <td className="py-2.5 px-3 text-right">
+                      {/* Paternity / Maternity */}
+                      <td className="py-2.5 px-2 text-center border-r text-muted-foreground">
+                        {b.paternity_balance ?? 7}
+                      </td>
+                      <td className="py-2.5 px-2 text-center border-r text-muted-foreground">
+                        {b.maternity_balance ?? 84}
+                      </td>
+
+                      <td className="py-2.5 px-3 text-right font-sans">
                         <Button
                           variant="ghost"
                           size="sm"
@@ -1206,9 +1847,20 @@ export default function HrDashboard() {
             </Button>
           </div>
 
+          {leaveApplications.length === 0 ? (
+            <div className="rounded-xl border border-dashed bg-card p-10 text-center space-y-2">
+              <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-full bg-muted text-muted-foreground">
+                <FileText className="h-5 w-5" />
+              </div>
+              <p className="text-sm font-semibold text-foreground">No leave applications submitted</p>
+              <p className="text-xs text-muted-foreground max-w-md mx-auto">
+                Create a formal employee leave application to track supervisor approval, HR verification, and automatic statutory balance deduction.
+              </p>
+            </div>
+          ) : (
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {leaveApplications.map((app) => (
-              <div key={app.id} className="rounded-xl border bg-card p-4 space-y-3 shadow-sm hover:border-border/80 hover:shadow-xs transition-all">
+              <div key={app.id} className="rounded-xl border bg-card p-4 space-y-3 shadow-sm hover:border-primary/30 hover:shadow-xs transition-all">
                 <div className="flex items-center justify-between">
                   <span className="font-mono text-xs font-bold text-foreground">{app.application_number}</span>
                   <Badge
@@ -1217,8 +1869,8 @@ export default function HrDashboard() {
                       app.status === "approved"
                         ? "bg-primary/10 text-primary border-primary/20"
                         : app.status === "rejected"
-                        ? "bg-rose-50 text-rose-700 border-rose-300"
-                        : "bg-amber-50 text-amber-700 border-amber-300"
+                        ? "bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-500/30"
+                        : "bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/30"
                     }
                   >
                     {app.status === "approved" ? "Approved" : app.status === "rejected" ? "Rejected" : app.status === "pending_supervisor" ? "Pending Supervisor" : "Pending HR"}
@@ -1241,7 +1893,7 @@ export default function HrDashboard() {
                   </div>
                   <div className="flex justify-between text-[11px]">
                     <span className="text-muted-foreground">Dates:</span>
-                    <span>{new Date(app.start_date).toLocaleDateString("en-GB")} to {new Date(app.end_date).toLocaleDateString("en-GB")}</span>
+                    <span>{formatDate(app.start_date)} to {formatDate(app.end_date)}</span>
                   </div>
                   <div className="pt-1 text-[11px] text-muted-foreground truncate">
                     <strong>Reason:</strong> {app.reason_for_leave}
@@ -1257,13 +1909,13 @@ export default function HrDashboard() {
                         onClick={() => handleApproveLeave(app)}
                         className="gap-1.5 text-xs text-primary border-primary/30 hover:bg-primary/10"
                       >
-                        <CheckCircle2 className="h-3.5 w-3.5" /> Approve & Deduct
+                        <CheckCircle2 className="h-3.5 w-3.5" /> Approve &amp; Deduct
                       </Button>
                       <Button
                         size="sm"
                         variant="outline"
                         onClick={() => handleRejectLeave(app)}
-                        className="gap-1.5 text-xs text-rose-600 border-rose-300 hover:bg-rose-50"
+                        className="gap-1.5 text-xs text-rose-600 dark:text-rose-400 border-rose-500/30 hover:bg-rose-500/10"
                       >
                         <X className="h-3.5 w-3.5" /> Reject
                       </Button>
@@ -1273,7 +1925,7 @@ export default function HrDashboard() {
                       <CheckCircle2 className="h-3.5 w-3.5" /> Authorized
                     </span>
                   ) : (
-                    <span className="text-xs text-rose-600 font-semibold flex items-center gap-1">
+                    <span className="text-xs text-rose-600 dark:text-rose-400 font-semibold flex items-center gap-1">
                       <X className="h-3.5 w-3.5" /> Rejected
                     </span>
                   )}
@@ -1287,10 +1939,11 @@ export default function HrDashboard() {
               </div>
             ))}
           </div>
+          )}
         </TabsContent>
 
         {/* ------------------------------------------------------------- */}
-        {/* TAB 4: PROBATION EVALUATIONS (REPLICA OF IMAGE 4 FORM)        */}
+        {/* TAB 4: PROBATION EVALUATIONS (5-SECTION FORM)                 */}
         {/* ------------------------------------------------------------- */}
         <TabsContent value="probation" className="space-y-4">
           <div className="flex flex-col sm:flex-row items-center justify-between gap-3 bg-card p-3 rounded-xl border">
@@ -1320,9 +1973,20 @@ export default function HrDashboard() {
             </Button>
           </div>
 
+          {probations.length === 0 ? (
+            <div className="rounded-xl border border-dashed bg-card p-10 text-center space-y-2">
+              <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-full bg-muted text-muted-foreground">
+                <Clock className="h-5 w-5" />
+              </div>
+              <p className="text-sm font-semibold text-foreground">No probation evaluations recorded</p>
+              <p className="text-xs text-muted-foreground max-w-md mx-auto">
+                Complete a 5-section probation assessment to confirm permanent appointment, extend probation, and generate a printable HR dossier.
+              </p>
+            </div>
+          ) : (
           <div className="grid gap-3 sm:grid-cols-2">
             {probations.map((prb) => (
-              <div key={prb.id} className="rounded-xl border bg-card p-4 space-y-3 shadow-sm hover:border-border/80 hover:shadow-xs transition-all">
+              <div key={prb.id} className="rounded-xl border bg-card p-4 space-y-3 shadow-sm hover:border-primary/30 hover:shadow-xs transition-all">
                 <div className="flex items-center justify-between">
                   <span className="font-mono text-xs font-bold text-foreground">{prb.evaluation_number}</span>
                   <Badge
@@ -1331,14 +1995,18 @@ export default function HrDashboard() {
                       prb.status === "confirmed_permanent"
                         ? "bg-primary/10 text-primary border-primary/20"
                         : prb.status === "probation_extended"
-                        ? "bg-amber-50 text-amber-700 border-amber-300"
-                        : "bg-blue-50 text-blue-700 border-blue-300"
+                        ? "bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/30"
+                        : prb.status === "contract_terminated"
+                        ? "bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-500/30"
+                        : "bg-blue-500/10 text-blue-700 dark:text-blue-300 border-blue-500/30"
                     }
                   >
                     {prb.status === "confirmed_permanent"
                       ? "Appointment Confirmed (Permanent)"
                       : prb.status === "probation_extended"
                       ? "Probation Extended"
+                      : prb.status === "contract_terminated"
+                      ? "Contract Terminated"
                       : "Under Evaluation"}
                   </Badge>
                 </div>
@@ -1351,11 +2019,11 @@ export default function HrDashboard() {
                 <div className="grid grid-cols-2 gap-2 text-xs bg-muted/20 p-2.5 rounded-lg border">
                   <div>
                     <span className="text-muted-foreground">Start:</span>{" "}
-                    <strong>{new Date(prb.probation_start_date).toLocaleDateString("en-GB")}</strong>
+                    <strong>{formatDate(prb.probation_start_date)}</strong>
                   </div>
                   <div>
                     <span className="text-muted-foreground">End:</span>{" "}
-                    <strong>{new Date(prb.probation_end_date).toLocaleDateString("en-GB")}</strong>
+                    <strong>{formatDate(prb.probation_end_date)}</strong>
                   </div>
                   <div className="col-span-2 pt-1 border-t">
                     <span className="text-muted-foreground">Supervisor Rec:</span>{" "}
@@ -1376,6 +2044,7 @@ export default function HrDashboard() {
               </div>
             ))}
           </div>
+          )}
         </TabsContent>
 
         {/* ------------------------------------------------------------- */}
@@ -1384,7 +2053,7 @@ export default function HrDashboard() {
         <TabsContent value="loans" className="space-y-4">
           <div className="flex flex-col sm:flex-row items-center justify-between gap-3 bg-card p-3 rounded-xl border">
             <div>
-              <h3 className="text-sm font-bold text-foreground">Staff Loan & Salary Advance Applications</h3>
+              <h3 className="text-sm font-bold text-foreground">Staff Loan &amp; Salary Advance Applications</h3>
               <p className="text-xs text-muted-foreground">
                 Formal company salary advances with irrevocable monthly payroll deduction authorization
               </p>
@@ -1406,6 +2075,20 @@ export default function HrDashboard() {
                     payment_disbursement_channel: "mpesa",
                     bank_or_mobile_account: first.mobile_money_no || first.phone,
                   });
+                } else {
+                  setLoanForm({
+                    employee_id: "",
+                    employee_name: "",
+                    department: "Fleet Operations",
+                    designation: "Heavy Commercial Driver",
+                    basic_salary_tzs: 850000,
+                    loan_amount_tzs: 500000,
+                    purpose_of_loan: "",
+                    repayment_period_months: 3,
+                    monthly_deduction_tzs: Math.round(500000 / 3),
+                    payment_disbursement_channel: "mpesa",
+                    bank_or_mobile_account: "+255 ",
+                  });
                 }
                 setLoanModalOpen(true);
               }}
@@ -1415,9 +2098,25 @@ export default function HrDashboard() {
             </Button>
           </div>
 
+          {loans.length === 0 ? (
+            <div className="rounded-xl border border-dashed bg-card p-10 text-center space-y-2">
+              <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-full bg-muted text-muted-foreground">
+                <DollarSign className="h-5 w-5" />
+              </div>
+              <p className="text-sm font-semibold text-foreground">No staff loans or advances recorded</p>
+              <p className="text-xs text-muted-foreground max-w-md mx-auto">
+                Issue staff loans or salary advances with automated monthly payroll deduction tracking and printable authorization agreements.
+              </p>
+            </div>
+          ) : (
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-            {loans.map((ln) => (
-              <div key={ln.id} className="rounded-xl border bg-card p-4 space-y-3 shadow-sm hover:border-border/80 hover:shadow-xs transition-all">
+            {loans.map((ln) => {
+              const repaidPct =
+                ln.loan_amount_tzs > 0
+                  ? Math.min(100, Math.round(((ln.amount_repaid_tzs || 0) / ln.loan_amount_tzs) * 100))
+                  : 0;
+              return (
+              <div key={ln.id} className="rounded-xl border bg-card p-4 space-y-3 shadow-sm hover:border-primary/30 hover:shadow-xs transition-all">
                 <div className="flex items-center justify-between">
                   <span className="font-mono text-xs font-bold text-foreground">{ln.loan_reference}</span>
                   <Badge
@@ -1426,10 +2125,10 @@ export default function HrDashboard() {
                       ln.status === "approved_active"
                         ? "bg-primary/10 text-primary border-primary/20"
                         : ln.status === "fully_repaid"
-                        ? "bg-blue-50 text-blue-700 border-blue-300"
+                        ? "bg-blue-500/10 text-blue-700 dark:text-blue-300 border-blue-500/30"
                         : ln.status === "rejected"
-                        ? "bg-rose-50 text-rose-700 border-rose-300"
-                        : "bg-amber-50 text-amber-700 border-amber-300"
+                        ? "bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-500/30"
+                        : "bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/30"
                     }
                   >
                     {ln.status === "approved_active"
@@ -1450,22 +2149,36 @@ export default function HrDashboard() {
                 <div className="space-y-1.5 text-xs bg-muted/20 p-2.5 rounded-lg border">
                   <div className="flex justify-between">
                     <span className="text-muted-foreground">Loan Amount:</span>
-                    <strong className="text-foreground">TZS {formatMoney(ln.loan_amount_tzs)}</strong>
+                    <strong className="text-foreground">{formatMoney(ln.loan_amount_tzs)}</strong>
                   </div>
                   <div className="flex justify-between">
                     <span className="text-muted-foreground">Monthly Deduction:</span>
-                    <strong className="text-primary">TZS {formatMoney(ln.monthly_deduction_tzs)} / mo</strong>
+                    <strong className="text-primary">{formatMoney(ln.monthly_deduction_tzs)} / mo</strong>
                   </div>
                   <div className="flex justify-between">
                     <span className="text-muted-foreground">Remaining Balance:</span>
-                    <strong className="text-rose-600">TZS {formatMoney(ln.remaining_balance_tzs)}</strong>
+                    <strong className={ln.remaining_balance_tzs === 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}>
+                      {formatMoney(ln.remaining_balance_tzs)}
+                    </strong>
+                  </div>
+                  <div className="pt-1">
+                    <div className="flex justify-between text-[10px] text-muted-foreground mb-1">
+                      <span>Repayment Progress</span>
+                      <span>{repaidPct}%</span>
+                    </div>
+                    <div className="h-1.5 w-full rounded-full bg-muted overflow-hidden">
+                      <div
+                        className="h-full bg-primary transition-all"
+                        style={{ width: `${repaidPct}%` }}
+                      />
+                    </div>
                   </div>
                   <div className="pt-1 text-[11px] text-muted-foreground truncate">
                     <strong>Purpose:</strong> {ln.purpose_of_loan}
                   </div>
                 </div>
 
-                <div className="flex items-center justify-between pt-2 border-t">
+                <div className="flex items-center justify-between gap-2 pt-2 border-t">
                   {ln.status === "pending_approval" ? (
                     <div className="flex items-center gap-1.5">
                       <Button
@@ -1480,11 +2193,23 @@ export default function HrDashboard() {
                         size="sm"
                         variant="outline"
                         onClick={() => handleRejectLoan(ln)}
-                        className="gap-1 text-xs text-rose-600 border-rose-300 hover:bg-rose-50"
+                        className="gap-1 text-xs text-rose-600 dark:text-rose-400 border-rose-500/30 hover:bg-rose-500/10"
                       >
                         <X className="h-3.5 w-3.5" /> Reject
                       </Button>
                     </div>
+                  ) : ln.status === "approved_active" && ln.remaining_balance_tzs > 0 ? (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        setRepayLoanTarget(ln);
+                        setRepayAmount(Math.min(ln.monthly_deduction_tzs || ln.remaining_balance_tzs, ln.remaining_balance_tzs));
+                      }}
+                      className="gap-1 text-xs text-primary border-primary/30 hover:bg-primary/10"
+                    >
+                      <CreditCard className="h-3.5 w-3.5" /> Record Payment
+                    </Button>
                   ) : (
                     <span className="text-[11px] text-muted-foreground">
                       Term: <strong>{ln.repayment_period_months} Months</strong>
@@ -1497,8 +2222,10 @@ export default function HrDashboard() {
                   </Button>
                 </div>
               </div>
-            ))}
+              );
+            })}
           </div>
+          )}
         </TabsContent>
       </Tabs>
 
@@ -1619,6 +2346,53 @@ export default function HrDashboard() {
               </div>
 
               <div className="space-y-1">
+                <Label className="text-xs">Employment Status</Label>
+                <Select
+                  value={employeeForm.status}
+                  onValueChange={(v: any) => setEmployeeForm({ ...employeeForm, status: v })}
+                >
+                  <SelectTrigger className="h-9 text-xs"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="active">Active</SelectItem>
+                    <SelectItem value="probation">Probation</SelectItem>
+                    <SelectItem value="on_leave">On Leave</SelectItem>
+                    <SelectItem value="suspended">Suspended</SelectItem>
+                    <SelectItem value="terminated">Terminated</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+
+              <div className="space-y-1">
+                <Label className="text-xs">Duty Station / Location</Label>
+                <Input
+                  value={employeeForm.location}
+                  onChange={(e) => setEmployeeForm({ ...employeeForm, location: e.target.value })}
+                  placeholder="e.g. Dar-es-salaam / Tunduma / Mwanza"
+                  className="h-9 text-xs"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <Label className="text-xs">Date of Joining</Label>
+                <Input
+                  type="date"
+                  value={employeeForm.date_of_joining}
+                  onChange={(e) => setEmployeeForm({ ...employeeForm, date_of_joining: e.target.value })}
+                  className="h-9 text-xs"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <Label className="text-xs">National ID (NIDA)</Label>
+                <Input
+                  value={employeeForm.nida_number}
+                  onChange={(e) => setEmployeeForm({ ...employeeForm, nida_number: e.target.value })}
+                  placeholder="e.g. 19900101-14110-00001-20"
+                  className="h-9 text-xs font-mono"
+                />
+              </div>
+
+              <div className="space-y-1">
                 <Label className="text-xs">Basic Monthly Salary (TZS)</Label>
                 <Input
                   type="number"
@@ -1626,6 +2400,67 @@ export default function HrDashboard() {
                   onChange={(e) => setEmployeeForm({ ...employeeForm, base_salary_tzs: Number(e.target.value) })}
                   className="h-9 text-xs font-mono font-bold"
                 />
+              </div>
+            </div>
+
+            {/* Salary Disbursement Details */}
+            <div className="rounded-xl border border-border bg-muted/20 p-3.5 space-y-3">
+              <h4 className="text-xs font-bold uppercase text-foreground flex items-center gap-1.5">
+                <Banknote className="h-4 w-4 text-primary" /> Compensation &amp; Payment Account
+              </h4>
+              <div className="grid gap-3 sm:grid-cols-3">
+                <div className="space-y-1">
+                  <Label className="text-[11px]">Payment Method</Label>
+                  <Select
+                    value={employeeForm.payment_method}
+                    onValueChange={(v: any) => setEmployeeForm({ ...employeeForm, payment_method: v })}
+                  >
+                    <SelectTrigger className="h-8 text-xs"><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="bank">Bank Transfer</SelectItem>
+                      <SelectItem value="mpesa">M-Pesa</SelectItem>
+                      <SelectItem value="airtel_money">Airtel Money</SelectItem>
+                      <SelectItem value="cash">Cash</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+
+                {employeeForm.payment_method === "bank" ? (
+                  <>
+                    <div className="space-y-1">
+                      <Label className="text-[11px]">Bank Name</Label>
+                      <Input
+                        value={employeeForm.bank_name}
+                        onChange={(e) => setEmployeeForm({ ...employeeForm, bank_name: e.target.value })}
+                        placeholder="e.g. CRDB Bank / NMB"
+                        className="h-8 text-xs"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label className="text-[11px]">Bank Account No</Label>
+                      <Input
+                        value={employeeForm.bank_account_no}
+                        onChange={(e) => setEmployeeForm({ ...employeeForm, bank_account_no: e.target.value })}
+                        placeholder="Account number"
+                        className="h-8 text-xs font-mono"
+                      />
+                    </div>
+                  </>
+                ) : employeeForm.payment_method !== "cash" ? (
+                  <div className="space-y-1 sm:col-span-2">
+                    <Label className="text-[11px]">Mobile Money Number</Label>
+                    <Input
+                      value={employeeForm.mobile_money_no}
+                      onChange={(e) => setEmployeeForm({ ...employeeForm, mobile_money_no: e.target.value })}
+                      placeholder="+255 7XX XXX XXX"
+                      className="h-8 text-xs font-mono"
+                    />
+                  </div>
+                ) : (
+                  <div className="sm:col-span-2 flex items-end text-[11px] text-muted-foreground pb-1">
+                    Paid via petty cash / payroll voucher on payday.
+                  </div>
+                )}
               </div>
             </div>
 
@@ -1680,10 +2515,10 @@ export default function HrDashboard() {
                       <img src={nok1PhotoPreview} alt="NOK 1" className="h-full w-full object-cover" />
                     ) : editingEmployee?.next_of_kin_1?.photo_url ? (
                       <CoverImage
-                        url={editingEmployee.next_of_kin_1.photo_url}
+                        value={editingEmployee.next_of_kin_1.photo_url}
                         alt="NOK 1"
                         className="h-full w-full object-cover"
-                        fallbackIcon={<User className="h-5 w-5 text-muted-foreground" />}
+                        fallback={<User className="h-5 w-5 text-muted-foreground" />}
                       />
                     ) : (
                       <User className="h-5 w-5 text-muted-foreground" />
@@ -1760,10 +2595,10 @@ export default function HrDashboard() {
                       <img src={nok2PhotoPreview} alt="NOK 2" className="h-full w-full object-cover" />
                     ) : editingEmployee?.next_of_kin_2?.photo_url ? (
                       <CoverImage
-                        url={editingEmployee.next_of_kin_2.photo_url}
+                        value={editingEmployee.next_of_kin_2.photo_url}
                         alt="NOK 2"
                         className="h-full w-full object-cover"
-                        fallbackIcon={<User className="h-5 w-5 text-muted-foreground" />}
+                        fallback={<User className="h-5 w-5 text-muted-foreground" />}
                       />
                     ) : (
                       <User className="h-5 w-5 text-muted-foreground" />
@@ -1972,7 +2807,14 @@ export default function HrDashboard() {
                 <Input
                   type="date"
                   value={leaveAppForm.start_date}
-                  onChange={(e) => setLeaveAppForm({ ...leaveAppForm, start_date: e.target.value })}
+                  onChange={(e) => {
+                    const start = e.target.value;
+                    setLeaveAppForm((prev) => ({
+                      ...prev,
+                      start_date: start,
+                      number_of_days: calcInclusiveDays(start, prev.end_date),
+                    }));
+                  }}
                   className="h-9 text-xs"
                   required
                 />
@@ -1983,7 +2825,14 @@ export default function HrDashboard() {
                 <Input
                   type="date"
                   value={leaveAppForm.end_date}
-                  onChange={(e) => setLeaveAppForm({ ...leaveAppForm, end_date: e.target.value })}
+                  onChange={(e) => {
+                    const end = e.target.value;
+                    setLeaveAppForm((prev) => ({
+                      ...prev,
+                      end_date: end,
+                      number_of_days: calcInclusiveDays(prev.start_date, end),
+                    }));
+                  }}
                   className="h-9 text-xs"
                   required
                 />
@@ -2125,6 +2974,24 @@ export default function HrDashboard() {
                     </SelectContent>
                   </Select>
                 </div>
+                <div>
+                  <Label className="text-[11px]">Probation Start Date</Label>
+                  <Input
+                    type="date"
+                    value={probationForm.probation_start_date}
+                    onChange={(e) => setProbationForm({ ...probationForm, probation_start_date: e.target.value })}
+                    className="h-8 text-xs"
+                  />
+                </div>
+                <div>
+                  <Label className="text-[11px]">Probation End Date</Label>
+                  <Input
+                    type="date"
+                    value={probationForm.probation_end_date}
+                    onChange={(e) => setProbationForm({ ...probationForm, probation_end_date: e.target.value })}
+                    className="h-8 text-xs"
+                  />
+                </div>
               </div>
             </div>
 
@@ -2155,10 +3022,10 @@ export default function HrDashboard() {
 
             {/* Section 3 */}
             <div className="p-3 bg-muted/30 rounded-lg space-y-2 border">
-              <span className="font-bold text-foreground uppercase">Section 3: Supervisor Ratings & Recommendation</span>
+              <span className="font-bold text-foreground uppercase">Section 3: Supervisor Ratings &amp; Recommendation</span>
               <div className="grid gap-2 sm:grid-cols-2">
                 <div>
-                  <Label className="text-[11px]">Job Knowledge & Skills</Label>
+                  <Label className="text-[11px]">Job Knowledge &amp; Skills</Label>
                   <Select value={probationForm.job_knowledge_rating} onValueChange={(v: any) => setProbationForm({ ...probationForm, job_knowledge_rating: v })}>
                     <SelectTrigger className="h-8 text-xs"><SelectValue /></SelectTrigger>
                     <SelectContent>
@@ -2179,18 +3046,64 @@ export default function HrDashboard() {
                     </SelectContent>
                   </Select>
                 </div>
+                <div>
+                  <Label className="text-[11px]">Attendance &amp; Punctuality</Label>
+                  <Select value={probationForm.attendance_rating} onValueChange={(v: any) => setProbationForm({ ...probationForm, attendance_rating: v })}>
+                    <SelectTrigger className="h-8 text-xs"><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="Excellent">Excellent</SelectItem>
+                      <SelectItem value="Satisfactory">Satisfactory</SelectItem>
+                      <SelectItem value="Needs Improvement">Needs Improvement</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div>
+                  <Label className="text-[11px]">Teamwork &amp; Safety Compliance</Label>
+                  <Select value={probationForm.teamwork_rating} onValueChange={(v: any) => setProbationForm({ ...probationForm, teamwork_rating: v })}>
+                    <SelectTrigger className="h-8 text-xs"><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="Excellent">Excellent</SelectItem>
+                      <SelectItem value="Satisfactory">Satisfactory</SelectItem>
+                      <SelectItem value="Needs Improvement">Needs Improvement</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
               </div>
 
-              <div>
-                <Label className="text-[11px]">Recommendation</Label>
-                <Select value={probationForm.recommendation} onValueChange={(v: any) => setProbationForm({ ...probationForm, recommendation: v })}>
-                  <SelectTrigger className="h-8 text-xs font-bold text-primary"><SelectValue /></SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="Confirm Appointment (Permanent)">Confirm Appointment (Permanent)</SelectItem>
-                    <SelectItem value="Extend Probation Period">Extend Probation Period</SelectItem>
-                    <SelectItem value="Terminate Contract">Terminate Contract</SelectItem>
-                  </SelectContent>
-                </Select>
+              <div className="grid gap-2 sm:grid-cols-2">
+                <div>
+                  <Label className="text-[11px]">Recommendation</Label>
+                  <Select value={probationForm.recommendation} onValueChange={(v: any) => setProbationForm({ ...probationForm, recommendation: v })}>
+                    <SelectTrigger className="h-8 text-xs font-bold text-primary"><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="Confirm Appointment (Permanent)">Confirm Appointment (Permanent)</SelectItem>
+                      <SelectItem value="Extend Probation Period">Extend Probation Period</SelectItem>
+                      <SelectItem value="Terminate Contract">Terminate Contract</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                {probationForm.recommendation === "Extend Probation Period" ? (
+                  <div>
+                    <Label className="text-[11px]">Extension Duration (Months)</Label>
+                    <Input
+                      type="number"
+                      min={1}
+                      max={6}
+                      value={probationForm.extension_duration_months}
+                      onChange={(e) => setProbationForm({ ...probationForm, extension_duration_months: Number(e.target.value) })}
+                      className="h-8 text-xs"
+                    />
+                  </div>
+                ) : (
+                  <div>
+                    <Label className="text-[11px]">Supervisor Name</Label>
+                    <Input
+                      value={probationForm.supervisor_name}
+                      onChange={(e) => setProbationForm({ ...probationForm, supervisor_name: e.target.value })}
+                      className="h-8 text-xs"
+                    />
+                  </div>
+                )}
               </div>
 
               <div>
@@ -2204,6 +3117,29 @@ export default function HrDashboard() {
               </div>
             </div>
 
+            {/* Section 4: HR Review */}
+            <div className="p-3 bg-muted/30 rounded-lg space-y-2 border">
+              <span className="font-bold text-foreground uppercase">Section 4: HR Compliance Review</span>
+              <div className="grid gap-2 sm:grid-cols-3">
+                <div>
+                  <Label className="text-[11px]">HR Officer</Label>
+                  <Input
+                    value={probationForm.hr_officer_name}
+                    onChange={(e) => setProbationForm({ ...probationForm, hr_officer_name: e.target.value })}
+                    className="h-8 text-xs"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <Label className="text-[11px]">Compliance Notes</Label>
+                  <Input
+                    value={probationForm.hr_compliance_comments}
+                    onChange={(e) => setProbationForm({ ...probationForm, hr_compliance_comments: e.target.value })}
+                    className="h-8 text-xs"
+                  />
+                </div>
+              </div>
+            </div>
+
             {/* Section 5: CEO Approval */}
             <div className="p-3 bg-muted/30 rounded-lg space-y-2 border">
               <span className="font-bold text-foreground uppercase">Section 5: CEO's Final Decision</span>
@@ -2211,6 +3147,7 @@ export default function HrDashboard() {
                 <Select value={probationForm.ceo_decision} onValueChange={(v: any) => setProbationForm({ ...probationForm, ceo_decision: v })}>
                   <SelectTrigger className="h-8 text-xs font-bold w-[160px]"><SelectValue /></SelectTrigger>
                   <SelectContent>
+                    <SelectItem value="Pending">Pending Management Review</SelectItem>
                     <SelectItem value="Approved">Approved</SelectItem>
                     <SelectItem value="Disapproved">Disapproved</SelectItem>
                   </SelectContent>
@@ -2236,11 +3173,11 @@ export default function HrDashboard() {
       {/* MODAL 5: STAFF LOAN APPLICATION                               */}
       {/* ------------------------------------------------------------- */}
       <Dialog open={loanModalOpen} onOpenChange={setLoanModalOpen}>
-        <DialogContent className="sm:max-w-md">
+        <DialogContent className="sm:max-w-lg max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
               <DollarSign className="h-5 w-5 text-purple-600" />
-              Staff Loan & Salary Advance Application
+              Staff Loan &amp; Salary Advance Application
             </DialogTitle>
             <DialogDescription>
               Disbursement with automatic monthly payroll deduction.
@@ -2248,100 +3185,153 @@ export default function HrDashboard() {
           </DialogHeader>
 
           <form onSubmit={handleSubmitLoan} className="space-y-4 pt-2">
-            {employees.length > 0 && (
+            <div className="grid gap-3 sm:grid-cols-2">
+              {employees.length > 0 && (
+                <div className="space-y-1 sm:col-span-2">
+                  <Label className="text-xs">Quick Select Registered Employee</Label>
+                  <Select
+                    value={loanForm.employee_id}
+                    onValueChange={(val) => {
+                      const emp = employees.find((e) => e.employee_id === val);
+                      if (emp) {
+                        setLoanForm((prev) => ({
+                          ...prev,
+                          employee_id: emp.employee_id,
+                          employee_name: emp.full_name,
+                          department: emp.department,
+                          designation: emp.designation,
+                          basic_salary_tzs: emp.base_salary_tzs,
+                          payment_disbursement_channel: emp.payment_method === "airtel_money" ? "airtel_money" : emp.payment_method === "bank" ? "bank" : emp.payment_method === "cash" ? "cash" : "mpesa",
+                          bank_or_mobile_account: emp.bank_account_no || emp.mobile_money_no || emp.phone,
+                        }));
+                      }
+                    }}
+                  >
+                    <SelectTrigger className="h-9 text-xs"><SelectValue placeholder="Select staff..." /></SelectTrigger>
+                    <SelectContent>
+                      {employees.map((e) => (
+                        <SelectItem key={e.id} value={e.employee_id}>
+                          {e.full_name} ({e.employee_id})
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              )}
+
               <div className="space-y-1">
-                <Label className="text-xs">Quick Select Registered Employee</Label>
+                <Label className="text-xs">Employee Full Name *</Label>
+                <Input
+                  value={loanForm.employee_name}
+                  onChange={(e) => setLoanForm({ ...loanForm, employee_name: e.target.value })}
+                  placeholder="Full name of employee"
+                  className="h-9 text-xs"
+                  required
+                />
+              </div>
+
+              <div className="space-y-1">
+                <Label className="text-xs">Basic Salary (TZS)</Label>
+                <Input
+                  type="number"
+                  min={0}
+                  value={loanForm.basic_salary_tzs}
+                  onChange={(e) => setLoanForm({ ...loanForm, basic_salary_tzs: Number(e.target.value) })}
+                  className="h-9 text-xs font-mono"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <Label className="text-xs">Loan Amount (TZS) *</Label>
+                <Input
+                  type="number"
+                  min={1000}
+                  value={loanForm.loan_amount_tzs}
+                  onChange={(e) => setLoanForm({ ...loanForm, loan_amount_tzs: Number(e.target.value) })}
+                  className="h-9 text-xs font-mono font-bold"
+                  required
+                />
+              </div>
+
+              <div className="space-y-1">
+                <Label className="text-xs">Repayment Term (Months)</Label>
                 <Select
-                  value={loanForm.employee_id}
-                  onValueChange={(val) => {
-                    const emp = employees.find((e) => e.employee_id === val);
-                    if (emp) {
-                      setLoanForm((prev) => ({
-                        ...prev,
-                        employee_id: emp.employee_id,
-                        employee_name: emp.full_name,
-                        department: emp.department,
-                        designation: emp.designation,
-                        basic_salary_tzs: emp.base_salary_tzs,
-                        bank_or_mobile_account: emp.mobile_money_no || emp.phone,
-                      }));
-                    }
-                  }}
+                  value={String(loanForm.repayment_period_months)}
+                  onValueChange={(v) => setLoanForm({ ...loanForm, repayment_period_months: Number(v) })}
                 >
-                  <SelectTrigger className="h-9 text-xs"><SelectValue placeholder="Select staff..." /></SelectTrigger>
+                  <SelectTrigger className="h-9 text-xs"><SelectValue /></SelectTrigger>
                   <SelectContent>
-                    {employees.map((e) => (
-                      <SelectItem key={e.id} value={e.employee_id}>
-                        {e.full_name} ({e.employee_id})
-                      </SelectItem>
-                    ))}
+                    <SelectItem value="1">1 Month (Next Payroll)</SelectItem>
+                    <SelectItem value="2">2 Months</SelectItem>
+                    <SelectItem value="3">3 Months</SelectItem>
+                    <SelectItem value="6">6 Months</SelectItem>
+                    <SelectItem value="12">12 Months</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
-            )}
 
-            <div className="space-y-1">
-              <Label className="text-xs">Employee Full Name *</Label>
-              <Input
-                value={loanForm.employee_name}
-                onChange={(e) => setLoanForm({ ...loanForm, employee_name: e.target.value })}
-                placeholder="Full name of employee"
-                className="h-9 text-xs"
-                required
-              />
-            </div>
+              <div className="space-y-1">
+                <Label className="text-xs">Disbursement Channel</Label>
+                <Select
+                  value={loanForm.payment_disbursement_channel}
+                  onValueChange={(v: any) => setLoanForm({ ...loanForm, payment_disbursement_channel: v })}
+                >
+                  <SelectTrigger className="h-9 text-xs"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="mpesa">M-Pesa</SelectItem>
+                    <SelectItem value="airtel_money">Airtel Money</SelectItem>
+                    <SelectItem value="bank">Bank Transfer</SelectItem>
+                    <SelectItem value="cash">Petty Cash</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
 
-            <div className="space-y-2">
-              <Label className="text-xs">Loan Amount (TZS)</Label>
-              <Input
-                type="number"
-                value={loanForm.loan_amount_tzs}
-                onChange={(e) => setLoanForm({ ...loanForm, loan_amount_tzs: Number(e.target.value) })}
-                className="h-9 text-xs font-mono font-bold"
-                required
-              />
-            </div>
+              <div className="space-y-1">
+                <Label className="text-xs">Account / Mobile Number</Label>
+                <Input
+                  value={loanForm.bank_or_mobile_account}
+                  onChange={(e) => setLoanForm({ ...loanForm, bank_or_mobile_account: e.target.value })}
+                  placeholder="+255 7XX... or Bank Account"
+                  className="h-9 text-xs font-mono"
+                />
+              </div>
 
-            <div className="space-y-2">
-              <Label className="text-xs">Repayment Term (Months)</Label>
-              <Select
-                value={String(loanForm.repayment_period_months)}
-                onValueChange={(v) => setLoanForm({ ...loanForm, repayment_period_months: Number(v) })}
-              >
-                <SelectTrigger className="h-9 text-xs"><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="1">1 Month (Next Payroll)</SelectItem>
-                  <SelectItem value="2">2 Months</SelectItem>
-                  <SelectItem value="3">3 Months</SelectItem>
-                  <SelectItem value="6">6 Months</SelectItem>
-                  <SelectItem value="12">12 Months</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-
-            <div className="space-y-2">
-              <Label className="text-xs">Purpose of Loan</Label>
-              <Input
-                value={loanForm.purpose_of_loan}
-                onChange={(e) => setLoanForm({ ...loanForm, purpose_of_loan: e.target.value })}
-                placeholder="e.g. School fees advance / Family medical emergency"
-                className="h-9 text-xs"
-                required
-              />
-            </div>
-
-            <div className="p-3 bg-muted/40 rounded-lg text-xs space-y-1">
-              <div className="flex justify-between">
-                <span className="text-muted-foreground">Monthly Salary Deduction:</span>
-                <strong className="text-primary font-mono">
-                  TZS {formatMoney(Math.round(loanForm.loan_amount_tzs / (loanForm.repayment_period_months || 1)))} / mo
-                </strong>
+              <div className="space-y-1 sm:col-span-2">
+                <Label className="text-xs">Purpose of Loan *</Label>
+                <Input
+                  value={loanForm.purpose_of_loan}
+                  onChange={(e) => setLoanForm({ ...loanForm, purpose_of_loan: e.target.value })}
+                  placeholder="e.g. School fees advance / Family medical emergency"
+                  className="h-9 text-xs"
+                  required
+                />
               </div>
             </div>
 
+            {(() => {
+              const monthly = Math.round(loanForm.loan_amount_tzs / (loanForm.repayment_period_months || 1));
+              const ratioPct = loanForm.basic_salary_tzs > 0 ? Math.round((monthly / loanForm.basic_salary_tzs) * 100) : 0;
+              return (
+                <div className="p-3 bg-muted/40 rounded-lg text-xs space-y-1.5 border">
+                  <div className="flex justify-between">
+                    <span className="text-muted-foreground">Monthly Salary Deduction:</span>
+                    <strong className="text-primary font-mono">{formatMoney(monthly)} / mo</strong>
+                  </div>
+                  {loanForm.basic_salary_tzs > 0 && (
+                    <div className="flex justify-between items-center">
+                      <span className="text-muted-foreground">Deduction-to-Salary Ratio:</span>
+                      <span className={ratioPct > 33 ? "font-bold text-amber-600 dark:text-amber-400" : "font-semibold text-foreground"}>
+                        {ratioPct}% of basic salary {ratioPct > 33 ? "(Exceeds 33% guideline)" : ""}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+
             <DialogFooter>
               <Button type="button" variant="outline" onClick={() => setLoanModalOpen(false)}>Cancel</Button>
-              <Button type="submit">Activate Loan & Deduction</Button>
+              <Button type="submit">Activate Loan &amp; Deduction</Button>
             </DialogFooter>
           </form>
         </DialogContent>
@@ -2354,13 +3344,22 @@ export default function HrDashboard() {
         <Dialog open={Boolean(viewEmployee)} onOpenChange={() => setViewEmployee(null)}>
           <DialogContent className="sm:max-w-lg max-h-[90vh] overflow-y-auto">
             <DialogHeader>
-              <DialogTitle className="flex items-center gap-2">
-                <UserCheck className="h-5 w-5 text-primary" />
-                Staff Dossier: {viewEmployee.full_name}
-              </DialogTitle>
-              <DialogDescription>
-                Employee ID: {viewEmployee.employee_id} • {viewEmployee.department}
-              </DialogDescription>
+              <div className="flex items-center gap-3">
+                <div className="h-11 w-11 rounded-full bg-primary/10 text-primary font-bold text-sm flex items-center justify-center shrink-0 border border-primary/20">
+                  {initials(viewEmployee.full_name)}
+                </div>
+                <div className="min-w-0 flex-1">
+                  <DialogTitle className="flex items-center gap-2 flex-wrap">
+                    <span>{viewEmployee.full_name}</span>
+                    <Badge variant="outline" className="capitalize text-[10px]">
+                      {viewEmployee.status.replace("_", " ")}
+                    </Badge>
+                  </DialogTitle>
+                  <DialogDescription>
+                    {viewEmployee.employee_id} • {viewEmployee.department} • Joined {formatDate(viewEmployee.date_of_joining)}
+                  </DialogDescription>
+                </div>
+              </div>
             </DialogHeader>
 
             <div className="space-y-3.5 pt-2 text-xs">
@@ -2371,15 +3370,15 @@ export default function HrDashboard() {
                 </div>
                 <div>
                   <span className="text-muted-foreground text-[11px] block">Primary Phone:</span>
-                  <div className="font-bold text-primary text-sm flex items-center gap-1">
+                  <a href={`tel:${viewEmployee.phone}`} className="font-bold text-primary text-sm flex items-center gap-1 hover:underline">
                     <Phone className="h-3 w-3" />
                     {viewEmployee.phone}
-                  </div>
+                  </a>
                 </div>
                 {viewEmployee.email && (
                   <div>
                     <span className="text-muted-foreground text-[11px] block">Email Address:</span>
-                    <div className="font-medium text-foreground">{viewEmployee.email}</div>
+                    <div className="font-medium text-foreground truncate">{viewEmployee.email}</div>
                   </div>
                 )}
                 {viewEmployee.nida_number && (
@@ -2406,13 +3405,13 @@ export default function HrDashboard() {
                       <span className="text-muted-foreground text-[11px] block">Account / Number:</span>
                       <div className="font-mono text-foreground">
                         {viewEmployee.bank_account_no || viewEmployee.mobile_money_no || "—"}
-                        {viewEmployee.bank_name ? ` (${viewEmployee.bank_name})` : ""}
+                        {viewEmployee.bank_name && viewEmployee.payment_method === "bank" ? ` (${viewEmployee.bank_name})` : ""}
                       </div>
                     </div>
                   </div>
                 )}
                 <div className="col-span-2 pt-2 border-t">
-                  <span className="text-muted-foreground text-[11px] block">Permanent Residence & Location:</span>
+                  <span className="text-muted-foreground text-[11px] block">Permanent Residence &amp; Location:</span>
                   <div className="font-medium text-foreground flex items-start gap-1.5 mt-0.5">
                     <MapPin className="h-3.5 w-3.5 text-muted-foreground shrink-0 mt-0.5" />
                     <span>{viewEmployee.residential_address || viewEmployee.location || "Not specified"}</span>
@@ -2426,10 +3425,14 @@ export default function HrDashboard() {
                   <div className="h-14 w-14 shrink-0 rounded-lg overflow-hidden border bg-muted">
                     {viewEmployee.next_of_kin_1?.photo_url ? (
                       <CoverImage
-                        url={viewEmployee.next_of_kin_1.photo_url}
+                        value={viewEmployee.next_of_kin_1.photo_url}
                         alt={viewEmployee.next_of_kin_1.name}
                         className="h-full w-full object-cover"
-                        fallbackIcon={<User className="h-6 w-6 text-muted-foreground" />}
+                        fallback={
+                          <div className="h-full w-full flex items-center justify-center text-muted-foreground">
+                            <User className="h-6 w-6" />
+                          </div>
+                        }
                       />
                     ) : (
                       <div className="h-full w-full flex items-center justify-center text-muted-foreground">
@@ -2440,7 +3443,14 @@ export default function HrDashboard() {
                   <div className="min-w-0 flex-1">
                     <span className="font-bold text-foreground text-xs uppercase block">Next of Kin 1 (Primary)</span>
                     <div className="font-semibold text-foreground text-sm">{viewEmployee.next_of_kin_1?.name} ({viewEmployee.next_of_kin_1?.relation})</div>
-                    <div className="text-muted-foreground text-[11px] mt-0.5">Phone: {viewEmployee.next_of_kin_1?.phone || "—"}</div>
+                    <div className="text-muted-foreground text-[11px] mt-0.5">
+                      Phone:{" "}
+                      {viewEmployee.next_of_kin_1?.phone ? (
+                        <a href={`tel:${viewEmployee.next_of_kin_1.phone}`} className="text-primary hover:underline font-medium">
+                          {viewEmployee.next_of_kin_1.phone}
+                        </a>
+                      ) : "—"}
+                    </div>
                     <div className="text-muted-foreground text-[11px]">Address: {viewEmployee.next_of_kin_1?.address || "—"}</div>
                   </div>
                 </div>
@@ -2453,10 +3463,14 @@ export default function HrDashboard() {
                     <div className="h-14 w-14 shrink-0 rounded-lg overflow-hidden border bg-muted">
                       {viewEmployee.next_of_kin_2?.photo_url ? (
                         <CoverImage
-                          url={viewEmployee.next_of_kin_2.photo_url}
+                          value={viewEmployee.next_of_kin_2.photo_url}
                           alt={viewEmployee.next_of_kin_2.name}
                           className="h-full w-full object-cover"
-                          fallbackIcon={<User className="h-6 w-6 text-muted-foreground" />}
+                          fallback={
+                            <div className="h-full w-full flex items-center justify-center text-muted-foreground">
+                              <User className="h-6 w-6" />
+                            </div>
+                          }
                         />
                       ) : (
                         <div className="h-full w-full flex items-center justify-center text-muted-foreground">
@@ -2467,7 +3481,14 @@ export default function HrDashboard() {
                     <div className="min-w-0 flex-1">
                       <span className="font-bold text-muted-foreground text-xs uppercase block">Next of Kin 2 (Secondary)</span>
                       <div className="font-semibold text-foreground text-sm">{viewEmployee.next_of_kin_2.name} ({viewEmployee.next_of_kin_2.relation})</div>
-                      <div className="text-muted-foreground text-[11px] mt-0.5">Phone: {viewEmployee.next_of_kin_2.phone || "—"}</div>
+                      <div className="text-muted-foreground text-[11px] mt-0.5">
+                        Phone:{" "}
+                        {viewEmployee.next_of_kin_2.phone ? (
+                          <a href={`tel:${viewEmployee.next_of_kin_2.phone}`} className="text-primary hover:underline font-medium">
+                            {viewEmployee.next_of_kin_2.phone}
+                          </a>
+                        ) : "—"}
+                      </div>
                       <div className="text-muted-foreground text-[11px]">Address: {viewEmployee.next_of_kin_2.address || "—"}</div>
                     </div>
                   </div>
@@ -2494,6 +3515,57 @@ export default function HrDashboard() {
           </DialogContent>
         </Dialog>
       )}
+
+      {/* Record Loan Repayment Dialog */}
+      <Dialog open={Boolean(repayLoanTarget)} onOpenChange={(v) => !v && setRepayLoanTarget(null)}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <CreditCard className="h-5 w-5 text-primary" />
+              Record Loan Repayment
+            </DialogTitle>
+            <DialogDescription>
+              {repayLoanTarget?.loan_reference} • {repayLoanTarget?.employee_name} (Remaining:{" "}
+              {formatMoney(repayLoanTarget?.remaining_balance_tzs)})
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleRecordLoanRepayment} className="space-y-4 pt-2">
+            <div className="space-y-1.5">
+              <Label className="text-xs">Repayment Amount (TZS)</Label>
+              <Input
+                type="number"
+                min={1000}
+                max={repayLoanTarget?.remaining_balance_tzs || undefined}
+                value={repayAmount}
+                onChange={(e) => setRepayAmount(Number(e.target.value))}
+                className="h-9 text-xs font-mono font-bold"
+                required
+              />
+            </div>
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => setRepayLoanTarget(null)}>
+                Cancel
+              </Button>
+              <Button type="submit">Apply Repayment</Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Delete Employee Confirmation Dialog */}
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        onOpenChange={(v) => !v && setDeleteTarget(null)}
+        title={`Remove ${deleteTarget?.full_name || "Employee"}?`}
+        description="This removes the employee from the HR Staff Register and clears their statutory leave balance row."
+        confirmLabel="Remove Employee"
+        onConfirm={() => {
+          if (!deleteTarget) return;
+          deleteHrEmployee(orgId, deleteTarget.id);
+          loadData();
+          toast.success("Employee removed from HR directory");
+        }}
+      />
     </div>
   );
 }

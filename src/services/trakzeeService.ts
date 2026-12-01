@@ -1123,6 +1123,7 @@ export async function directClientSyncTrakzeeAlerts(
         for (const tVehicle of liveVehicles) {
           const rawPlate = String(tVehicle.Vehicle_No || tVehicle.Vehicle_Name || "").trim();
           const normPlate = normalizePlate(rawPlate);
+          const imei = String(tVehicle.imei || tVehicle.Imeino || "").trim();
           const match = machines.find((m: any) => {
             if (imei && m.telematics_imei && normalizePlate(m.telematics_imei) === normalizePlate(imei)) return true;
             if (normPlate && m.plate_number && normalizePlate(m.plate_number) === normPlate) return true;

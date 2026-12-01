@@ -35,7 +35,7 @@ const NavLink = forwardRef<HTMLAnchorElement, NavLinkCompatProps>(
             } else {
               const currentParams = new URLSearchParams(location.search);
               const currentTab = currentParams.get("tab");
-              actuallyActive = !currentTab || currentTab === "employees";
+              actuallyActive = !currentTab || currentTab === "overview";
             }
           }
           return cn(className, actuallyActive && activeClassName, isPending && pendingClassName);

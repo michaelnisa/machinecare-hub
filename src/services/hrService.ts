@@ -890,9 +890,10 @@ export function saveHrEmployee(orgId: string, emp: HrEmployee): void {
   }
   localStorage.setItem(`mc_hr_employees_${orgId || "default"}`, JSON.stringify(updated));
 
-  // Sync with leave balances if new employee
+  // Sync with leave balances (create for new employee or update metadata on edit)
   const leaves = getLeaveBalances(orgId);
-  if (!leaves.some((l) => l.employee_id === emp.employee_id)) {
+  const existingIdx = leaves.findIndex((l) => l.employee_id === emp.employee_id);
+  if (existingIdx < 0) {
     const newLeave: LeaveBalanceRecord = {
       id: `lb-${emp.employee_id.toLowerCase()}`,
       employee_id: emp.employee_id,
@@ -917,13 +918,39 @@ export function saveHrEmployee(orgId: string, emp: HrEmployee): void {
       maternity_balance: 84,
     };
     saveLeaveBalance(orgId, newLeave);
+  } else {
+    const existing = leaves[existingIdx];
+    if (
+      existing.employee_name !== emp.full_name ||
+      existing.job_name !== emp.designation ||
+      existing.location_name !== (emp.location || "Dar-es-salaam")
+    ) {
+      saveLeaveBalance(orgId, {
+        ...existing,
+        employee_name: emp.full_name,
+        job_name: emp.designation,
+        location_name: emp.location || "Dar-es-salaam",
+      });
+    }
   }
 }
 
 export function deleteHrEmployee(orgId: string, id: string): void {
   const current = getHrEmployees(orgId);
+  const target = current.find((e) => e.id === id || e.employee_id === id);
   const filtered = current.filter((e) => e.id !== id && e.employee_id !== id);
   localStorage.setItem(`mc_hr_employees_${orgId || "default"}`, JSON.stringify(filtered));
+
+  // Keep leave matrix synchronized when an employee is removed
+  if (target) {
+    const leaves = getLeaveBalances(orgId);
+    const updatedLeaves = leaves.filter(
+      (b) => b.employee_id !== target.employee_id && b.id !== `lb-${target.employee_id.toLowerCase()}`
+    );
+    if (updatedLeaves.length !== leaves.length) {
+      localStorage.setItem(`mc_hr_leaves_${orgId || "default"}`, JSON.stringify(updatedLeaves));
+    }
+  }
 }
 
 export function getLeaveBalances(orgId: string): LeaveBalanceRecord[] {
@@ -1067,6 +1094,7 @@ export function getLeaveApplications(orgId: string): LeaveApplication[] {
 export function saveLeaveApplication(orgId: string, app: LeaveApplication): void {
   const current = getLeaveApplications(orgId);
   const idx = current.findIndex((a) => a.id === app.id);
+  const previousStatus = idx >= 0 ? current[idx].status : null;
   let updated: LeaveApplication[];
   if (idx >= 0) {
     updated = [...current];
@@ -1076,8 +1104,8 @@ export function saveLeaveApplication(orgId: string, app: LeaveApplication): void
   }
   localStorage.setItem(`mc_hr_leave_apps_${orgId || "default"}`, JSON.stringify(updated));
 
-  // If approved by HR, deduct from leave balances
-  if (app.status === "approved") {
+  // If transitioning to approved, deduct from statutory leave balances once
+  if (app.status === "approved" && previousStatus !== "approved") {
     const balances = getLeaveBalances(orgId);
     const bIdx = balances.findIndex((b) => b.employee_id === app.employee_id || b.employee_name.toLowerCase() === app.employee_name.toLowerCase());
     if (bIdx >= 0) {
@@ -1091,6 +1119,12 @@ export function saveLeaveApplication(orgId: string, app: LeaveApplication): void
       } else if (app.leave_type === "Sick leave") {
         b.sick_taken = (b.sick_taken || 0) + app.number_of_days;
         b.sick_balance = Math.max(0, b.sick_due - b.sick_taken);
+      } else if (app.leave_type === "Paternity leave") {
+        b.paternity_taken = (b.paternity_taken || 0) + app.number_of_days;
+        b.paternity_balance = Math.max(0, b.paternity_due - b.paternity_taken);
+      } else if (app.leave_type === "Maternity leave") {
+        b.maternity_taken = (b.maternity_taken || 0) + app.number_of_days;
+        b.maternity_balance = Math.max(0, b.maternity_due - b.maternity_taken);
       }
       saveLeaveBalance(orgId, b);
     }
