@@ -773,14 +773,14 @@ function InviteDialog({
   isFleetMode?: boolean;
 }) {
   const { profile, organisation } = useAuth();
+  const initialDefaultRole: Role = isFleetMode ? "viewer" : "technician";
+  const initialDefaultDept = isFleetMode ? "Fleet Operations & Dispatch" : "Maintenance & Engineering";
   const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState("");
-  const [position, setPosition] = useState(getDefaultPositionForRole("technician", isFleetMode));
+  const [position, setPosition] = useState(getDefaultPositionForRole(initialDefaultRole, isFleetMode));
   const [positionTouched, setPositionTouched] = useState(false);
-  const [role, setRole] = useState<Role>("technician");
-  const [department, setDepartment] = useState(
-    isFleetMode ? "Fleet Operations & Dispatch" : "Maintenance & Engineering"
-  );
+  const [role, setRole] = useState<Role>(initialDefaultRole);
+  const [department, setDepartment] = useState(initialDefaultDept);
   const [provisionMode, setProvisionMode] = useState<"direct_password" | "invite_link">("direct_password");
   const [initialPassword, setInitialPassword] = useState("Logistix@2026");
   const [showInitialPassword, setShowInitialPassword] = useState(true);
@@ -789,6 +789,7 @@ function InviteDialog({
   const [submitting, setSubmitting] = useState(false);
   const [createdResult, setCreatedResult] = useState<{
     directCreated?: boolean;
+    emailConfirmed?: boolean;
     email: string;
     password?: string;
     role: string;
@@ -808,10 +809,10 @@ function InviteDialog({
   const reset = () => {
     setFullName("");
     setEmail("");
-    setRole("technician");
-    setPosition(getDefaultPositionForRole("technician", isFleetMode));
+    setRole(initialDefaultRole);
+    setPosition(getDefaultPositionForRole(initialDefaultRole, isFleetMode));
     setPositionTouched(false);
-    setDepartment(isFleetMode ? "Fleet Operations & Dispatch" : "Maintenance & Engineering");
+    setDepartment(initialDefaultDept);
     setProvisionMode("direct_password");
     setInitialPassword("Logistix@2026");
     setShowInitialPassword(true);
@@ -838,6 +839,36 @@ function InviteDialog({
       setDepartment(isFleetMode ? "Fleet Operations & Dispatch" : "Production & Operations");
     } else if (newRole === "manager") {
       setDepartment(isFleetMode ? "Executive Management" : "Management & Leadership");
+    }
+  };
+
+  const handleDepartmentChange = (nextDept: string) => {
+    setDepartment(nextDept);
+    const lower = nextDept.toLowerCase();
+    if (lower.includes("human resource") || lower === "hr") {
+      setRole("hr");
+      if (!positionTouched) setPosition("HR Manager");
+    } else if (lower.includes("finance") || lower.includes("account")) {
+      setRole("accountant");
+      if (!positionTouched) setPosition(isFleetMode ? "Fleet Financial Controller" : "Senior Accountant");
+    } else if (lower.includes("dispatch") || lower.includes("fleet operation")) {
+      if (role !== "manager") setRole("viewer");
+      if (!positionTouched) setPosition("Fleet Dispatcher");
+    } else if (lower.includes("workshop") || lower.includes("maintenance")) {
+      if (role !== "engineer" && role !== "technician") setRole("technician");
+      if (!positionTouched) setPosition(role === "engineer" ? "Workshop Superintendent" : "Commercial Mechanic");
+    } else if (lower.includes("stores") || lower.includes("spare part")) {
+      if (role !== "manager") setRole("technician");
+      if (!positionTouched) setPosition("Stores & Spares Controller");
+    } else if (lower.includes("procurement") || lower.includes("sourcing")) {
+      if (role !== "manager") setRole("engineer");
+      if (!positionTouched) setPosition("Procurement Officer");
+    } else if (lower.includes("safety") || lower.includes("journey")) {
+      if (role !== "manager") setRole("engineer");
+      if (!positionTouched) setPosition("Safety & Journey Officer");
+    } else if (lower.includes("executive") || lower.includes("management")) {
+      setRole("manager");
+      if (!positionTouched) setPosition(isFleetMode ? "Fleet Operations Manager" : "Operations Manager");
     }
   };
 
@@ -895,6 +926,7 @@ function InviteDialog({
 
         setCreatedResult({
           directCreated: true,
+          emailConfirmed: res.emailConfirmed,
           email: res.email,
           password: res.password,
           role: res.role,
@@ -1170,15 +1202,37 @@ function InviteDialog({
                 <div className="rounded-lg border border-border bg-background/80 p-3 space-y-1 text-[11px] text-muted-foreground">
                   <div className="font-semibold text-foreground">Steps for Member Sign-In &amp; Testing:</div>
                   <ol className="list-decimal list-inside space-y-0.5">
-                    <li>Open <span className="font-mono text-foreground">{window.location.origin}/login</span> (use an Incognito window to test without signing out).</li>
+                    {createdResult.emailConfirmed === false && (
+                      <li className="text-amber-700 dark:text-amber-300 font-medium">
+                        Ask {createdResult.email} to click the one-time verification link in their email Inbox/Spam first (required on other devices/Incognito until the Edge Function is deployed).
+                      </li>
+                    )}
+                    <li>Open <span className="font-mono text-foreground">{window.location.origin}/login</span>.</li>
                     <li>Enter email <span className="font-mono text-foreground">{createdResult.email}</span> and temporary password <span className="font-mono text-foreground">{createdResult.password}</span>.</li>
-                    <li>Click Login — they will be prompted immediately to set their personal permanent password.</li>
+                    <li>Click Login to access their assigned {createdResult.department || "department"} workspace.</li>
                   </ol>
                 </div>
 
                 {createdResult.warning && (
-                  <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-2.5 text-[11px] text-amber-900 dark:text-amber-200">
-                    {createdResult.warning}
+                  <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-2.5 space-y-2 text-[11px] text-amber-900 dark:text-amber-200">
+                    <div>{createdResult.warning}</div>
+                    {createdResult.inviteLink && (
+                      <div className="flex items-center gap-1.5">
+                        <Input value={createdResult.inviteLink} readOnly className="h-7 bg-background text-[11px] font-mono text-foreground" />
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className="h-7 px-2 text-[11px] shrink-0"
+                          onClick={() => {
+                            navigator.clipboard.writeText(createdResult.inviteLink!);
+                            toast.success("Backup invite link copied");
+                          }}
+                        >
+                          <Copy className="h-3 w-3 mr-1" /> Copy Link
+                        </Button>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
@@ -1418,7 +1472,7 @@ function InviteDialog({
               <select
                 id="invite_department"
                 value={department}
-                onChange={(e) => setDepartment(e.target.value)}
+                onChange={(e) => handleDepartmentChange(e.target.value)}
                 className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
               >
                 {isFleetMode ? (
@@ -1658,6 +1712,7 @@ function EditMemberDialog({
                 <option value="Workshop & Maintenance">Workshop &amp; Maintenance</option>
                 <option value="Maintenance & Engineering">Maintenance &amp; Engineering</option>
                 <option value="Stores & Spare Parts">Stores &amp; Spare Parts</option>
+                <option value="Procurement & Sourcing">Procurement &amp; Sourcing</option>
                 <option value="Safety & Journey Management">Safety &amp; Journey Management</option>
                 <option value="Executive Management">Executive Management</option>
                 <option value="Operations">Operations</option>

@@ -3,6 +3,7 @@ import { NavLink } from "@/components/NavLink";
 import { useAuth } from "@/contexts/AuthContext";
 import { useIndustry } from "@/hooks/useIndustry";
 import { useUserRole } from "@/hooks/useUserRole";
+import { resolveDepartmentScope } from "@/core/permissions/usePermissions";
 import { isPlatformAdmin } from "@/lib/admin";
 import { isEnterpriseFleet } from "@/lib/fleetTiers";
 import { isLogistixwareAccount } from "@/services/customerService";
@@ -631,20 +632,36 @@ export function Sidebar() {
   );
 
   const dept = (profile?.department || (user?.user_metadata?.department as string) || "").toLowerCase().trim();
-  const isSafetyDept = dept === "safety";
-  const isHrRole = (isHr || role === "hr" || dept === "hr" || dept.includes("human resource")) && !isAdmin && !isOwner;
-  const isAccountantRole = (isAccountant || role === "accountant" || dept === "finance" || dept === "accounting" || dept.includes("account")) && !isAdmin && !isOwner && !isHrRole;
-  const isTechnicianRole = (role === "technician" || dept === "workshop" || dept === "mechanic") && !isAdmin && !isOwner && !isManager && !isHrRole && !isAccountantRole;
-  const isStoresRole = (dept === "stores" || dept === "inventory" || dept.includes("spare part") || dept.includes("store")) && !isAdmin && !isOwner && !isManager && !isHrRole && !isAccountantRole;
-  const isDispatcherRole = (role === "viewer" || dept === "dispatch" || dept === "fleet operations & dispatch" || dept.includes("dispatch") || (dept === "fleet" && role !== "manager" && role !== "owner")) && !isAdmin && !isOwner && !isManager && !isHrRole && !isAccountantRole;
+  const isFleetMode = isFleet || organisation?.industry_profile === "fleet_logistics";
+  const deptScope = resolveDepartmentScope({
+    role,
+    department: dept,
+    isOwner,
+    isManager,
+    isAdmin,
+  });
+  const isSafetyDept = deptScope === "safety";
+  const isHrRole = deptScope === "hr";
+  const isAccountantRole = deptScope === "finance";
+  const isStoresRole = deptScope === "stores";
+  const isProcurementRole = deptScope === "procurement";
+  const isDispatcherRole = deptScope === "fleet_operations";
+  const isTechnicianRole = deptScope === "workshop";
 
   const safetyDeptGroups: NavGroup[] = useMemo(
     () => [
       {
         id: "safety-overview",
-        label: "Safety Overview",
+        label: isFleetMode ? "Safety & Journey Management" : "Safety Overview",
         items: [
           { to: "/safety", label: "Safety Dashboard", icon: ShieldAlert },
+          ...(isFleetMode
+            ? [
+                { to: "/fleet/inspections", label: "Pre-Trip Inspections", icon: CheckCircle2 },
+                { to: "/fleet/live-map", label: "Live Telematics & GPS", icon: MapPin },
+                { to: "/fleet/truck-alerts", label: "Truck Alerts Report", icon: AlertTriangle },
+              ]
+            : []),
           { to: "/safety/supervisor-radar", label: "Supervisor Radar", icon: MapPin },
           { to: "/safety/live-tv", label: "Safety Live TV", icon: Tv },
           { to: "/notifications", label: t.nav.notifications, icon: Bell },
@@ -687,7 +704,7 @@ export function Sidebar() {
         ],
       },
     ],
-    [t, isAdmin],
+    [t, isAdmin, isFleetMode],
   );
 
   const hrRoleGroups: NavGroup[] = useMemo(
@@ -798,7 +815,7 @@ export function Sidebar() {
       },
       {
         id: "tech-workshop",
-        label: "Workshop Operations",
+        label: "Workshop & Maintenance",
         items: [
           { to: "/work-orders", label: "Job Cards & Repairs", icon: ClipboardList },
           { to: "/fault-reports", label: "Defects & Fault Reports", icon: AlertTriangle },
@@ -806,6 +823,7 @@ export function Sidebar() {
           { to: "/maintenance/calendar", label: "Maintenance Calendar", icon: Calendar },
           { to: "/checklist-templates", label: "Inspection Checklists", icon: ClipboardCheck },
           { to: "/fleet/tyres", label: "Tyre & Axle Matrix", icon: CircleDot },
+          { to: "/fleet/vehicles?tab=plant", label: "Plant & Auxiliary Assets", icon: Factory },
           { to: "/fleet/technicians", label: "Technicians & Rosters", icon: UserCog },
         ],
       },
@@ -844,12 +862,49 @@ export function Sidebar() {
         label: "Fleet Operations & Dispatch",
         items: [
           { to: "/fleet/vehicles", label: "Vehicles & Assets", icon: Truck },
+          { to: "/fleet/drivers", label: "Drivers & Roster", icon: Contact },
           { to: "/fleet/live-map", label: "Live Telematics & GPS", icon: MapPin },
           { to: "/fleet/truck-alerts", label: "Truck Alerts Report", icon: AlertTriangle },
           { to: "/fleet/trips", label: "Trips & Dispatch", icon: Route },
           { to: "/fuel", label: "Fuel & Bowser Logs", icon: Fuel },
           { to: "/fleet/inspections", label: "Pre-Trip Inspections", icon: CheckCircle2 },
+          { to: "/fault-reports", label: "Fault Reports", icon: AlertTriangle },
           { to: "/fleet/documents", label: "Fleet Compliance & Docs", icon: FileText },
+          { to: "/fleet/approvals", label: "Approvals", icon: ShieldCheck },
+        ],
+      },
+      {
+        id: "system",
+        label: "System",
+        items: [
+          { to: "/settings", label: t.nav.settings, icon: Settings },
+        ],
+      },
+    ],
+    [t],
+  );
+
+  const procurementRoleGroups: NavGroup[] = useMemo(
+    () => [
+      {
+        id: "procurement-overview",
+        label: "Overview",
+        items: [
+          { to: "/fleet/procurement", label: "Procurement Dashboard", icon: ShoppingCart },
+          { to: "/notifications", label: t.nav.notifications, icon: Bell },
+        ],
+      },
+      {
+        id: "procurement-sourcing",
+        label: "Procurement & Sourcing",
+        items: [
+          { to: "/inventory/purchase-requests", label: "Purchase Requisitions", icon: FileText },
+          { to: "/inventory/purchase-orders", label: "Purchase Orders (POs)", icon: ClipboardList },
+          { to: "/fleet/approvals", label: "Multi-Stage Approvals", icon: ShieldCheck },
+          { to: "/inventory/suppliers", label: "Supplier Directory", icon: Building2 },
+          { to: "/vendors", label: "Vendor SLA & Ratings", icon: Target },
+          { to: "/inventory/items", label: "Spare Parts Catalog", icon: Boxes },
+          { to: "/inventory/stock", label: "Stock Levels & Bins", icon: Package },
         ],
       },
       {
@@ -1006,9 +1061,10 @@ export function Sidebar() {
     if (isSafetyDept) return safetyDeptGroups;
     if (isHrRole) return hrRoleGroups;
     if (isAccountantRole) return accountantRoleGroups;
-    if (isTechnicianRole) return technicianRoleGroups;
     if (isStoresRole) return storesRoleGroups;
+    if (isProcurementRole) return procurementRoleGroups;
     if (isDispatcherRole) return dispatcherRoleGroups;
+    if (isTechnicianRole) return technicianRoleGroups;
 
     // Direct Industry Profile or GPS Tracking Suite matching
     if (
@@ -1255,12 +1311,14 @@ export function Sidebar() {
     hrRoleGroups,
     isAccountantRole,
     accountantRoleGroups,
-    isTechnicianRole,
-    technicianRoleGroups,
     isStoresRole,
     storesRoleGroups,
+    isProcurementRole,
+    procurementRoleGroups,
     isDispatcherRole,
     dispatcherRoleGroups,
+    isTechnicianRole,
+    technicianRoleGroups,
     organisation,
     isMixed,
     isFleet,

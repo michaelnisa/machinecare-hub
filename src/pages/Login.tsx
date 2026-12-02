@@ -48,11 +48,18 @@ export default function Login() {
   const onSubmit = async (values: FormValues) => {
     setSubmitting(true);
     setUnconfirmedEmail(null);
-    let { error } = await supabase.auth.signInWithPassword(values);
-    if (error && values.password !== values.password.trim()) {
+    const normalizedEmail = values.email.trim().toLowerCase();
+    const rawPassword = values.password;
+    const trimmedPassword = values.password.trim();
+
+    let { error } = await supabase.auth.signInWithPassword({
+      email: normalizedEmail,
+      password: rawPassword,
+    });
+    if (error && rawPassword !== trimmedPassword) {
       const trimmedRetry = await supabase.auth.signInWithPassword({
-        email: values.email,
-        password: values.password.trim(),
+        email: normalizedEmail,
+        password: trimmedPassword,
       });
       if (!trimmedRetry.error) {
         error = null;
@@ -60,13 +67,18 @@ export default function Login() {
     }
     setSubmitting(false);
     if (error) {
-      // Check if user is an invited worker with credentials saved during invite acceptance
+      // Check if user is an invited worker with credentials saved during invite creation/acceptance
       try {
         const credsRaw = localStorage.getItem("mc_invited_user_credentials");
         if (credsRaw) {
           const credsMap = JSON.parse(credsRaw);
-          const userCred = credsMap[values.email.trim().toLowerCase()];
-          if (userCred && userCred.password === values.password) {
+          const userCred = credsMap[normalizedEmail];
+          if (
+            userCred &&
+            (userCred.password === rawPassword ||
+              userCred.password === trimmedPassword ||
+              String(userCred.password || "").trim() === trimmedPassword)
+          ) {
             const fallbackSession = {
               user: {
                 id: userCred.userId || ("usr_inv_" + btoa(userCred.email).slice(0, 16)),
@@ -77,6 +89,7 @@ export default function Login() {
                   organisation_name: userCred.orgName,
                   role: userCred.role,
                   department: userCred.department || null,
+                  position: userCred.position || null,
                 },
               },
               profile: {
@@ -84,6 +97,7 @@ export default function Login() {
                 organisation_id: userCred.orgId,
                 full_name: userCred.fullName,
                 department: userCred.department || "Operations",
+                position: userCred.position || null,
                 email: userCred.email,
               },
               organisation: {
@@ -113,11 +127,11 @@ export default function Login() {
         error.message?.toLowerCase().includes("email not confirmed") ||
         (error as any).code === "email_not_confirmed"
       ) {
-        setUnconfirmedEmail(values.email);
+        setUnconfirmedEmail(normalizedEmail);
         toast.error(
           isSwahili
             ? "Barua pepe haijathibitishwa. Tafadhali thibitisha kiungo ulichotumiwa au bofya kutuma tena."
-            : "Email not confirmed. Please verify your email or click Resend below."
+            : "Email not confirmed yet. Click the confirmation link sent to your inbox/spam (or Resend below) once, then sign in."
         );
       } else {
         toast.error(error.message);

@@ -191,6 +191,7 @@ export interface DirectProvisionParams {
 export interface DirectProvisionResponse {
   success: boolean;
   directCreated: boolean;
+  emailConfirmed?: boolean;
   email: string;
   password: string;
   role: string;
@@ -621,16 +622,101 @@ async function fallbackDirectCreateViaSignUp(
   }
 
   if (signUpData?.user) {
+    const newUserId = signUpData.user.id;
     if (effectivePosition) {
-      saveLocalMemberPosition(orgId, signUpData.user.id, effectivePosition);
+      saveLocalMemberPosition(orgId, newUserId, effectivePosition);
     }
-    // Also record in local credentials cache as backup for same-browser verification when email confirmation is pending
-    if (!signUpData.session && typeof window !== "undefined") {
+
+    // If Supabase auto-confirmed (returned an active ephemeral session), accept invite immediately as the new user
+    if (signUpData.session) {
+      try {
+        await (ephemeralClient as any).rpc("accept_org_invite", { _token: token });
+      } catch {
+        // non-fatal if handle_new_user already linked them
+      }
+    }
+
+    // Attempt GM-side SECURITY DEFINER confirm & link RPC (auto-confirms email + links profile/role/invite)
+    let rpcConfirmedEmail = false;
+    let rpcLinkedAll = false;
+    try {
+      const { data: confirmRes, error: confirmErr } = await (supabase as any).rpc(
+        "confirm_and_link_invited_member",
+        {
+          _user_id: newUserId,
+          _org_id: orgId,
+          _token: token,
+          _role: params.role,
+          _department: params.department,
+          _position: effectivePosition || null,
+          _full_name: effectiveFullName,
+        }
+      );
+      if (!confirmErr && confirmRes?.success) {
+        rpcLinkedAll = true;
+        rpcConfirmedEmail = Boolean(confirmRes.confirmed);
+      }
+    } catch {
+      // Migration may not be applied yet; continue with legacy GM-side linking below
+    }
+
+    // Legacy GM-side linking (uses existing can_manage RLS on user_roles & org_invites)
+    // Guarantees the new member IMMEDIATELY appears in GM's Members table even if handle_new_user lagged
+    if (!rpcLinkedAll) {
+      try {
+        const { error: setRoleErr } = await supabase.rpc("set_user_role", {
+          _user_id: newUserId,
+          _org_id: orgId,
+          _role: params.role as any,
+        });
+        if (
+          setRoleErr &&
+          /invalid input value for enum app_role/i.test(setRoleErr.message || "") &&
+          params.fallbackRole
+        ) {
+          await supabase.rpc("set_user_role", {
+            _user_id: newUserId,
+            _org_id: orgId,
+            _role: params.fallbackRole as any,
+          });
+        }
+      } catch {
+        // non-fatal
+      }
+
+      try {
+        const invUpdate: Record<string, any> = {
+          status: "accepted",
+          accepted_at: new Date().toISOString(),
+          accepted_by: newUserId,
+          accepted_by_name: effectiveFullName,
+          department: params.department,
+        };
+        if (effectivePosition) invUpdate.position = effectivePosition;
+        const { error: invUpdErr } = await supabase
+          .from("org_invites")
+          .update(invUpdate)
+          .eq("token", token);
+        if (invUpdErr && effectivePosition && /position/i.test(invUpdErr.message || "")) {
+          delete invUpdate.position;
+          await supabase.from("org_invites").update(invUpdate).eq("token", token);
+        }
+      } catch {
+        // non-fatal
+      }
+    }
+
+    const emailConfirmed = Boolean(
+      signUpData.session || rpcConfirmedEmail || (signUpData.user as any)?.email_confirmed_at
+    );
+
+    // Record credentials cache for same-browser fallback login & department/position resolution
+    if (typeof window !== "undefined") {
       try {
         const credsRaw = localStorage.getItem("mc_invited_user_credentials") || "{}";
         const credsMap = JSON.parse(credsRaw);
         credsMap[normalizedEmail] = {
-          userId: signUpData.user.id,
+          userId: newUserId,
           email: normalizedEmail,
           password,
           fullName: effectiveFullName,
@@ -651,6 +737,7 @@ async function fallbackDirectCreateViaSignUp(
     return {
       success: true,
       directCreated: true,
+      emailConfirmed,
       email: normalizedEmail,
       password,
       role: params.role,
@@ -659,9 +746,9 @@ async function fallbackDirectCreateViaSignUp(
       fullName: effectiveFullName,
       inviteLink,
       organisationName: orgName,
-      warning: signUpData.session
+      warning: emailConfirmed
         ? undefined
-        : `Account created via fallback signup! A verification email was sent to ${normalizedEmail} — they should click it once before signing in from another device.`,
+        : `Account created and added to Members! Supabase sent a one-time confirmation email to ${normalizedEmail} — they must click it once (check Spam/Junk) before logging in from another device or Incognito, OR deploy the invite-team-member Edge Function / SQL migration for instant no-email confirmation.`,
     };
   }
 
@@ -798,6 +885,7 @@ export async function provisionTeamMemberWithPassword(
   return {
     success: true,
     directCreated: true,
+    emailConfirmed: true,
     email: normalizedEmail,
     password: pwCheck.trimmed,
     role: params.role,

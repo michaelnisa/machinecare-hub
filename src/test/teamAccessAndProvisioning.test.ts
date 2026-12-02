@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import {
   FLEET_ROLE_TITLES,
   FLEET_ROLE_DESCRIPTIONS,
+  resolveDepartmentScope,
   resolveEffectiveMemberRole,
   resolveRoleFromDepartment,
 } from "@/core/permissions/usePermissions";
@@ -90,6 +91,37 @@ describe("Team Role-Based Access Titles & Descriptions", () => {
     // Owner/Manager never downgraded even if department string includes HR
     expect(resolveEffectiveMemberRole("owner", "Human Resources & Administration", "owner")).toBe("owner");
     expect(resolveEffectiveMemberRole("manager", "Human Resources & Administration", "manager")).toBe("manager");
+  });
+
+  it("resolves every Fleet Operations department to its dedicated isolated scope", () => {
+    // Executive / GM & Fleet Operations Manager
+    expect(resolveDepartmentScope({ role: "owner", department: "Executive Management", isOwner: true })).toBe("executive");
+    expect(resolveDepartmentScope({ role: "manager", department: "Executive Management", isManager: true })).toBe("executive");
+
+    // HR Department (even if DB fell back to technician)
+    expect(resolveDepartmentScope({ role: "technician", department: "Human Resources & Administration" })).toBe("hr");
+
+    // Finance & Accounts
+    expect(resolveDepartmentScope({ role: "technician", department: "Finance & Accounts" })).toBe("finance");
+
+    // Fleet Operations & Dispatch (never hijacked into workshop even if role was technician)
+    expect(resolveDepartmentScope({ role: "viewer", department: "Fleet Operations & Dispatch" })).toBe("fleet_operations");
+    expect(resolveDepartmentScope({ role: "technician", department: "Fleet Operations & Dispatch" })).toBe("fleet_operations");
+
+    // Workshop & Maintenance (both Workshop Superintendent 'engineer' and Mechanic 'technician')
+    expect(resolveDepartmentScope({ role: "engineer", department: "Workshop & Maintenance" })).toBe("workshop");
+    expect(resolveDepartmentScope({ role: "technician", department: "Workshop & Maintenance" })).toBe("workshop");
+
+    // Stores & Spare Parts (never hijacked into workshop when assigned technician role)
+    expect(resolveDepartmentScope({ role: "technician", department: "Stores & Spare Parts" })).toBe("stores");
+
+    // Procurement & Sourcing
+    expect(resolveDepartmentScope({ role: "engineer", department: "Procurement & Sourcing" })).toBe("procurement");
+    expect(resolveDepartmentScope({ role: "technician", department: "Procurement & Sourcing" })).toBe("procurement");
+
+    // Safety & Journey Management
+    expect(resolveDepartmentScope({ role: "engineer", department: "Safety & Journey Management" })).toBe("safety");
+    expect(resolveDepartmentScope({ role: "viewer", department: "Safety & Journey Management" })).toBe("safety");
   });
 });
 
@@ -271,9 +303,18 @@ describe("Direct Password Team Member Provisioning", () => {
 
     expect(res.success).toBe(true);
     expect(res.directCreated).toBe(true);
+    expect(res.emailConfirmed).toBe(true);
     expect(res.role).toBe("hr");
     expect(res.department).toBe("Human Resources & Administration");
     expect(res.inviteLink).toContain("/accept-invite/fallback-tok-hr");
+    expect(supabase.rpc).toHaveBeenCalledWith(
+      "confirm_and_link_invited_member",
+      expect.objectContaining({
+        _user_id: "usr-ephemeral-hr",
+        _org_id: "df6b0c4b-e56b-4694-838a-0381eb480043",
+        _role: "hr",
+      }),
+    );
   });
 
   it("never exposes '{}' or '[object Object]' errors and handles bulk deletion of invited members", async () => {

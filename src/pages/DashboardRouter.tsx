@@ -1,6 +1,8 @@
 import { lazy, Suspense, useEffect } from "react";
 import { useAuth } from "@/contexts/AuthContext";
 import { useUserRole } from "@/hooks/useUserRole";
+import { resolveDepartmentScope } from "@/core/permissions/usePermissions";
+import { isPlatformAdmin } from "@/lib/admin";
 import { useFeatureFlags } from "@/platform/feature_flags/useFeatureFlags";
 import { isLogistixwareAccount, purgeLogistixwareMockData } from "@/services/customerService";
 import Dashboard from "@/pages/Dashboard";
@@ -14,11 +16,12 @@ import { PageLoader } from "@/components/PageLoader";
 const HrDashboard = lazy(() => import("@/pages/hr/HrDashboard"));
 const FinanceOverview = lazy(() => import("@/pages/finance/FinanceOverview"));
 const WorkshopDashboard = lazy(() => import("@/pages/fleet/WorkshopDashboard"));
+const ProcurementDashboard = lazy(() => import("@/pages/fleet/ProcurementDashboard"));
 const InventoryDashboard = lazy(() => import("@/pages/inventory/Dashboard"));
 
 export default function DashboardRouter() {
   const { user, organisation, profile } = useAuth();
-  const { role, isOwner, isManager, isHr, isAccountant } = useUserRole();
+  const { role, isOwner, isManager } = useUserRole();
   const { isFleet, isGarage, isManufacturing, isGpsTracking } = useFeatureFlags();
 
   useEffect(() => {
@@ -29,21 +32,24 @@ export default function DashboardRouter() {
 
   const enabledMods = organisation?.enabled_modules;
   const dept = (profile?.department || (user?.user_metadata?.department as string) || "").toLowerCase().trim();
-  const isSafetyDept = dept === "safety";
-  const isHrRole = (isHr || role === "hr" || dept === "hr" || dept.includes("human resource")) && !isOwner;
-  const isAccountantRole = (isAccountant || role === "accountant" || dept === "finance" || dept === "accounting" || dept.includes("account")) && !isOwner && !isHrRole;
-  const isTechnicianRole = (role === "technician" || dept === "workshop" || dept === "mechanic") && !isOwner && !isHrRole && !isAccountantRole;
-  const isStoresRole = (dept === "stores" || dept === "inventory" || dept.includes("spare part") || dept.includes("store")) && !isOwner && !isManager && !isHrRole && !isAccountantRole;
-  const isDispatcherRole = (role === "viewer" || dept === "dispatch" || dept === "fleet operations & dispatch" || dept.includes("dispatch")) && !isOwner && !isManager && !isHrRole && !isAccountantRole;
+  const isAdmin = isPlatformAdmin(user?.email || (profile as any)?.email);
+  const scope = resolveDepartmentScope({
+    role,
+    department: dept,
+    isOwner,
+    isManager,
+    isAdmin,
+  });
   const industry = organisation?.industry_profile;
+  const isFleetMode = isFleet || industry === "fleet_logistics";
 
-  // 1. Safety department user or safety-only module subscription
-  if (isSafetyDept || (enabledMods?.length === 1 && enabledMods[0] === "safety")) {
+  // 1. Safety & Journey Management department or safety-only subscription
+  if (scope === "safety" || (enabledMods?.length === 1 && enabledMods[0] === "safety")) {
     return <Safety />;
   }
 
-  // 1.5. HR Role or HR Department user defaults immediately to HR Hub
-  if (isHrRole) {
+  // 1.5. HR Department defaults immediately to HR Hub
+  if (scope === "hr") {
     return (
       <Suspense fallback={<PageLoader />}>
         <HrDashboard />
@@ -51,8 +57,8 @@ export default function DashboardRouter() {
     );
   }
 
-  // 1.6. Accountant or Finance Department user defaults immediately to Financial Overview
-  if (isAccountantRole) {
+  // 1.6. Finance & Accounts defaults immediately to Financial Overview
+  if (scope === "finance") {
     return (
       <Suspense fallback={<PageLoader />}>
         <FinanceOverview />
@@ -60,17 +66,8 @@ export default function DashboardRouter() {
     );
   }
 
-  // 1.7. Workshop Technician defaults immediately to Workshop Dashboard
-  if (isTechnicianRole) {
-    return (
-      <Suspense fallback={<PageLoader />}>
-        <WorkshopDashboard />
-      </Suspense>
-    );
-  }
-
-  // 1.8. Stores & Spare Parts specialist defaults to Stores Inventory Dashboard
-  if (isStoresRole) {
+  // 1.7. Stores & Spare Parts defaults to Stores Inventory Dashboard
+  if (scope === "stores") {
     return (
       <Suspense fallback={<PageLoader />}>
         <InventoryDashboard />
@@ -78,9 +75,30 @@ export default function DashboardRouter() {
     );
   }
 
-  // 1.9. Fleet Dispatcher defaults to Fleet Dashboard
-  if (isDispatcherRole) {
-    return <FleetDashboard />;
+  // 1.8. Procurement & Sourcing defaults to Procurement Dashboard
+  if (scope === "procurement") {
+    return (
+      <Suspense fallback={<PageLoader />}>
+        <ProcurementDashboard />
+      </Suspense>
+    );
+  }
+
+  // 1.9. Fleet Operations & Dispatch defaults to Fleet Dashboard
+  if (scope === "fleet_operations") {
+    return isFleetMode ? <FleetDashboard /> : <Dashboard />;
+  }
+
+  // 1.10. Workshop & Maintenance defaults to Workshop Dashboard in Fleet mode
+  if (scope === "workshop") {
+    if (isFleetMode) {
+      return (
+        <Suspense fallback={<PageLoader />}>
+          <WorkshopDashboard />
+        </Suspense>
+      );
+    }
+    return <Dashboard />;
   }
 
   // 2. MachineCare GPS Tracking independent profile resolution

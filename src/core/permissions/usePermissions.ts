@@ -111,14 +111,50 @@ const ROLE_PERMISSIONS: Record<Role, string[]> = {
   ],
 };
 
+export type DepartmentScope =
+  | "executive"
+  | "safety"
+  | "hr"
+  | "finance"
+  | "stores"
+  | "procurement"
+  | "fleet_operations"
+  | "workshop"
+  | "general";
+
 export function resolveRoleFromDepartment(department?: string | null): Role | null {
   const dept = String(department || "").toLowerCase().trim();
   if (!dept) return null;
   if (dept === "hr" || dept.includes("human resource")) return "hr";
   if (dept === "finance" || dept === "accounting" || dept.includes("account")) return "accountant";
-  if (dept === "workshop" || dept === "mechanic") return "technician";
-  if (dept.includes("dispatch")) return "viewer";
+  if (dept === "workshop" || dept === "mechanic" || dept.includes("workshop") || dept.includes("maintenance")) return "technician";
+  if (dept.includes("dispatch") || dept.includes("fleet operation")) return "viewer";
   return null;
+}
+
+export function resolveDepartmentScope(params: {
+  role?: Role | null;
+  department?: string | null;
+  isOwner?: boolean;
+  isManager?: boolean;
+  isAdmin?: boolean;
+}): DepartmentScope {
+  const { role, isOwner, isManager, isAdmin } = params;
+  const dept = String(params.department || "").toLowerCase().trim();
+
+  if (isAdmin || isOwner || role === "owner") return "executive";
+  if (isManager || role === "manager") return "executive";
+
+  // Dedicated department scopes always take priority over generic DB fallback roles ('technician'/'viewer')
+  if (role === "hr" || dept === "hr" || dept.includes("human resource")) return "hr";
+  if (role === "accountant" || dept === "finance" || dept === "accounting" || dept.includes("account")) return "finance";
+  if (dept === "safety" || dept.includes("safety") || dept.includes("journey management") || dept.includes("ehs")) return "safety";
+  if (dept === "stores" || dept === "inventory" || dept.includes("spare part") || dept.includes("store")) return "stores";
+  if (dept.includes("procurement") || dept.includes("sourcing") || dept.includes("purchas")) return "procurement";
+  if (dept.includes("dispatch") || dept.includes("fleet operation") || dept === "fleet" || role === "viewer") return "fleet_operations";
+  if (role === "technician" || role === "engineer" || dept.includes("workshop") || dept.includes("mechanic") || dept.includes("maintenance")) return "workshop";
+
+  return "general";
 }
 
 export function resolveEffectiveMemberRole(
@@ -301,14 +337,37 @@ export function usePermissions() {
     return false;
   };
 
-  const canAuthorTemplates = role === "owner" || role === "engineer";
-  const canWrite = role === "owner" || role === "manager" || role === "hr" || role === "accountant" || role === "technician";
-
   const deptLower = (profile?.department || (user?.user_metadata?.department as string) || "").toLowerCase().trim();
   const effectiveIsHr = role === "hr" || deptLower === "hr" || deptLower.includes("human resource");
   const effectiveIsAccountant = role === "accountant" || deptLower === "finance" || deptLower === "accounting" || deptLower.includes("account");
+  const isFleetDispatchDept =
+    deptLower.includes("dispatch") ||
+    deptLower.includes("fleet operation") ||
+    deptLower === "fleet" ||
+    deptLower.includes("stores") ||
+    deptLower.includes("spare part") ||
+    deptLower.includes("procurement") ||
+    deptLower.includes("safety");
+  const canAuthorTemplates = role === "owner" || role === "engineer";
+  const canWrite =
+    role === "owner" ||
+    role === "manager" ||
+    role === "hr" ||
+    role === "accountant" ||
+    role === "engineer" ||
+    role === "technician" ||
+    (role === "viewer" && isFleetDispatchDept);
+
+  const departmentScope = resolveDepartmentScope({
+    role,
+    department: deptLower,
+    isOwner: role === "owner",
+    isManager: can("manager"),
+  });
+
   return {
     role,
+    departmentScope,
     loading,
     can,
     hasPermission,

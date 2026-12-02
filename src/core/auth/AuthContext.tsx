@@ -9,12 +9,15 @@ import { supabase } from "@/integrations/supabase/client";
 import { setSentryUser } from "@/lib/sentry";
 import { switchAdminOrganisation, isPlatformAdmin } from "@/lib/admin";
 import { LOGISTIXWARE_DEFAULT_LOGO } from "@/components/CompanyBrandLogo";
+import type { Session, User } from "@supabase/supabase-js";
 
 export interface Profile {
   id: string;
   organisation_id: string | null;
   full_name: string | null;
   department: string | null;
+  position?: string | null;
+  email?: string | null;
   phone: string | null;
 }
 
@@ -66,15 +69,82 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [organisation, setOrganisation] = useState<Organisation | null>(null);
   const [loading, setLoading] = useState(true);
 
-  const loadProfile = async (userId: string) => {
-    const { data: prof } = await supabase
+  const loadProfile = async (userId: string, authUser?: User | null) => {
+    const activeUser = authUser ?? user;
+    let { data: prof } = await supabase
       .from("profiles")
       .select("*")
       .eq("id", userId)
       .maybeSingle();
-    setProfile(prof as Profile | null);
 
-    const isAdmin = isPlatformAdmin(user?.email || prof?.email);
+    // Self-heal invited users whose profile was not yet moved from default org by handle_new_user()
+    const metaInviteToken = activeUser?.user_metadata?.invite_token as string | undefined;
+    const metaOrgId = activeUser?.user_metadata?.organisation_id as string | undefined;
+    const needsInviteLink =
+      !userId.startsWith("usr_inv_") &&
+      metaInviteToken &&
+      (!prof || (metaOrgId && prof.organisation_id !== metaOrgId));
+
+    if (needsInviteLink) {
+      try {
+        await (supabase as any).rpc("accept_org_invite", { _token: metaInviteToken });
+        const refreshed = await supabase
+          .from("profiles")
+          .select("*")
+          .eq("id", userId)
+          .maybeSingle();
+        if (refreshed.data) {
+          prof = refreshed.data;
+        }
+      } catch {
+        // non-fatal if RPC is unavailable
+      }
+    }
+
+    // Also self-heal if user has an unaccepted pending invite for their email while stuck in a personal "My Company" org
+    if (!userId.startsWith("usr_inv_") && activeUser?.email) {
+      try {
+        const { data: pendingInv } = await supabase
+          .from("org_invites")
+          .select("token, organisation_id")
+          .ilike("email", activeUser.email.trim().toLowerCase())
+          .eq("status", "pending")
+          .order("created_at", { ascending: false })
+          .limit(1)
+          .maybeSingle();
+        if (pendingInv?.token && prof?.organisation_id !== pendingInv.organisation_id) {
+          await (supabase as any).rpc("accept_org_invite", { _token: pendingInv.token });
+          const refreshed = await supabase
+            .from("profiles")
+            .select("*")
+            .eq("id", userId)
+            .maybeSingle();
+          if (refreshed.data) {
+            prof = refreshed.data;
+          }
+        }
+      } catch {
+        // non-fatal
+      }
+    }
+
+    const enrichedProfile: Profile | null = prof
+      ? ({
+          ...prof,
+          email: (prof as any).email || activeUser?.email || null,
+          department:
+            prof.department ||
+            (activeUser?.user_metadata?.department as string | undefined) ||
+            null,
+          position:
+            (prof as any).position ||
+            (activeUser?.user_metadata?.position as string | undefined) ||
+            null,
+        } as Profile)
+      : null;
+    setProfile(enrichedProfile);
+
+    const isAdmin = isPlatformAdmin(activeUser?.email || (prof as any)?.email);
     const pinnedOrgId =
       isAdmin && typeof window !== "undefined"
         ? localStorage.getItem("mc_admin_active_org_id")
@@ -90,8 +160,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
       if (org) {
         const metaCompany =
-          user?.user_metadata?.company_name ||
-          user?.user_metadata?.organisation_name;
+          activeUser?.user_metadata?.company_name ||
+          activeUser?.user_metadata?.organisation_name;
         if (
           metaCompany &&
           (org.name === "My Company" || org.name === "MachineCare") &&
@@ -104,7 +174,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           org.name = metaCompany.trim();
         }
 
-        const metaPlan = user?.user_metadata?.plan;
+        const metaPlan = activeUser?.user_metadata?.plan;
         if (metaPlan && (!org.plan || org.plan === "free")) {
           await supabase
             .from("organisations")
@@ -183,7 +253,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (sess?.user) {
         setSession(sess);
         setUser(sess.user);
-        setTimeout(() => loadProfile(sess.user.id), 0);
+        setTimeout(() => loadProfile(sess.user.id, sess.user), 0);
       } else {
         const hasFb = applyFallbackSession();
         if (!hasFb) {
@@ -199,7 +269,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (sess?.user) {
         setSession(sess);
         setUser(sess.user);
-        loadProfile(sess.user.id).finally(() => setLoading(false));
+        loadProfile(sess.user.id, sess.user).finally(() => setLoading(false));
       } else {
         const hasFb = applyFallbackSession();
         if (!hasFb) {
