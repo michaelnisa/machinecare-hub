@@ -48,10 +48,126 @@ Deno.serve(async (req) => {
     }
 
     const body = await req.json()
+    const defaultDeptForRole = (r: string) => {
+      if (r === 'hr') return 'Human Resources & Administration'
+      if (r === 'accountant') return 'Finance & Accounts'
+      if (r === 'engineer' || r === 'technician') return 'Workshop & Maintenance'
+      if (r === 'viewer') return 'Fleet Operations & Dispatch'
+      return null
+    }
+
+    // Optional action: Update an existing team member's role & department atomically
+    if (body.action === 'update_member_access') {
+      const targetUserId = body.user_id ? String(body.user_id).trim() : ''
+      const requestedRole = String(body.effective_role || body.role || 'technician')
+      let dbRole = String(body.role || 'technician')
+      const targetDept = body.department || defaultDeptForRole(requestedRole) || 'Operations'
+
+      if (!targetUserId) {
+        return new Response(
+          JSON.stringify({ error: 'user_id is required to update member access' }),
+          { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        )
+      }
+
+      // Verify caller has manager/owner privileges in this organisation
+      const { data: callerRoles } = await adminClient
+        .from('user_roles')
+        .select('role')
+        .eq('user_id', user.id)
+        .eq('organisation_id', profile.organisation_id)
+
+      const isAuthorized = (callerRoles || []).some((r) => r.role === 'owner' || r.role === 'manager')
+      if (!isAuthorized) {
+        return new Response(
+          JSON.stringify({ error: 'Only organisation owners or managers can update member access.' }),
+          { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        )
+      }
+
+      const { data: orgInfo } = await adminClient
+        .from('organisations')
+        .select('name')
+        .eq('id', profile.organisation_id)
+        .maybeSingle()
+
+      // 1. Update profiles.department
+      await adminClient
+        .from('profiles')
+        .update({ department: targetDept })
+        .eq('id', targetUserId)
+        .eq('organisation_id', profile.organisation_id)
+
+      // 2. Update user_roles (with DB enum fallback if 'hr'/'accountant' migration is pending)
+      const { error: rErr } = await adminClient.from('user_roles').upsert(
+        {
+          user_id: targetUserId,
+          organisation_id: profile.organisation_id,
+          role: dbRole,
+        },
+        { onConflict: 'user_id,organisation_id' }
+      )
+      if (
+        rErr &&
+        /invalid input value for enum app_role/i.test(rErr.message || '') &&
+        (dbRole === 'hr' || dbRole === 'accountant')
+      ) {
+        dbRole = 'technician'
+        await adminClient.from('user_roles').upsert(
+          {
+            user_id: targetUserId,
+            organisation_id: profile.organisation_id,
+            role: dbRole,
+          },
+          { onConflict: 'user_id,organisation_id' }
+        )
+      }
+
+      // 3. Update auth user metadata so future sessions carry authoritative role & department
+      const { data: targetAuthData } = await adminClient.auth.admin.getUserById(targetUserId)
+      const targetUser = targetAuthData?.user
+      if (targetUser) {
+        await adminClient.auth.admin.updateUserById(targetUserId, {
+          user_metadata: {
+            ...(targetUser.user_metadata || {}),
+            organisation_id: profile.organisation_id,
+            organisation_name: orgInfo?.name || targetUser.user_metadata?.organisation_name || 'Logistixware',
+            role: requestedRole,
+            department: targetDept,
+          },
+        })
+
+        // 4. Sync any matching org_invites rows for this member
+        if (targetUser.email) {
+          await adminClient
+            .from('org_invites')
+            .update({ role: dbRole, department: targetDept })
+            .eq('organisation_id', profile.organisation_id)
+            .ilike('email', targetUser.email.trim().toLowerCase())
+        }
+      }
+
+      await adminClient
+        .from('org_invites')
+        .update({ role: dbRole, department: targetDept })
+        .eq('organisation_id', profile.organisation_id)
+        .eq('accepted_by', targetUserId)
+
+      return new Response(
+        JSON.stringify({
+          success: true,
+          user_id: targetUserId,
+          role: requestedRole,
+          department: targetDept,
+        }),
+        { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      )
+    }
+
     const rawEmail = body.email
     const requestedRole = body.effective_role || body.role || 'technician'
     let dbRole = body.role || 'technician'
-    const department = body.department || null
+    const department = body.department || defaultDeptForRole(requestedRole) || null
     const safetyRole = body.safety_role || body.safetyRole || (department === 'safety' ? 'officer' : null)
     const fullName = body.full_name || body.fullName || ''
     const appOrigin = body.origin || 'https://machinecarehub.com'

@@ -85,7 +85,7 @@ type NavGroup = { id: string; label: string; items: NavItem[] };
 export function Sidebar() {
   const { user, profile, organisation, signOut } = useAuth();
   const { isFleet, isGarage, isMixed } = useIndustry();
-  const { role, isManager, isOwner } = useUserRole();
+  const { role, isManager, isOwner, isHr, isAccountant } = useUserRole();
   const navigate = useNavigate();
   const { t } = useI18n();
 
@@ -630,13 +630,13 @@ export function Sidebar() {
     [t, isAdmin],
   );
 
-  const dept = (profile?.department || "").toLowerCase().trim();
+  const dept = (profile?.department || (user?.user_metadata?.department as string) || "").toLowerCase().trim();
   const isSafetyDept = dept === "safety";
-  const isAccountantRole = (role === "accountant" || dept === "finance" || dept === "accounting" || dept.includes("account")) && !isAdmin && !isOwner;
-  const isHrRole = (role === "hr" || dept === "hr" || dept.includes("human resource")) && !isAdmin && !isOwner;
-  const isTechnicianRole = (role === "technician" || dept === "workshop" || dept === "mechanic") && !isAdmin && !isOwner && !isManager;
-  const isStoresRole = (dept === "stores" || dept === "inventory" || dept.includes("spare part") || dept.includes("store")) && !isAdmin && !isOwner && !isManager;
-  const isDispatcherRole = (role === "viewer" || dept === "dispatch" || dept === "fleet operations & dispatch" || dept.includes("dispatch") || (dept === "fleet" && role !== "manager" && role !== "owner")) && !isAdmin && !isOwner && !isManager;
+  const isHrRole = (isHr || role === "hr" || dept === "hr" || dept.includes("human resource")) && !isAdmin && !isOwner;
+  const isAccountantRole = (isAccountant || role === "accountant" || dept === "finance" || dept === "accounting" || dept.includes("account")) && !isAdmin && !isOwner && !isHrRole;
+  const isTechnicianRole = (role === "technician" || dept === "workshop" || dept === "mechanic") && !isAdmin && !isOwner && !isManager && !isHrRole && !isAccountantRole;
+  const isStoresRole = (dept === "stores" || dept === "inventory" || dept.includes("spare part") || dept.includes("store")) && !isAdmin && !isOwner && !isManager && !isHrRole && !isAccountantRole;
+  const isDispatcherRole = (role === "viewer" || dept === "dispatch" || dept === "fleet operations & dispatch" || dept.includes("dispatch") || (dept === "fleet" && role !== "manager" && role !== "owner")) && !isAdmin && !isOwner && !isManager && !isHrRole && !isAccountantRole;
 
   const safetyDeptGroups: NavGroup[] = useMemo(
     () => [
@@ -697,7 +697,6 @@ export function Sidebar() {
         label: "Overview",
         items: [
           { to: "/hr", label: "HR Dashboard", icon: LayoutDashboard },
-          { to: "/dashboard", label: "Executive Summary", icon: Gauge },
           { to: "/notifications", label: t.nav.notifications, icon: Bell },
         ],
       },
@@ -706,7 +705,7 @@ export function Sidebar() {
         id: "hr-people",
         label: "People & Training",
         items: [
-          { to: "/team", label: "Staff & User Roles", icon: Users },
+          { to: "/team", label: "Staff Directory & Access", icon: Users },
           { to: "/induction/dashboard", label: t.nav.induction, icon: GraduationCap },
           { to: "/induction/programmes", label: t.nav.inductionProgrammes, icon: ClipboardList },
           { to: "/induction/inductees", label: t.nav.inductionInductees, icon: UserCheck },

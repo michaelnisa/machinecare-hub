@@ -111,18 +111,37 @@ const ROLE_PERMISSIONS: Record<Role, string[]> = {
   ],
 };
 
+export function resolveRoleFromDepartment(department?: string | null): Role | null {
+  const dept = String(department || "").toLowerCase().trim();
+  if (!dept) return null;
+  if (dept === "hr" || dept.includes("human resource")) return "hr";
+  if (dept === "finance" || dept === "accounting" || dept.includes("account")) return "accountant";
+  if (dept === "workshop" || dept === "mechanic") return "technician";
+  if (dept.includes("dispatch")) return "viewer";
+  return null;
+}
+
+export function resolveEffectiveMemberRole(
+  dbRole: Role | null | undefined,
+  department?: string | null,
+  metaRole?: Role | null
+): Role | null {
+  if (dbRole === "owner" || dbRole === "manager") return dbRole;
+  const deptRole = resolveRoleFromDepartment(department);
+  if (deptRole === "hr" || deptRole === "accountant") return deptRole;
+  if (metaRole === "hr" || metaRole === "accountant") return metaRole;
+  if (dbRole && RANK[dbRole]) return dbRole;
+  if (metaRole && RANK[metaRole]) return metaRole;
+  return deptRole;
+}
+
 export function usePermissions() {
   const { user, profile } = useAuth();
   const [role, setRole] = useState<Role | null>(null);
   const [loading, setLoading] = useState(true);
 
   const resolveDepartmentRole = (): Role | null => {
-    const dept = (profile?.department || (user?.user_metadata?.department as string) || "").toLowerCase().trim();
-    if (dept === "hr" || dept.includes("human resource")) return "hr";
-    if (dept === "finance" || dept === "accounting" || dept.includes("account")) return "accountant";
-    if (dept === "workshop" || dept === "mechanic") return "technician";
-    if (dept.includes("dispatch")) return "viewer";
-    return null;
+    return resolveRoleFromDepartment(profile?.department || (user?.user_metadata?.department as string));
   };
 
   const resolveFallbackRole = (): Role | null => {
@@ -130,11 +149,10 @@ export function usePermissions() {
 
     // 1. Check user metadata
     const metaRole = (user?.user_metadata?.role || (user as any)?.role) as Role;
+    if (deptRole === "hr" || deptRole === "accountant") {
+      return deptRole;
+    }
     if (metaRole && RANK[metaRole]) {
-      // Preserve HR/Accountant department roles even if DB fallback stored 'technician'/'viewer'
-      if ((metaRole === "technician" || metaRole === "viewer") && (deptRole === "hr" || deptRole === "accountant")) {
-        return deptRole;
-      }
       return metaRole;
     }
 
@@ -150,7 +168,9 @@ export function usePermissions() {
           }
         }
       }
-    } catch {}
+    } catch {
+      // ignore storage errors
+    }
 
     // 3. Check invited credentials cache for this email
     try {
@@ -162,7 +182,9 @@ export function usePermissions() {
           if (userCred?.role && RANK[userCred.role as Role]) return userCred.role as Role;
         }
       }
-    } catch {}
+    } catch {
+      // ignore storage errors
+    }
 
     // 4. Infer from profile department
     return deptRole;
@@ -173,36 +195,85 @@ export function usePermissions() {
       setLoading(false);
       return;
     }
+    let cancelled = false;
     setLoading(true);
-    supabase
-      .rpc("get_my_roles")
-      .then(({ data }) => {
-        const roles = (data ?? []) as Role[];
+
+    const resolveFullRole = async () => {
+      let topDbRole: Role | null = null;
+      try {
+        const { data } = await supabase.rpc("get_my_roles");
+        const roles = ((data ?? []) as Role[]).filter((r) => Boolean(RANK[r]));
         if (roles.length > 0) {
           roles.sort((a, b) => RANK[b] - RANK[a]);
-          const topDbRole = roles[0];
-          const fallback = resolveFallbackRole();
-          if (
-            topDbRole !== "owner" &&
-            topDbRole !== "manager" &&
-            (fallback === "hr" || fallback === "accountant")
-          ) {
-            setRole(fallback);
-          } else {
-            setRole(topDbRole);
-          }
-          setLoading(false);
-          return;
+          topDbRole = roles[0];
         }
-        const fallback = resolveFallbackRole();
-        setRole(fallback);
+      } catch {
+        // fallback handled below
+      }
+
+      if (topDbRole === "owner" || topDbRole === "manager") {
+        if (!cancelled) {
+          setRole(topDbRole);
+          setLoading(false);
+        }
+        return;
+      }
+
+      const metaRole = (user?.user_metadata?.role || (user as any)?.role) as Role | undefined;
+      let resolvedDept = profile?.department || (user?.user_metadata?.department as string) || null;
+      let inviteRole: Role | null = null;
+
+      // Also check the user's own org_invites record (readable via recipient email RLS)
+      if (user.email) {
+        try {
+          const { data: myInvites } = await supabase
+            .from("org_invites")
+            .select("role, department, status, accepted_at, created_at")
+            .eq("organisation_id", profile.organisation_id)
+            .ilike("email", user.email.trim().toLowerCase())
+            .order("created_at", { ascending: false })
+            .limit(3);
+
+          const latestInvite = (myInvites || []).find((inv: any) => inv.status !== "revoked");
+          if (latestInvite) {
+            if (latestInvite.department) resolvedDept = latestInvite.department;
+            if (latestInvite.role && RANK[latestInvite.role as Role]) {
+              inviteRole = latestInvite.role as Role;
+            }
+          }
+        } catch {
+          // non-fatal if org_invites query fails
+        }
+      }
+
+      // Sync own profile department if resolved from invite/metadata and profile.department is stale/empty
+      if (
+        resolvedDept &&
+        !user.id?.startsWith("usr_inv_") &&
+        profile.department !== resolvedDept
+      ) {
+        supabase
+          .from("profiles")
+          .update({ department: resolvedDept })
+          .eq("id", user.id)
+          .then(() => {})
+          .catch(() => {});
+      }
+
+      const effective =
+        resolveEffectiveMemberRole(topDbRole, resolvedDept, metaRole || inviteRole) ??
+        resolveFallbackRole();
+
+      if (!cancelled) {
+        setRole(effective);
         setLoading(false);
-      })
-      .catch(() => {
-        const fallback = resolveFallbackRole();
-        setRole(fallback);
-        setLoading(false);
-      });
+      }
+    };
+
+    resolveFullRole();
+    return () => {
+      cancelled = true;
+    };
   }, [user, profile]);
 
   useEffect(() => {
@@ -233,7 +304,9 @@ export function usePermissions() {
   const canAuthorTemplates = role === "owner" || role === "engineer";
   const canWrite = role === "owner" || role === "manager" || role === "hr" || role === "accountant" || role === "technician";
 
-  const deptLower = (profile?.department || "").toLowerCase().trim();
+  const deptLower = (profile?.department || (user?.user_metadata?.department as string) || "").toLowerCase().trim();
+  const effectiveIsHr = role === "hr" || deptLower === "hr" || deptLower.includes("human resource");
+  const effectiveIsAccountant = role === "accountant" || deptLower === "finance" || deptLower === "accounting" || deptLower.includes("account");
   return {
     role,
     loading,
@@ -243,9 +316,9 @@ export function usePermissions() {
     canWrite,
     isOwner: role === "owner",
     isManager: can("manager"),
-    isHr: role === "hr" || deptLower === "hr" || deptLower.includes("human resource"),
-    isAccountant: role === "accountant" || deptLower === "finance" || deptLower === "accounting" || deptLower.includes("account"),
+    isHr: effectiveIsHr,
+    isAccountant: effectiveIsAccountant,
     isEngineer: role === "engineer",
-    isTechnician: can("technician"),
+    isTechnician: can("technician") && !effectiveIsHr && !effectiveIsAccountant,
   };
 }

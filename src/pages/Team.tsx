@@ -85,6 +85,17 @@ export default function Team() {
   const [revokeId, setRevokeId] = useState<string | null>(null);
   const [resendingEmailId, setResendingEmailId] = useState<string | null>(null);
 
+  const getDepartmentForRole = (r: Role): string => {
+    if (r === "hr") return isFleetMode ? "Human Resources & Administration" : "Human Resources";
+    if (r === "accountant") return isFleetMode ? "Finance & Accounts" : "Finance & Accounting";
+    if (r === "technician" || r === "engineer") {
+      return isFleetMode ? "Workshop & Maintenance" : "Maintenance & Engineering";
+    }
+    if (r === "viewer") return isFleetMode ? "Fleet Operations & Dispatch" : "Production & Operations";
+    if (r === "manager") return isFleetMode ? "Executive Management" : "Management & Leadership";
+    return "Operations";
+  };
+
   const load = async () => {
     if (!profile) return;
     setLoading(true);
@@ -102,16 +113,29 @@ export default function Team() {
         .from("org_invites")
         .select("*")
         .eq("organisation_id", profile.organisation_id)
-        .eq("status", "pending")
         .order("created_at", { ascending: false }),
     ]);
-    setMembers(m ?? []);
+
+    const allInvites = inv ?? [];
+    const deptByAcceptedUser: Record<string, string> = {};
+    allInvites.forEach((row: any) => {
+      if (row.accepted_by && row.department && !deptByAcceptedUser[row.accepted_by]) {
+        deptByAcceptedUser[row.accepted_by] = row.department;
+      }
+    });
+
+    setMembers(
+      (m ?? []).map((member: any) => ({
+        ...member,
+        department: member.department || deptByAcceptedUser[member.id] || null,
+      })),
+    );
     const byUser: Record<string, Role[]> = {};
     (r ?? []).forEach((row: any) => {
       (byUser[row.user_id] ||= []).push(row.role as Role);
     });
     setRoles(byUser);
-    setInvites(inv ?? []);
+    setInvites(allInvites.filter((row: any) => row.status === "pending"));
     setLoading(false);
   };
   useEffect(() => {
@@ -120,56 +144,61 @@ export default function Team() {
 
   const updateRole = async (userId: string, newRole: Role) => {
     if (!profile) return;
-    const { error } = await supabase.rpc("set_user_role", {
-      _user_id: userId,
-      _org_id: profile.organisation_id,
-      _role: newRole as any,
-    });
-    if (error) {
-      if (isAppRoleEnumError(error.message) && (newRole === "hr" || newRole === "accountant")) {
-        const targetDept =
-          newRole === "hr"
-            ? isFleetMode
-              ? "Human Resources & Administration"
-              : "Human Resources"
-            : isFleetMode
-            ? "Finance & Accounts"
-            : "Finance & Accounting";
+    const targetDept = getDepartmentForRole(newRole);
 
-        await supabase
-          .from("profiles")
-          .update({ department: targetDept })
-          .eq("id", userId)
-          .eq("organisation_id", profile.organisation_id);
-
-        const { error: fbErr } = await supabase.rpc("set_user_role", {
-          _user_id: userId,
-          _org_id: profile.organisation_id,
-          _role: toDbSafeFallbackRole(newRole) as any,
-        });
-        if (fbErr) return toast.error(fbErr.message);
-        toast.success(`Role updated to ${getRoleTitle(newRole)}`);
-        load();
-        return;
+    // 1. Update via edge function (SERVICE_ROLE) so auth user_metadata, profiles.department, user_roles, and org_invites all sync
+    let edgeUpdated = false;
+    try {
+      const { data: fnData, error: fnErr } = await supabase.functions.invoke("invite-team-member", {
+        body: {
+          action: "update_member_access",
+          user_id: userId,
+          role: newRole,
+          effective_role: newRole,
+          department: targetDept,
+        },
+      });
+      if (!fnErr && fnData?.success) {
+        edgeUpdated = true;
       }
-      return toast.error(error.message);
+    } catch {
+      // fallback below handles client RPC + org_invites update
     }
-    if (newRole === "hr" || newRole === "accountant") {
-      const targetDept =
-        newRole === "hr"
-          ? isFleetMode
-            ? "Human Resources & Administration"
-            : "Human Resources"
-          : isFleetMode
-          ? "Finance & Accounts"
-          : "Finance & Accounting";
+
+    // 2. Also ensure client-side RPC & org_invites mirror the new role/department immediately
+    const dbSafeRole = toDbSafeFallbackRole(newRole);
+    if (!edgeUpdated) {
+      const { error } = await supabase.rpc("set_user_role", {
+        _user_id: userId,
+        _org_id: profile.organisation_id,
+        _role: newRole as any,
+      });
+      if (error) {
+        if (isAppRoleEnumError(error.message) && (newRole === "hr" || newRole === "accountant")) {
+          const { error: fbErr } = await supabase.rpc("set_user_role", {
+            _user_id: userId,
+            _org_id: profile.organisation_id,
+            _role: dbSafeRole as any,
+          });
+          if (fbErr) return toast.error(fbErr.message);
+        } else {
+          return toast.error(error.message);
+        }
+      }
+    }
+
+    // Update org_invites department (managers have RLS FOR ALL on org_invites even when profiles RLS blocks updating others)
+    try {
       await supabase
-        .from("profiles")
+        .from("org_invites")
         .update({ department: targetDept })
-        .eq("id", userId)
-        .eq("organisation_id", profile.organisation_id);
+        .eq("organisation_id", profile.organisation_id)
+        .eq("accepted_by", userId);
+    } catch {
+      // non-fatal
     }
-    toast.success("Role updated");
+
+    toast.success(`Access updated to ${getRoleTitle(newRole)} (${targetDept}). Ask member to refresh if already signed in.`);
     load();
   };
 

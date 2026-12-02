@@ -49,7 +49,16 @@ Deno.serve(async (req) => {
 
   const orgId = invite.organisation_id
   const orgName = (invite.organisations as any)?.name || 'the organisation'
-  const assignedRole = invite.role
+  const dbAssignedRole = invite.role
+  const deptLower = String(invite.department || '').toLowerCase().trim()
+  const assignedRole =
+    dbAssignedRole === 'hr' || dbAssignedRole === 'accountant' || dbAssignedRole === 'owner' || dbAssignedRole === 'manager'
+      ? dbAssignedRole
+      : deptLower === 'hr' || deptLower.includes('human resource')
+      ? 'hr'
+      : deptLower === 'finance' || deptLower === 'accounting' || deptLower.includes('account')
+      ? 'accountant'
+      : dbAssignedRole
 
   const authHeader = req.headers.get('Authorization')
 
@@ -153,8 +162,17 @@ Deno.serve(async (req) => {
     userId = createData.user.id
   } else if (createError) {
     // If already registered, find user and update password and link org
-    const { data: listData } = await adminClient.auth.admin.listUsers()
-    const existing = listData?.users?.find((u) => u.email?.toLowerCase() === invite.email.toLowerCase())
+    let existing: any = null
+    for (let page = 1; page <= 10; page++) {
+      const { data: listData, error: listErr } = await adminClient.auth.admin.listUsers({
+        page,
+        perPage: 1000,
+      })
+      if (listErr) break
+      const users = listData?.users || []
+      existing = users.find((u) => u.email?.toLowerCase() === invite.email.toLowerCase()) || null
+      if (existing || users.length < 1000) break
+    }
     if (existing) {
       userId = existing.id
       await adminClient.auth.admin.updateUserById(existing.id, {

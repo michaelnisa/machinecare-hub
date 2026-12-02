@@ -1,5 +1,6 @@
 import { supabase } from "@/integrations/supabase/client";
 import { LOGISTIXWARE_DEFAULT_LOGO } from "@/components/CompanyBrandLogo";
+import { resolveEffectiveMemberRole, type Role } from "@/core/permissions/usePermissions";
 
 export interface InvitePreviewData {
   organisation_name: string;
@@ -262,10 +263,14 @@ export async function getInvitePreview(token: string): Promise<{ data: InvitePre
         organisation_name: rawData.organisation_name ?? "Logistixware",
         email: rawData.email,
         role: rawData.role,
+        department: rawData.department,
+        organisation_id: rawData.organisation_id,
         expired: Boolean(rawData.expired),
       };
-    } else {
-      // Direct table query fallback in case RPC failed or was not called
+    }
+
+    // Enrich missing department / organisation_id from table or cached local invites
+    if (!preview || !preview.department || !preview.organisation_id) {
       try {
         const { data: tblData } = await supabase
           .from("org_invites")
@@ -275,38 +280,60 @@ export async function getInvitePreview(token: string): Promise<{ data: InvitePre
 
         if (tblData) {
           const org = tblData.organisations as any;
-          preview = {
-            organisation_name: org?.name ?? "Logistixware",
-            email: tblData.email,
-            role: tblData.role,
-            department: tblData.department,
-            expired: tblData.status !== "pending" || new Date(tblData.expires_at) < new Date(),
-            organisation_id: tblData.organisation_id,
-            logo_url: org?.logo_url,
-          };
+          if (!preview) {
+            preview = {
+              organisation_name: org?.name ?? "Logistixware",
+              email: tblData.email,
+              role: tblData.role,
+              department: tblData.department ?? undefined,
+              expired: tblData.status !== "pending" || new Date(tblData.expires_at) < new Date(),
+              organisation_id: tblData.organisation_id,
+              logo_url: org?.logo_url,
+            };
+          } else {
+            preview.department = preview.department || tblData.department || undefined;
+            preview.organisation_id = preview.organisation_id || tblData.organisation_id;
+            preview.logo_url = preview.logo_url || org?.logo_url;
+          }
         }
-      } catch {}
+      } catch {
+        // ignore RLS restrictions for anonymous preview
+      }
 
-      // Cached local invite fallback (e.g. created during invite generation)
-      if (!preview && typeof window !== "undefined") {
+      if ((!preview || !preview.department || !preview.organisation_id) && typeof window !== "undefined") {
         try {
           const cachedRaw = localStorage.getItem("mc_cached_org_invites");
           if (cachedRaw) {
             const cachedMap = JSON.parse(cachedRaw);
             const cached = cachedMap[token];
             if (cached) {
-              preview = {
-                organisation_name: cached.organisation_name || "Logistixware",
-                email: cached.email,
-                role: cached.role,
-                department: cached.department,
-                expired: cached.expires_at ? new Date(cached.expires_at) < new Date() : false,
-                organisation_id: cached.organisation_id,
-                logo_url: LOGISTIXWARE_DEFAULT_LOGO,
-              };
+              if (!preview) {
+                preview = {
+                  organisation_name: cached.organisation_name || "Logistixware",
+                  email: cached.email,
+                  role: cached.role,
+                  department: cached.department,
+                  expired: cached.expires_at ? new Date(cached.expires_at) < new Date() : false,
+                  organisation_id: cached.organisation_id,
+                  logo_url: LOGISTIXWARE_DEFAULT_LOGO,
+                };
+              } else {
+                preview.department = preview.department || cached.department;
+                preview.organisation_id = preview.organisation_id || cached.organisation_id;
+                preview.role = cached.role || preview.role;
+              }
             }
           }
-        } catch {}
+        } catch {
+          // ignore local cache read errors
+        }
+      }
+    }
+
+    if (preview) {
+      const elevated = resolveEffectiveMemberRole(preview.role as Role, preview.department);
+      if (elevated) {
+        preview.role = elevated;
       }
     }
 
@@ -451,8 +478,11 @@ export async function acceptOrgInviteWithPassword(
   const inviteEmail = emailHint || previewRes.data?.email;
   const orgName = previewRes.data?.organisation_name || "Logistixware";
   const orgId = previewRes.data?.organisation_id || `org_${orgName.toLowerCase().replace(/[^a-z0-9]/g, "_")}`;
-  const role = previewRes.data?.role || "mechanic";
   const department = previewRes.data?.department;
+  const role =
+    resolveEffectiveMemberRole((previewRes.data?.role || "mechanic") as Role, department) ||
+    previewRes.data?.role ||
+    "mechanic";
   const effectiveName = fullName || inviteEmail?.split("@")[0] || "Team Member";
 
   // Strategy 1: Attempt Edge function with quick timeout (safe probe)
@@ -514,6 +544,7 @@ export async function acceptOrgInviteWithPassword(
             organisation_id: orgId,
             organisation_name: orgName,
             role: role,
+            department: department || null,
           },
         },
       });
@@ -542,7 +573,7 @@ export async function acceptOrgInviteWithPassword(
           { onConflict: "id" }
         );
 
-        await supabase.from("user_roles").upsert(
+        const { error: roleErr } = await supabase.from("user_roles").upsert(
           {
             user_id: authUser.id,
             organisation_id: orgId,
@@ -550,6 +581,20 @@ export async function acceptOrgInviteWithPassword(
           },
           { onConflict: "user_id,organisation_id" }
         );
+        if (
+          roleErr &&
+          /invalid input value for enum app_role/i.test(roleErr.message || "") &&
+          (role === "hr" || role === "accountant")
+        ) {
+          await supabase.from("user_roles").upsert(
+            {
+              user_id: authUser.id,
+              organisation_id: orgId,
+              role: "technician" as any,
+            },
+            { onConflict: "user_id,organisation_id" }
+          );
+        }
 
         await supabase.from("org_invites").update({
           status: "accepted",

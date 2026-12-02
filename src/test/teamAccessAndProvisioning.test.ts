@@ -1,5 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { FLEET_ROLE_TITLES, FLEET_ROLE_DESCRIPTIONS } from "@/core/permissions/usePermissions";
+import {
+  FLEET_ROLE_TITLES,
+  FLEET_ROLE_DESCRIPTIONS,
+  resolveEffectiveMemberRole,
+  resolveRoleFromDepartment,
+} from "@/core/permissions/usePermissions";
 import {
   acceptOrgInviteWithPassword,
   provisionTeamMemberWithPassword,
@@ -37,6 +42,19 @@ describe("Team Role-Based Access Titles & Descriptions", () => {
     expect(FLEET_ROLE_DESCRIPTIONS.accountant).toContain("Trip safari float advances");
     expect(FLEET_ROLE_DESCRIPTIONS.technician).toContain("Commercial truck repairs");
     expect(FLEET_ROLE_DESCRIPTIONS.viewer).toContain("Live telematics tracking");
+  });
+
+  it("elevates HR and Accountant accounts above DB fallback 'technician' role using department or metadata", () => {
+    expect(resolveRoleFromDepartment("Human Resources & Administration")).toBe("hr");
+    expect(resolveRoleFromDepartment("Finance & Accounts")).toBe("accountant");
+
+    // DB user_roles fell back to 'technician', but department is HR -> must resolve strictly to 'hr'
+    expect(resolveEffectiveMemberRole("technician", "Human Resources & Administration", "technician")).toBe("hr");
+    // DB user_roles fell back to 'technician', metadata carries 'hr' -> must resolve strictly to 'hr'
+    expect(resolveEffectiveMemberRole("technician", null, "hr")).toBe("hr");
+    // Owner/Manager never downgraded even if department string includes HR
+    expect(resolveEffectiveMemberRole("owner", "Human Resources & Administration", "owner")).toBe("owner");
+    expect(resolveEffectiveMemberRole("manager", "Human Resources & Administration", "manager")).toBe("manager");
   });
 });
 

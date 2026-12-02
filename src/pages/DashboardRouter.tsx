@@ -17,8 +17,8 @@ const WorkshopDashboard = lazy(() => import("@/pages/fleet/WorkshopDashboard"));
 const InventoryDashboard = lazy(() => import("@/pages/inventory/Dashboard"));
 
 export default function DashboardRouter() {
-  const { organisation, profile } = useAuth();
-  const { role, isOwner, isManager } = useUserRole();
+  const { user, organisation, profile } = useAuth();
+  const { role, isOwner, isManager, isHr, isAccountant } = useUserRole();
   const { isFleet, isGarage, isManufacturing, isGpsTracking } = useFeatureFlags();
 
   useEffect(() => {
@@ -28,13 +28,13 @@ export default function DashboardRouter() {
   }, [organisation]);
 
   const enabledMods = organisation?.enabled_modules;
-  const dept = (profile?.department || "").toLowerCase().trim();
+  const dept = (profile?.department || (user?.user_metadata?.department as string) || "").toLowerCase().trim();
   const isSafetyDept = dept === "safety";
-  const isAccountantRole = (role === "accountant" || dept === "finance" || dept === "accounting" || dept.includes("account")) && !isOwner;
-  const isHrRole = (role === "hr" || dept === "hr" || dept.includes("human resource")) && !isOwner;
-  const isTechnicianRole = (role === "technician" || dept === "workshop" || dept === "mechanic") && !isOwner;
-  const isStoresRole = (dept === "stores" || dept === "inventory" || dept.includes("spare part") || dept.includes("store")) && !isOwner && !isManager;
-  const isDispatcherRole = (role === "viewer" || dept === "dispatch" || dept === "fleet operations & dispatch" || dept.includes("dispatch")) && !isOwner && !isManager;
+  const isHrRole = (isHr || role === "hr" || dept === "hr" || dept.includes("human resource")) && !isOwner;
+  const isAccountantRole = (isAccountant || role === "accountant" || dept === "finance" || dept === "accounting" || dept.includes("account")) && !isOwner && !isHrRole;
+  const isTechnicianRole = (role === "technician" || dept === "workshop" || dept === "mechanic") && !isOwner && !isHrRole && !isAccountantRole;
+  const isStoresRole = (dept === "stores" || dept === "inventory" || dept.includes("spare part") || dept.includes("store")) && !isOwner && !isManager && !isHrRole && !isAccountantRole;
+  const isDispatcherRole = (role === "viewer" || dept === "dispatch" || dept === "fleet operations & dispatch" || dept.includes("dispatch")) && !isOwner && !isManager && !isHrRole && !isAccountantRole;
   const industry = organisation?.industry_profile;
 
   // 1. Safety department user or safety-only module subscription
