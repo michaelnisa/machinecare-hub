@@ -712,35 +712,64 @@ serve(async (req) => {
         }
       }
 
-      // Ingest detected live drivers into the drivers table
+      // Ingest detected live drivers into the drivers table (skipping excluded & already-edited drivers)
       if (driversToSync.size > 0) {
         try {
+          const normKeyFn = (v: unknown) => String(v || "").trim().replace(/\s+/g, " ").toLowerCase();
+          const excludedKeys = new Set<string>();
+          try {
+            const { data: exOrg } = await supabase
+              .from("organisations")
+              .select("trakzee_excluded_drivers")
+              .eq("id", targetOrgId)
+              .maybeSingle();
+            if (Array.isArray(exOrg?.trakzee_excluded_drivers)) {
+              for (const item of exOrg.trakzee_excluded_drivers) {
+                const k = normKeyFn(item);
+                if (k) excludedKeys.add(k);
+              }
+            }
+          } catch (_) {}
+
           const { data: existingDrivers } = await supabase
             .from("drivers")
-            .select("id, full_name")
+            .select("id, full_name, notes")
             .eq("organisation_id", targetOrgId);
 
-          const existingNames = new Set(
-            (existingDrivers || []).map((d: any) => String(d.full_name || "").trim().toLowerCase())
-          );
+          const existingKeys = new Set<string>();
+          for (const d of existingDrivers || []) {
+            const nk = normKeyFn(d.full_name);
+            if (nk) existingKeys.add(nk);
+            if (d.notes && typeof d.notes === "string" && d.notes.trim().startsWith("{")) {
+              try {
+                const parsed = JSON.parse(d.notes);
+                const tk = normKeyFn(parsed?.trakzee_driver_key);
+                if (tk) existingKeys.add(tk);
+              } catch (_) {}
+            }
+          }
 
           for (const [normKey, dInfo] of driversToSync.entries()) {
-            if (!existingNames.has(normKey)) {
-              const newDriver = {
-                organisation_id: targetOrgId,
-                full_name: dInfo.fullName,
-                phone: null,
-                status: "active",
-                notes: JSON.stringify({
-                  driver_code: `DRV-${String(Math.floor(100 + Math.random() * 900))}`,
-                  source: "trakzee_telematics",
-                  assigned_vehicle: dInfo.vehiclePlate,
-                }),
-              };
-              const { error: dErr } = await supabase.from("drivers").insert(newDriver);
-              if (!dErr) {
-                existingNames.add(normKey);
-              }
+            const cleanKey = normKeyFn(dInfo.fullName) || normKeyFn(normKey);
+            if (!cleanKey || excludedKeys.has(cleanKey) || existingKeys.has(cleanKey)) {
+              continue;
+            }
+            const newDriver = {
+              organisation_id: targetOrgId,
+              full_name: dInfo.fullName,
+              phone: null,
+              status: "active",
+              notes: JSON.stringify({
+                driver_code: `DRV-${String(Math.floor(100 + Math.random() * 900))}`,
+                source: "trakzee_telematics",
+                trakzee_driver_key: cleanKey,
+                assigned_vehicle: dInfo.vehiclePlate,
+                manually_edited: false,
+              }),
+            };
+            const { error: dErr } = await supabase.from("drivers").insert(newDriver);
+            if (!dErr) {
+              existingKeys.add(cleanKey);
             }
           }
         } catch (_) {}

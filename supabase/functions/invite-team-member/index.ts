@@ -49,7 +49,8 @@ Deno.serve(async (req) => {
 
     const body = await req.json()
     const rawEmail = body.email
-    const role = body.role || 'technician'
+    const requestedRole = body.effective_role || body.role || 'technician'
+    let dbRole = body.role || 'technician'
     const department = body.department || null
     const safetyRole = body.safety_role || body.safetyRole || (department === 'safety' ? 'officer' : null)
     const fullName = body.full_name || body.fullName || ''
@@ -84,17 +85,37 @@ Deno.serve(async (req) => {
       .eq('organisation_id', profile.organisation_id)
       .eq('email', normalizedEmail)
 
-    const { error: insertError } = await adminClient
+    let { error: insertError } = await adminClient
       .from('org_invites')
       .insert({
         organisation_id: profile.organisation_id,
         email: normalizedEmail,
-        role,
+        role: dbRole,
         department,
         safety_role: safetyRole,
         invited_by: profile.id,
         token,
       })
+
+    if (
+      insertError &&
+      /invalid input value for enum app_role/i.test(insertError.message || '') &&
+      (dbRole === 'hr' || dbRole === 'accountant')
+    ) {
+      dbRole = 'technician'
+      const retryInsert = await adminClient
+        .from('org_invites')
+        .insert({
+          organisation_id: profile.organisation_id,
+          email: normalizedEmail,
+          role: dbRole,
+          department,
+          safety_role: safetyRole,
+          invited_by: profile.id,
+          token,
+        })
+      insertError = retryInsert.error
+    }
 
     if (insertError) {
       console.error('Failed to create org_invites record:', insertError)
@@ -120,7 +141,7 @@ Deno.serve(async (req) => {
           full_name: fullName || normalizedEmail.split('@')[0],
           organisation_id: profile.organisation_id,
           organisation_name: orgName,
-          role,
+          role: requestedRole,
           department,
           must_change_password: true,
         },
@@ -143,7 +164,7 @@ Deno.serve(async (req) => {
               full_name: fullName || existingUser.user_metadata?.full_name || normalizedEmail.split('@')[0],
               organisation_id: profile.organisation_id,
               organisation_name: orgName,
-              role,
+              role: requestedRole,
               department,
               must_change_password: true,
             },
@@ -163,15 +184,29 @@ Deno.serve(async (req) => {
           { onConflict: 'id' }
         )
 
-        // Link role
-        await adminClient.from('user_roles').upsert(
+        // Link role (with fallback if DB enum hasn't added hr/accountant yet)
+        const { error: roleUpsertErr } = await adminClient.from('user_roles').upsert(
           {
             user_id: userId,
             organisation_id: profile.organisation_id,
-            role,
+            role: dbRole,
           },
           { onConflict: 'user_id,organisation_id' }
         )
+        if (
+          roleUpsertErr &&
+          /invalid input value for enum app_role/i.test(roleUpsertErr.message || '') &&
+          (dbRole === 'hr' || dbRole === 'accountant')
+        ) {
+          await adminClient.from('user_roles').upsert(
+            {
+              user_id: userId,
+              organisation_id: profile.organisation_id,
+              role: 'technician',
+            },
+            { onConflict: 'user_id,organisation_id' }
+          )
+        }
 
         // Mark org_invites as accepted
         await adminClient
@@ -190,7 +225,7 @@ Deno.serve(async (req) => {
             directCreated: true,
             email: normalizedEmail,
             password: initialPassword,
-            role,
+            role: requestedRole,
             department,
             fullName: fullName || normalizedEmail.split('@')[0],
             token,
@@ -215,7 +250,7 @@ Deno.serve(async (req) => {
           redirectTo: inviteLink,
           data: {
             organisation_id: profile.organisation_id,
-            role,
+            role: requestedRole,
             department,
             safety_role: safetyRole,
             invited_by: profile.id,
@@ -250,7 +285,7 @@ Deno.serve(async (req) => {
         token,
         inviteLink,
         email: normalizedEmail,
-        role,
+        role: requestedRole,
         organisationName: orgName,
         warning: warningMsg,
         message: emailSent

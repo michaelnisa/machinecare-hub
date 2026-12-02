@@ -86,6 +86,19 @@ describe("useUserRole", () => {
     expect(result.current.can("hr")).toBe(false);
   });
 
+  it("elevates fallback technician role to hr/accountant when profile department matches", async () => {
+    mockUseAuth.mockReturnValue({
+      user: { id: "user-hr", user_metadata: { role: "hr" } },
+      profile: { organisation_id: "org-1", department: "Human Resources & Administration" },
+    });
+    mockRoles(["technician"]);
+    const { result } = renderHook(() => useUserRole());
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.role).toBe("hr");
+    expect(result.current.isHr).toBe(true);
+    expect(result.current.hasPermission("hr:write")).toBe(true);
+  });
+
   it("does not fetch roles when there is no signed-in user", () => {
     mockUseAuth.mockReturnValue({ user: null, profile: null });
     const { result } = renderHook(() => useUserRole());

@@ -36,6 +36,22 @@ import { formatDate, initials } from "@/lib/format";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { cn } from "@/lib/utils";
 
+const isAppRoleEnumError = (msg?: string | null) =>
+  /invalid input value for enum app_role/i.test(msg || "");
+
+const toDbSafeFallbackRole = (r: Role): "technician" | Role =>
+  r === "hr" || r === "accountant" ? "technician" : r;
+
+const resolveDisplayRole = (dbRole: Role, department?: string | null): Role => {
+  if (dbRole === "owner" || dbRole === "manager" || dbRole === "hr" || dbRole === "accountant") {
+    return dbRole;
+  }
+  const dept = (department || "").toLowerCase().trim();
+  if (dept === "hr" || dept.includes("human resource")) return "hr";
+  if (dept === "finance" || dept === "accounting" || dept.includes("account")) return "accountant";
+  return dbRole;
+};
+
 const STANDARD_ROLES: Role[] = ["owner", "manager", "hr", "accountant", "engineer", "technician", "viewer"];
 const FLEET_ROLES: Role[] = ["owner", "manager", "hr", "accountant", "engineer", "technician", "viewer"];
 
@@ -100,9 +116,52 @@ export default function Team() {
     const { error } = await supabase.rpc("set_user_role", {
       _user_id: userId,
       _org_id: profile.organisation_id,
-      _role: newRole,
+      _role: newRole as any,
     });
-    if (error) return toast.error(error.message);
+    if (error) {
+      if (isAppRoleEnumError(error.message) && (newRole === "hr" || newRole === "accountant")) {
+        const targetDept =
+          newRole === "hr"
+            ? isFleetMode
+              ? "Human Resources & Administration"
+              : "Human Resources"
+            : isFleetMode
+            ? "Finance & Accounts"
+            : "Finance & Accounting";
+
+        await supabase
+          .from("profiles")
+          .update({ department: targetDept })
+          .eq("id", userId)
+          .eq("organisation_id", profile.organisation_id);
+
+        const { error: fbErr } = await supabase.rpc("set_user_role", {
+          _user_id: userId,
+          _org_id: profile.organisation_id,
+          _role: toDbSafeFallbackRole(newRole) as any,
+        });
+        if (fbErr) return toast.error(fbErr.message);
+        toast.success(`Role updated to ${getRoleTitle(newRole)}`);
+        load();
+        return;
+      }
+      return toast.error(error.message);
+    }
+    if (newRole === "hr" || newRole === "accountant") {
+      const targetDept =
+        newRole === "hr"
+          ? isFleetMode
+            ? "Human Resources & Administration"
+            : "Human Resources"
+          : isFleetMode
+          ? "Finance & Accounts"
+          : "Finance & Accounting";
+      await supabase
+        .from("profiles")
+        .update({ department: targetDept })
+        .eq("id", userId)
+        .eq("organisation_id", profile.organisation_id);
+    }
     toast.success("Role updated");
     load();
   };
@@ -123,13 +182,33 @@ export default function Team() {
     setResendingEmailId(inv.id);
     try {
       const appOrigin = window.location.origin;
-      const { data, error } = await supabase.functions.invoke("invite-team-member", {
+      const effectiveRole = resolveDisplayRole(inv.role as Role, inv.department);
+      let { data, error } = await supabase.functions.invoke("invite-team-member", {
         body: {
           email: inv.email,
-          role: inv.role,
+          role: effectiveRole,
+          department: inv.department,
           origin: appOrigin,
         },
       });
+      if (
+        (error || !data?.success) &&
+        (effectiveRole === "hr" || effectiveRole === "accountant")
+      ) {
+        const retryRes = await supabase.functions.invoke("invite-team-member", {
+          body: {
+            email: inv.email,
+            role: toDbSafeFallbackRole(effectiveRole),
+            effective_role: effectiveRole,
+            department: inv.department,
+            origin: appOrigin,
+          },
+        });
+        if (!retryRes.error && retryRes.data?.success) {
+          data = retryRes.data;
+          error = null;
+        }
+      }
 
       if (error) throw error;
       if (data?.emailSent) {
@@ -229,7 +308,7 @@ export default function Team() {
                       <Mail className="mr-1 inline h-3.5 w-3.5 text-muted-foreground" />
                       {inv.email}
                     </td>
-                    <td className="px-5 py-3 capitalize">{inv.role}</td>
+                    <td className="px-5 py-3 capitalize">{resolveDisplayRole(inv.role as Role, inv.department)}</td>
                     <td className="px-5 py-3 text-muted-foreground">
                       <Clock className="mr-1 inline h-3 w-3" />
                       {expired ? (
@@ -301,7 +380,7 @@ export default function Team() {
           <tbody>
             {members.map((m) => {
               const userRoles = roles[m.id] ?? [];
-              const primary = (userRoles[0] ?? "viewer") as Role;
+              const primary = resolveDisplayRole((userRoles[0] ?? "viewer") as Role, m.department);
               const canEdit =
                 isManager &&
                 m.id !== profile?.id &&
@@ -463,9 +542,28 @@ function InviteDialog({
         payload.direct_create = true;
       }
 
-      const { data, error: fnError } = await supabase.functions.invoke("invite-team-member", {
+      let { data, error: fnError } = await supabase.functions.invoke("invite-team-member", {
         body: payload,
       });
+
+      // If the live DB enum app_role hasn't added 'hr'/'accountant' yet, retry with DB-safe role while preserving department
+      if (
+        (fnError || !data?.success) &&
+        (role === "hr" || role === "accountant") &&
+        (isAppRoleEnumError(data?.error) || isAppRoleEnumError(fnError?.message) || fnError)
+      ) {
+        const retryRes = await supabase.functions.invoke("invite-team-member", {
+          body: {
+            ...payload,
+            role: toDbSafeFallbackRole(role),
+            effective_role: role,
+          },
+        });
+        if (!retryRes.error && retryRes.data?.success) {
+          data = retryRes.data;
+          fnError = null;
+        }
+      }
 
       if (!fnError && data?.success) {
         if (data.directCreated) {
@@ -530,6 +628,17 @@ function InviteDialog({
         .insert(insertObj)
         .select("token")
         .single();
+
+      if (error && isAppRoleEnumError(error.message) && (role === "hr" || role === "accountant")) {
+        insertObj.role = toDbSafeFallbackRole(role);
+        const resRetry = await supabase
+          .from("org_invites")
+          .insert(insertObj)
+          .select("token")
+          .single();
+        data = resRetry.data;
+        error = resRetry.error;
+      }
 
       if (error && error.message?.toLowerCase().includes("department")) {
         delete insertObj.department;

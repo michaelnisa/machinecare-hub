@@ -4138,6 +4138,7 @@ export type Database = {
           stock_count_variance_approval_threshold: number | null
           trakzee_company_name: string | null
           trakzee_enabled: boolean | null
+          trakzee_excluded_drivers: Json | null
           trakzee_last_synced_at: string | null
           trakzee_password: string | null
           trakzee_project_id: string | null
@@ -4176,6 +4177,7 @@ export type Database = {
           stock_count_variance_approval_threshold?: number | null
           trakzee_company_name?: string | null
           trakzee_enabled?: boolean | null
+          trakzee_excluded_drivers?: Json | null
           trakzee_last_synced_at?: string | null
           trakzee_password?: string | null
           trakzee_project_id?: string | null
@@ -4214,6 +4216,7 @@ export type Database = {
           stock_count_variance_approval_threshold?: number | null
           trakzee_company_name?: string | null
           trakzee_enabled?: boolean | null
+          trakzee_excluded_drivers?: Json | null
           trakzee_last_synced_at?: string | null
           trakzee_password?: string | null
           trakzee_project_id?: string | null
@@ -8004,7 +8007,7 @@ export type Database = {
       }
     }
     Enums: {
-      app_role: "owner" | "manager" | "technician" | "viewer" | "engineer"
+      app_role: "owner" | "manager" | "hr" | "accountant" | "technician" | "viewer" | "engineer"
       industry_profile: "manufacturing" | "fleet_logistics" | "garage" | "mixed"
     }
     CompositeTypes: {
@@ -8133,7 +8136,7 @@ export type CompositeTypes<
 export const Constants = {
   public: {
     Enums: {
-      app_role: ["owner", "manager", "technician", "viewer", "engineer"],
+      app_role: ["owner", "manager", "hr", "accountant", "technician", "viewer", "engineer"],
       industry_profile: ["manufacturing", "fleet_logistics", "garage", "mixed"],
     },
   },

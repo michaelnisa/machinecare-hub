@@ -9,10 +9,238 @@ import {
   normalizeTelematicsStatus,
   generateDriverCode,
   cleanDriverName,
+  normalizeTrakzeeDriverKey,
   parseMachine,
   SAFE_MACHINE_COLUMNS,
   type TelematicsStatus,
 } from "@/lib/fleet-metadata";
+
+const EXCLUDED_DRIVERS_STORAGE_PREFIX = "mc_trakzee_deleted_drivers_";
+let orgExcludedColumnAvailable: boolean | null = null;
+
+function isLogistixwareOrganisation(orgId?: string | null, orgName?: string | null): boolean {
+  return (
+    orgId === "df6b0c4b-e56b-4694-838a-0381eb480043" ||
+    Boolean(orgName && orgName.toLowerCase().includes("logistix"))
+  );
+}
+
+function readLocalExcludedDrivers(organisationId: string): string[] {
+  if (typeof window === "undefined" || !organisationId) return [];
+  try {
+    const raw = localStorage.getItem(`${EXCLUDED_DRIVERS_STORAGE_PREFIX}${organisationId}`);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? parsed.map((n) => normalizeTrakzeeDriverKey(String(n))).filter(Boolean)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeLocalExcludedDrivers(organisationId: string, names: Iterable<string>): void {
+  if (typeof window === "undefined" || !organisationId) return;
+  try {
+    const unique = Array.from(new Set(Array.from(names).map((n) => normalizeTrakzeeDriverKey(n)).filter(Boolean)));
+    localStorage.setItem(`${EXCLUDED_DRIVERS_STORAGE_PREFIX}${organisationId}`, JSON.stringify(unique));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function extractDriverNoteMeta(notes?: string | null): {
+  source?: string | null;
+  trakzee_driver_key?: string | null;
+  manually_edited?: boolean;
+} {
+  if (!notes || typeof notes !== "string" || !notes.trim().startsWith("{")) return {};
+  try {
+    const parsed = JSON.parse(notes);
+    return {
+      source: parsed.source ?? null,
+      trakzee_driver_key: parsed.trakzee_driver_key ? normalizeTrakzeeDriverKey(parsed.trakzee_driver_key) : null,
+      manually_edited: Boolean(parsed.manually_edited),
+    };
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * Returns the set of normalized driver names/keys manually deleted in MachineCare
+ * so Trakzee live sync does not re-import inactive or removed drivers.
+ */
+export async function getExcludedTrakzeeDrivers(organisationId: string): Promise<Set<string>> {
+  const excluded = new Set<string>(readLocalExcludedDrivers(organisationId));
+  if (!organisationId || orgExcludedColumnAvailable === false) {
+    return excluded;
+  }
+
+  try {
+    const { data, error } = await (supabase as any)
+      .from("organisations")
+      .select("trakzee_excluded_drivers")
+      .eq("id", organisationId)
+      .maybeSingle();
+
+    if (error) {
+      const msg = String(error.message || "").toLowerCase();
+      if (msg.includes("trakzee_excluded_drivers") || error.code === "42703" || error.code === "PGRST204") {
+        orgExcludedColumnAvailable = false;
+      }
+      return excluded;
+    }
+
+    orgExcludedColumnAvailable = true;
+    const remoteList = Array.isArray(data?.trakzee_excluded_drivers) ? data.trakzee_excluded_drivers : [];
+    for (const item of remoteList) {
+      const key = normalizeTrakzeeDriverKey(String(item));
+      if (key) excluded.add(key);
+    }
+    if (remoteList.length > 0) {
+      writeLocalExcludedDrivers(organisationId, excluded);
+    }
+  } catch {
+    // Non-fatal fallback to local exclusions
+  }
+  return excluded;
+}
+
+/**
+ * Marks one or more Trakzee driver names/keys as permanently excluded from auto-import.
+ */
+export async function excludeTrakzeeDriver(
+  organisationId: string,
+  names: Array<string | null | undefined>,
+): Promise<void> {
+  if (!organisationId) return;
+  const toAdd = names.map((n) => normalizeTrakzeeDriverKey(n)).filter(Boolean);
+  if (toAdd.length === 0) return;
+
+  const merged = await getExcludedTrakzeeDrivers(organisationId);
+  toAdd.forEach((k) => merged.add(k));
+  writeLocalExcludedDrivers(organisationId, merged);
+
+  if (orgExcludedColumnAvailable !== false) {
+    try {
+      const { error } = await (supabase as any)
+        .from("organisations")
+        .update({ trakzee_excluded_drivers: Array.from(merged) })
+        .eq("id", organisationId);
+      if (error) {
+        const msg = String(error.message || "").toLowerCase();
+        if (msg.includes("trakzee_excluded_drivers") || error.code === "42703" || error.code === "PGRST204") {
+          orgExcludedColumnAvailable = false;
+        }
+      } else {
+        orgExcludedColumnAvailable = true;
+      }
+    } catch {
+      // Non-fatal when column not yet migrated or user lacks org write access
+    }
+  }
+}
+
+/**
+ * Removes a driver name/key from the Trakzee exclusion list (e.g. when manually re-added).
+ */
+export async function unexcludeTrakzeeDriver(
+  organisationId: string,
+  names: Array<string | null | undefined>,
+): Promise<void> {
+  if (!organisationId) return;
+  const toRemove = new Set(names.map((n) => normalizeTrakzeeDriverKey(n)).filter(Boolean));
+  if (toRemove.size === 0) return;
+
+  const current = await getExcludedTrakzeeDrivers(organisationId);
+  let changed = false;
+  for (const k of toRemove) {
+    if (current.delete(k)) changed = true;
+  }
+  if (!changed) return;
+
+  writeLocalExcludedDrivers(organisationId, current);
+  if (orgExcludedColumnAvailable !== false) {
+    try {
+      await (supabase as any)
+        .from("organisations")
+        .update({ trakzee_excluded_drivers: Array.from(current) })
+        .eq("id", organisationId);
+    } catch {
+      // Non-fatal
+    }
+  }
+}
+
+/**
+ * Reconciles Trakzee-auto-imported drivers against MachineCare deletions and manual edits:
+ * removes auto-imported rows whose key is in the exclusion list or already claimed by a manually edited driver.
+ */
+export async function reconcileTrakzeeDrivers(organisationId: string): Promise<number> {
+  if (!organisationId) return 0;
+  try {
+    const excludedSet = await getExcludedTrakzeeDrivers(organisationId);
+    const { data: rows, error } = await supabase
+      .from("drivers")
+      .select("id, full_name, notes")
+      .eq("organisation_id", organisationId);
+
+    if (error || !rows || rows.length === 0) return 0;
+
+    const claimedIdsByKey = new Map<string, string>();
+    const editedRows: Array<{ id: string; full_name: string; meta: ReturnType<typeof extractDriverNoteMeta> }> = [];
+    const telematicsAutoRows: Array<{ id: string; full_name: string; meta: ReturnType<typeof extractDriverNoteMeta> }> = [];
+
+    for (const r of rows) {
+      const meta = extractDriverNoteMeta(r.notes);
+      const isAutoTelematics = meta.source === "trakzee_telematics" && !meta.manually_edited;
+      const entry = { id: r.id, full_name: r.full_name, meta };
+      if (isAutoTelematics) {
+        telematicsAutoRows.push(entry);
+      } else {
+        editedRows.push(entry);
+      }
+    }
+
+    for (const r of editedRows) {
+      const nameKey = normalizeTrakzeeDriverKey(r.full_name);
+      if (nameKey && !claimedIdsByKey.has(nameKey)) claimedIdsByKey.set(nameKey, r.id);
+      if (r.meta.trakzee_driver_key && !claimedIdsByKey.has(r.meta.trakzee_driver_key)) {
+        claimedIdsByKey.set(r.meta.trakzee_driver_key, r.id);
+      }
+    }
+
+    const idsToDelete: string[] = [];
+    const seenAutoKeys = new Set<string>();
+
+    for (const r of telematicsAutoRows) {
+      const nameKey = normalizeTrakzeeDriverKey(r.full_name);
+      const tKey = r.meta.trakzee_driver_key || nameKey;
+
+      const isExcluded = (nameKey && excludedSet.has(nameKey)) || (tKey && excludedSet.has(tKey));
+      const claimedByEdited =
+        (nameKey && claimedIdsByKey.has(nameKey)) || (tKey && claimedIdsByKey.has(tKey));
+      const isDuplicateAuto =
+        (tKey && seenAutoKeys.has(tKey)) || (nameKey && seenAutoKeys.has(nameKey));
+
+      if (isExcluded || claimedByEdited || isDuplicateAuto) {
+        idsToDelete.push(r.id);
+      } else {
+        if (nameKey) seenAutoKeys.add(nameKey);
+        if (tKey) seenAutoKeys.add(tKey);
+      }
+    }
+
+    if (idsToDelete.length > 0) {
+      await supabase.from("drivers").delete().in("id", idsToDelete);
+    }
+
+    return idsToDelete.length;
+  } catch {
+    return 0;
+  }
+}
 
 export interface TrakzeeConfig {
   trakzee_enabled: boolean;
@@ -493,35 +721,44 @@ export async function directClientSyncTrakzeeFleet(
       }
     }
 
-    // 5.b Ingest detected live drivers into the drivers table
+    // 5.b Ingest detected live drivers into the drivers table (skipping excluded & preserving edited drivers)
     if (driversToSync.size > 0) {
       try {
+        const excludedSet = await getExcludedTrakzeeDrivers(targetOrgId);
         const { data: existingDrivers } = await supabase
           .from("drivers")
-          .select("id, full_name")
+          .select("id, full_name, notes")
           .eq("organisation_id", targetOrgId);
 
-        const existingNames = new Set(
-          (existingDrivers || []).map((d: any) => String(d.full_name || "").trim().toLowerCase())
-        );
+        const existingKeys = new Set<string>();
+        for (const d of existingDrivers || []) {
+          const nameKey = normalizeTrakzeeDriverKey(d.full_name);
+          if (nameKey) existingKeys.add(nameKey);
+          const meta = extractDriverNoteMeta(d.notes);
+          if (meta.trakzee_driver_key) existingKeys.add(meta.trakzee_driver_key);
+        }
 
         for (const [normKey, dInfo] of driversToSync.entries()) {
-          if (!existingNames.has(normKey)) {
-            const newDriver = {
-              organisation_id: targetOrgId,
-              full_name: dInfo.fullName,
-              phone: null,
-              status: "active",
-              notes: JSON.stringify({
-                driver_code: generateDriverCode(dInfo.fullName),
-                source: "trakzee_telematics",
-                assigned_vehicle: dInfo.vehiclePlate,
-              }),
-            };
-            const { error: dErr } = await supabase.from("drivers").insert(newDriver);
-            if (!dErr) {
-              existingNames.add(normKey);
-            }
+          const cleanKey = normalizeTrakzeeDriverKey(dInfo.fullName) || normKey;
+          if (excludedSet.has(cleanKey) || existingKeys.has(cleanKey)) {
+            continue;
+          }
+          const newDriver = {
+            organisation_id: targetOrgId,
+            full_name: dInfo.fullName,
+            phone: null,
+            status: "active",
+            notes: JSON.stringify({
+              driver_code: generateDriverCode(dInfo.fullName),
+              source: "trakzee_telematics",
+              trakzee_driver_key: cleanKey,
+              assigned_vehicle: dInfo.vehiclePlate,
+              manually_edited: false,
+            }),
+          };
+          const { error: dErr } = await supabase.from("drivers").insert(newDriver);
+          if (!dErr) {
+            existingKeys.add(cleanKey);
           }
         }
       } catch (dErr) {
@@ -579,9 +816,7 @@ export async function syncTrakzeeDrivers(organisationId: string): Promise<{
       if (orgData?.id) targetOrgId = orgData.id;
     } catch (_) {}
 
-    const isLogistixwareOrg =
-      targetOrgId === "df6b0c4b-e56b-4694-838a-0381eb480043" ||
-      Boolean(orgData?.name?.toLowerCase().includes("logistix"));
+    const isLogistixwareOrg = isLogistixwareOrganisation(targetOrgId, orgData?.name);
 
     if (orgData && !orgData.trakzee_enabled && !isLogistixwareOrg) {
       return {
@@ -592,6 +827,8 @@ export async function syncTrakzeeDrivers(organisationId: string): Promise<{
         error: "Live GPS & Telematics (Trakzee) is not enabled for this account.",
       };
     }
+
+    const excludedSet = await getExcludedTrakzeeDrivers(targetOrgId);
 
     // 1. First trigger fleet sync to ensure vehicles and telematics notes are up to date
     try {
@@ -613,8 +850,8 @@ export async function syncTrakzeeDrivers(organisationId: string): Promise<{
         const m = parseMachine(rawMachine);
         const plate = m.plate_number || m.name;
         if (m.telematics_driver_name) {
-          const key = m.telematics_driver_name.toLowerCase();
-          if (!driversMap.has(key)) {
+          const key = normalizeTrakzeeDriverKey(m.telematics_driver_name);
+          if (key && !excludedSet.has(key) && !driversMap.has(key)) {
             driversMap.set(key, { fullName: m.telematics_driver_name, vehiclePlate: plate });
           }
         }
@@ -631,52 +868,44 @@ export async function syncTrakzeeDrivers(organisationId: string): Promise<{
       const companyName = orgData?.trakzee_company_name || (isLogistixwareOrg ? "LOGISTIXWARE" : "");
       const projectId = orgData?.trakzee_project_id || (isLogistixwareOrg ? "37" : "");
 
-      if (!username || !password || !companyName) {
-        // No direct credentials configured, finish with existing machine drivers
-        return {
-          success: true,
-          drivers_imported: 0,
-          drivers_found: driversMap.size,
-          drivers: Array.from(driversMap.values()).map(d => d.fullName),
-        };
-      }
+      if (username && password && companyName) {
+        const loginRes = await fetch(`${serverUrl}?token=generateAccessToken`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ username, password }),
+        });
 
-      const loginRes = await fetch(`${serverUrl}?token=generateAccessToken`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ username, password }),
-      });
+        if (loginRes.ok) {
+          const loginData = await loginRes.json();
+          const token = loginData?.data?.token;
+          if (token) {
+            const liveRes = await fetch(`${serverUrl}?token=getTokenBaseLiveData&ProjectId=${encodeURIComponent(projectId)}`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json", "auth-code": token },
+              body: JSON.stringify({ company_names: companyName, format: "json" }),
+            });
 
-      if (loginRes.ok) {
-        const loginData = await loginRes.json();
-        const token = loginData?.data?.token;
-        if (token) {
-          const liveRes = await fetch(`${serverUrl}?token=getTokenBaseLiveData&ProjectId=${encodeURIComponent(projectId)}`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json", "auth-code": token },
-            body: JSON.stringify({ company_names: companyName, format: "json" }),
-          });
+            if (liveRes.ok) {
+              const liveData = await liveRes.json();
+              const vehicleList: any[] =
+                liveData?.root?.VehicleData ||
+                liveData?.VehicleData ||
+                (Array.isArray(liveData) ? liveData : []);
 
-          if (liveRes.ok) {
-            const liveData = await liveRes.json();
-            const vehicleList: any[] =
-              liveData?.root?.VehicleData ||
-              liveData?.VehicleData ||
-              (Array.isArray(liveData) ? liveData : []);
+              for (const tVehicle of vehicleList) {
+                const rawPlate = String(tVehicle.Vehicle_No || tVehicle.Vehicle_Name || "").trim();
+                const driverName = cleanDriverName(
+                  tVehicle.Driver_First_Name,
+                  tVehicle.Driver_Middle_Name,
+                  tVehicle.Driver_Last_Name,
+                  tVehicle.Driver_Name
+                );
 
-            for (const tVehicle of vehicleList) {
-              const rawPlate = String(tVehicle.Vehicle_No || tVehicle.Vehicle_Name || "").trim();
-              const driverName = cleanDriverName(
-                tVehicle.Driver_First_Name,
-                tVehicle.Driver_Middle_Name,
-                tVehicle.Driver_Last_Name,
-                tVehicle.Driver_Name
-              );
-
-              if (driverName && driverName.length > 1) {
-                const key = driverName.toLowerCase();
-                if (!driversMap.has(key)) {
-                  driversMap.set(key, { fullName: driverName, vehiclePlate: rawPlate });
+                if (driverName && driverName.length > 1) {
+                  const key = normalizeTrakzeeDriverKey(driverName);
+                  if (key && !excludedSet.has(key) && !driversMap.has(key)) {
+                    driversMap.set(key, { fullName: driverName, vehiclePlate: rawPlate });
+                  }
                 }
               }
             }
@@ -687,42 +916,52 @@ export async function syncTrakzeeDrivers(organisationId: string): Promise<{
       // Direct fetch may be blocked by CORS in some browsers; server edge function sync above handles this.
     }
 
+    // Reconcile any rows inserted by the server edge function that match deleted/edited MachineCare drivers
+    await reconcileTrakzeeDrivers(targetOrgId);
+
     // 4. Query existing drivers in this organisation
     const { data: existingDrivers, error: dFetchErr } = await supabase
       .from("drivers")
-      .select("id, full_name")
+      .select("id, full_name, notes")
       .eq("organisation_id", targetOrgId);
 
     if (dFetchErr) {
       return { success: false, drivers_imported: 0, drivers_found: driversMap.size, drivers: [], error: dFetchErr.message };
     }
 
-    const existingNames = new Set(
-      (existingDrivers || []).map((d: any) => String(d.full_name || "").trim().toLowerCase())
-    );
+    const existingKeys = new Set<string>();
+    for (const d of existingDrivers || []) {
+      const nameKey = normalizeTrakzeeDriverKey(d.full_name);
+      if (nameKey) existingKeys.add(nameKey);
+      const meta = extractDriverNoteMeta(d.notes);
+      if (meta.trakzee_driver_key) existingKeys.add(meta.trakzee_driver_key);
+    }
 
     let importedCount = 0;
     const driverList: string[] = [];
 
     for (const [key, dInfo] of driversMap.entries()) {
       driverList.push(dInfo.fullName);
-      if (!existingNames.has(key)) {
-        const newDriver = {
-          organisation_id: targetOrgId,
-          full_name: dInfo.fullName,
-          phone: null,
-          status: "active",
-          notes: JSON.stringify({
-            driver_code: generateDriverCode(dInfo.fullName),
-            source: "trakzee_telematics",
-            assigned_vehicle: dInfo.vehiclePlate,
-          }),
-        };
-        const { error: insErr } = await supabase.from("drivers").insert(newDriver);
-        if (!insErr) {
-          importedCount++;
-          existingNames.add(key);
-        }
+      if (excludedSet.has(key) || existingKeys.has(key)) {
+        continue;
+      }
+      const newDriver = {
+        organisation_id: targetOrgId,
+        full_name: dInfo.fullName,
+        phone: null,
+        status: "active",
+        notes: JSON.stringify({
+          driver_code: generateDriverCode(dInfo.fullName),
+          source: "trakzee_telematics",
+          trakzee_driver_key: key,
+          assigned_vehicle: dInfo.vehiclePlate,
+          manually_edited: false,
+        }),
+      };
+      const { error: insErr } = await supabase.from("drivers").insert(newDriver);
+      if (!insErr) {
+        importedCount++;
+        existingKeys.add(key);
       }
     }
 
@@ -833,6 +1072,8 @@ export async function syncTrakzeeFleet(
         rate_limited: data?.rate_limited ?? false,
       };
     }
+
+    await reconcileTrakzeeDrivers(organisationId);
 
     return {
       success: true,

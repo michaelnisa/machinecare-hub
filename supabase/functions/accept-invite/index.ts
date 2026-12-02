@@ -80,7 +80,7 @@ Deno.serve(async (req) => {
         { onConflict: 'id' }
       )
 
-      await adminClient.from('user_roles').upsert(
+      const { error: rErrA } = await adminClient.from('user_roles').upsert(
         {
           user_id: user.id,
           organisation_id: orgId,
@@ -88,6 +88,20 @@ Deno.serve(async (req) => {
         },
         { onConflict: 'user_id,organisation_id' }
       )
+      if (
+        rErrA &&
+        /invalid input value for enum app_role/i.test(rErrA.message || '') &&
+        (assignedRole === 'hr' || assignedRole === 'accountant')
+      ) {
+        await adminClient.from('user_roles').upsert(
+          {
+            user_id: user.id,
+            organisation_id: orgId,
+            role: 'technician',
+          },
+          { onConflict: 'user_id,organisation_id' }
+        )
+      }
 
       await adminClient.from('org_invites').update({
         status: 'accepted',
@@ -175,7 +189,7 @@ Deno.serve(async (req) => {
     { onConflict: 'id' }
   )
 
-  await adminClient.from('user_roles').upsert(
+  const { error: rErrB } = await adminClient.from('user_roles').upsert(
     {
       user_id: userId,
       organisation_id: orgId,
@@ -183,6 +197,20 @@ Deno.serve(async (req) => {
     },
     { onConflict: 'user_id,organisation_id' }
   )
+  if (
+    rErrB &&
+    /invalid input value for enum app_role/i.test(rErrB.message || '') &&
+    (assignedRole === 'hr' || assignedRole === 'accountant')
+  ) {
+    await adminClient.from('user_roles').upsert(
+      {
+        user_id: userId,
+        organisation_id: orgId,
+        role: 'technician',
+      },
+      { onConflict: 'user_id,organisation_id' }
+    )
+  }
 
   await adminClient.from('org_invites').update({
     status: 'accepted',

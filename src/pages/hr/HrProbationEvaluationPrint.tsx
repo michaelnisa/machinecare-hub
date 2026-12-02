@@ -284,6 +284,39 @@ export default function HrProbationEvaluationPrint() {
           </div>
         </div>
 
+        {/* OPERATIONS MANAGER'S EVALUATION & COMMENTS */}
+        <div className="mb-5 space-y-2 border-t border-slate-200 pt-3">
+          <div className="flex justify-between items-baseline">
+            <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wide">
+              Operations Manager&apos;s Evaluation &amp; Comments
+            </h3>
+            <span className="text-[11px] italic text-slate-500">Operational readiness, safety &amp; productivity review</span>
+          </div>
+          <div className="text-xs space-y-1">
+            <span className="font-bold text-slate-700">
+              Operations Manager Comments
+              {ev.operations_manager_review?.manager_name ? ` (${ev.operations_manager_review.manager_name})` : ""}:
+            </span>
+            <div className="p-2 rounded border border-slate-300 bg-slate-50/50 min-h-[38px]">
+              {ev.operations_manager_review?.comments || "__________________________________________________________________________________"}
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-4 pt-1 text-sm">
+            <div className="flex items-baseline">
+              <span className="w-40 font-semibold text-slate-700 text-xs">• Ops Manager Signature:</span>
+              <span className="flex-1 border-b border-slate-400 font-serif italic px-2 py-0.5 text-slate-900 text-xs">
+                {ev.operations_manager_review?.signature || "________________________"}
+              </span>
+            </div>
+            <div className="flex items-baseline">
+              <span className="w-16 font-semibold text-slate-700 text-xs">• Date:</span>
+              <span className="flex-1 border-b border-slate-400 font-medium px-2 py-0.5 text-slate-900 text-xs">
+                {ev.operations_manager_review?.date ? new Date(ev.operations_manager_review.date).toLocaleDateString("en-GB") : "____/____/2026"}
+              </span>
+            </div>
+          </div>
+        </div>
+
         {/* SECTION 4: HUMAN RESOURCES OFFICER'S REVIEW */}
         <div className="mb-5 space-y-2 border-t border-slate-200 pt-3">
           <div className="flex justify-between items-baseline">

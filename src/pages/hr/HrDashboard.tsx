@@ -258,6 +258,8 @@ export default function HrDashboard() {
     extension_duration_months: 3,
     supervisor_comments: "",
     supervisor_name: profile?.full_name || "Department Head",
+    operations_manager_name: "Operations Manager",
+    operations_manager_comments: "",
     hr_compliance_comments: "Evaluated in accordance with Tanzania Employment and Labour Relations Act (ELRA) 2004.",
     hr_officer_name: profile?.full_name || "HR Officer",
     ceo_decision: "Pending" as "Pending" | "Approved" | "Disapproved",
@@ -293,6 +295,13 @@ export default function HrDashboard() {
       purgeLogistixwareMockData(orgId);
     }
     loadData();
+    const handleHrSync = () => loadData();
+    window.addEventListener("mc_hr_updated", handleHrSync);
+    window.addEventListener("storage", handleHrSync);
+    return () => {
+      window.removeEventListener("mc_hr_updated", handleHrSync);
+      window.removeEventListener("storage", handleHrSync);
+    };
   }, [orgId, organisation]);
 
   // Tab switch handler
@@ -488,10 +497,15 @@ export default function HrDashboard() {
       leaveApplications.map((a) => a.application_number),
       3,
     );
+    const matchedEmployee = employees.find(
+      (emp) =>
+        (leaveAppForm.employee_id && emp.employee_id === leaveAppForm.employee_id) ||
+        emp.full_name.trim().toLowerCase() === leaveAppForm.employee_name.trim().toLowerCase(),
+    );
     const newApp: LeaveApplication = {
       id: `lapp-${Date.now()}`,
       application_number: appNumber,
-      employee_id: leaveAppForm.employee_id || `EMP-${Math.floor(100 + Math.random() * 900)}`,
+      employee_id: leaveAppForm.employee_id || matchedEmployee?.employee_id || `EMP-${Math.floor(100 + Math.random() * 900)}`,
       employee_name: leaveAppForm.employee_name.trim(),
       department: leaveAppForm.department || "Fleet Operations",
       designation: leaveAppForm.designation || "Staff",
@@ -642,6 +656,14 @@ export default function HrDashboard() {
         supervisor_name: probationForm.supervisor_name,
         supervisor_signature: probationForm.supervisor_name,
         date: new Date().toISOString().slice(0, 10),
+      },
+      operations_manager_review: {
+        manager_name: probationForm.operations_manager_name.trim() || "Operations Manager",
+        comments: probationForm.operations_manager_comments.trim(),
+        signature: probationForm.operations_manager_comments.trim()
+          ? probationForm.operations_manager_name.trim() || "Operations Manager"
+          : undefined,
+        date: probationForm.operations_manager_comments.trim() ? new Date().toISOString().slice(0, 10) : undefined,
       },
       section_4_hr_review: {
         hr_officer_name: probationForm.hr_officer_name,
@@ -1604,6 +1626,18 @@ export default function HrDashboard() {
                             <span>Full Information</span>
                           </Button>
                           <Button
+                            variant="outline"
+                            size="sm"
+                            asChild
+                            title="Print employee profile dossier"
+                            className="h-8 gap-1.5 text-xs font-semibold shadow-2xs"
+                          >
+                            <Link to={`/hr/employees/${emp.id}/print`}>
+                              <Printer className="h-3.5 w-3.5" />
+                              <span className="hidden xl:inline">Print</span>
+                            </Link>
+                          </Button>
+                          <Button
                             variant="ghost"
                             size="sm"
                             onClick={() => openEditEmployee(emp)}
@@ -2029,6 +2063,12 @@ export default function HrDashboard() {
                     <span className="text-muted-foreground">Supervisor Rec:</span>{" "}
                     <strong className="text-primary">{prb.section_3_supervisor_evaluation.recommendation}</strong>
                   </div>
+                  {prb.operations_manager_review?.comments && (
+                    <div className="col-span-2 pt-1 border-t">
+                      <span className="text-muted-foreground">Ops Manager Comment:</span>{" "}
+                      <span className="text-foreground">{prb.operations_manager_review.comments}</span>
+                    </div>
+                  )}
                 </div>
 
                 <div className="flex items-center justify-between pt-2 border-t">
@@ -3117,6 +3157,31 @@ export default function HrDashboard() {
               </div>
             </div>
 
+            {/* Operations Manager Comments */}
+            <div className="p-3 bg-muted/30 rounded-lg space-y-2 border">
+              <span className="font-bold text-foreground uppercase">Operations Manager&apos;s Evaluation &amp; Comments</span>
+              <div className="grid gap-2 sm:grid-cols-3">
+                <div>
+                  <Label className="text-[11px]">Operations Manager</Label>
+                  <Input
+                    value={probationForm.operations_manager_name}
+                    onChange={(e) => setProbationForm({ ...probationForm, operations_manager_name: e.target.value })}
+                    placeholder="Operations Manager name"
+                    className="h-8 text-xs"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <Label className="text-[11px]">Operations Manager Comments</Label>
+                  <Input
+                    value={probationForm.operations_manager_comments}
+                    onChange={(e) => setProbationForm({ ...probationForm, operations_manager_comments: e.target.value })}
+                    placeholder="Operational performance remarks, safety & field readiness notes..."
+                    className="h-8 text-xs"
+                  />
+                </div>
+              </div>
+            </div>
+
             {/* Section 4: HR Review */}
             <div className="p-3 bg-muted/30 rounded-lg space-y-2 border">
               <span className="font-bold text-foreground uppercase">Section 4: HR Compliance Review</span>
@@ -3497,19 +3562,27 @@ export default function HrDashboard() {
             </div>
 
             <DialogFooter className="flex items-center justify-between sm:justify-between w-full">
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => {
-                  const emp = viewEmployee;
-                  setViewEmployee(null);
-                  openEditEmployee(emp);
-                }}
-                className="gap-1.5"
-              >
-                <Pencil className="h-3.5 w-3.5" />
-                Edit Staff Record
-              </Button>
+              <div className="flex items-center gap-2">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    const emp = viewEmployee;
+                    setViewEmployee(null);
+                    openEditEmployee(emp);
+                  }}
+                  className="gap-1.5"
+                >
+                  <Pencil className="h-3.5 w-3.5" />
+                  Edit Staff Record
+                </Button>
+                <Button variant="outline" size="sm" asChild className="gap-1.5">
+                  <Link to={`/hr/employees/${viewEmployee.id}/print`}>
+                    <Printer className="h-3.5 w-3.5" />
+                    Print Employee Profile
+                  </Link>
+                </Button>
+              </div>
               <Button onClick={() => setViewEmployee(null)}>Close</Button>
             </DialogFooter>
           </DialogContent>

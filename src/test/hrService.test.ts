@@ -526,6 +526,97 @@ describe("HR Department Service & Driver Registration Tests", () => {
       balances = hrService.getLeaveBalances(logistixOrgId);
       expect(balances.find((b) => b.employee_id === "EMP-777")).toBeUndefined();
     });
+
+    it("auto-creates and deducts LeaveBalanceRecord case-insensitively on leave approval even if missing from matrix", () => {
+      const pendingApp: LeaveApplication = {
+        id: "lapp-auto-create-1",
+        application_number: "LAPP-2026-888",
+        employee_id: "EMP-888",
+        employee_name: "  Amina Hassan ",
+        department: "Fleet Operations",
+        designation: "Driver",
+        leave_type: "ANNUAL",
+        start_date: "2026-10-01",
+        end_date: "2026-10-05",
+        number_of_days: 5,
+        reason_for_leave: "Annual family rest",
+        phone_number: "+255 712 111 222",
+        email_address: "",
+        emergency_contact_name: "Hassan Ali",
+        emergency_contact_phone: "+255 712 333 444",
+        supervisor_approval: { supervisor_name: "Ops Manager", status: "pending" },
+        hr_approval: { hr_name: "HR Officer", status: "pending" },
+        status: "pending_supervisor",
+        created_at: new Date().toISOString(),
+      };
+
+      hrService.saveLeaveApplication(logistixOrgId, pendingApp);
+      expect(hrService.getLeaveBalances(logistixOrgId).find((b) => b.employee_id === "EMP-888")).toBeUndefined();
+
+      hrService.saveLeaveApplication(logistixOrgId, {
+        ...pendingApp,
+        supervisor_approval: { supervisor_name: "Ops Manager", status: "approved", date: "2026-09-25" },
+        hr_approval: { hr_name: "HR Officer", status: "approved", date: "2026-09-25" },
+        status: "approved",
+      });
+
+      const balances = hrService.getLeaveBalances(logistixOrgId);
+      const created = balances.find((b) => b.employee_id === "EMP-888");
+      expect(created).toBeDefined();
+      expect(created?.annual_taken).toBe(5);
+      expect(created?.annual_balance).toBe(23);
+    });
+
+    it("persists Operations Manager evaluation comments and sign-off on ProbationEvaluation", () => {
+      const prbWithOps: ProbationEvaluation = {
+        id: "prb-ops-1",
+        evaluation_number: "PRB-2026-901",
+        employee_id: "EMP-901",
+        employee_name: "Juma Bakari",
+        job_title: "Long-Haul Driver",
+        department: "Fleet Operations",
+        probation_start_date: "2026-06-01",
+        probation_end_date: "2026-09-01",
+        section_2_self_assessment: {
+          key_achievements: "Zero incidents on Dar-Tunduma corridor.",
+          challenges_encountered: "None",
+        },
+        section_3_supervisor_evaluation: {
+          job_knowledge_rating: "Excellent",
+          quality_of_work_rating: "Excellent",
+          attendance_rating: "Satisfactory",
+          teamwork_rating: "Excellent",
+          recommendation: "Confirm Appointment (Permanent)",
+          supervisor_comments: "Reliable driver.",
+          supervisor_name: "Fleet Supervisor",
+          date: "2026-09-01",
+        },
+        operations_manager_review: {
+          manager_name: "Juma Kibwana",
+          comments: "Strong safety compliance and zero border delays.",
+          signature: "J. Kibwana",
+          date: "2026-09-02",
+        },
+        section_4_hr_review: {
+          hr_officer_name: "HR Officer",
+          compliance_comments: "ELRA compliant.",
+          date: "2026-09-02",
+        },
+        section_5_ceo_approval: {
+          ceo_name: "CEO",
+          final_decision: "Pending",
+          ceo_comments: "Awaiting decision.",
+        },
+        status: "under_review",
+        created_at: new Date().toISOString(),
+      };
+
+      hrService.saveProbationEvaluation(logistixOrgId, prbWithOps);
+      const stored = hrService.getProbationEvaluations(logistixOrgId).find((p) => p.id === "prb-ops-1");
+      expect(stored?.operations_manager_review?.manager_name).toBe("Juma Kibwana");
+      expect(stored?.operations_manager_review?.comments).toBe("Strong safety compliance and zero border delays.");
+      expect(stored?.operations_manager_review?.signature).toBe("J. Kibwana");
+    });
   });
 });
 

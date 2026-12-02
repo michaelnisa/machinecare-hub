@@ -116,10 +116,27 @@ export function usePermissions() {
   const [role, setRole] = useState<Role | null>(null);
   const [loading, setLoading] = useState(true);
 
+  const resolveDepartmentRole = (): Role | null => {
+    const dept = (profile?.department || (user?.user_metadata?.department as string) || "").toLowerCase().trim();
+    if (dept === "hr" || dept.includes("human resource")) return "hr";
+    if (dept === "finance" || dept === "accounting" || dept.includes("account")) return "accountant";
+    if (dept === "workshop" || dept === "mechanic") return "technician";
+    if (dept.includes("dispatch")) return "viewer";
+    return null;
+  };
+
   const resolveFallbackRole = (): Role | null => {
+    const deptRole = resolveDepartmentRole();
+
     // 1. Check user metadata
     const metaRole = (user?.user_metadata?.role || (user as any)?.role) as Role;
-    if (metaRole && RANK[metaRole]) return metaRole;
+    if (metaRole && RANK[metaRole]) {
+      // Preserve HR/Accountant department roles even if DB fallback stored 'technician'/'viewer'
+      if ((metaRole === "technician" || metaRole === "viewer") && (deptRole === "hr" || deptRole === "accountant")) {
+        return deptRole;
+      }
+      return metaRole;
+    }
 
     // 2. Check active fallback session in localStorage
     try {
@@ -148,13 +165,7 @@ export function usePermissions() {
     } catch {}
 
     // 4. Infer from profile department
-    const dept = (profile?.department || "").toLowerCase().trim();
-    if (dept === "hr" || dept.includes("human resource")) return "hr";
-    if (dept === "finance" || dept === "accounting" || dept.includes("account")) return "accountant";
-    if (dept === "workshop" || dept === "mechanic") return "technician";
-    if (dept.includes("dispatch")) return "viewer";
-
-    return null;
+    return deptRole;
   };
 
   useEffect(() => {
@@ -169,7 +180,17 @@ export function usePermissions() {
         const roles = (data ?? []) as Role[];
         if (roles.length > 0) {
           roles.sort((a, b) => RANK[b] - RANK[a]);
-          setRole(roles[0]);
+          const topDbRole = roles[0];
+          const fallback = resolveFallbackRole();
+          if (
+            topDbRole !== "owner" &&
+            topDbRole !== "manager" &&
+            (fallback === "hr" || fallback === "accountant")
+          ) {
+            setRole(fallback);
+          } else {
+            setRole(topDbRole);
+          }
           setLoading(false);
           return;
         }
@@ -212,6 +233,7 @@ export function usePermissions() {
   const canAuthorTemplates = role === "owner" || role === "engineer";
   const canWrite = role === "owner" || role === "manager" || role === "hr" || role === "accountant" || role === "technician";
 
+  const deptLower = (profile?.department || "").toLowerCase().trim();
   return {
     role,
     loading,
@@ -221,8 +243,8 @@ export function usePermissions() {
     canWrite,
     isOwner: role === "owner",
     isManager: can("manager"),
-    isHr: role === "hr" || profile?.department === "hr",
-    isAccountant: role === "accountant" || profile?.department === "finance" || profile?.department === "accounting",
+    isHr: role === "hr" || deptLower === "hr" || deptLower.includes("human resource"),
+    isAccountant: role === "accountant" || deptLower === "finance" || deptLower === "accounting" || deptLower.includes("account"),
     isEngineer: role === "engineer",
     isTechnician: can("technician"),
   };

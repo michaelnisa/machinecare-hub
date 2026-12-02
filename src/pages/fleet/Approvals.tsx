@@ -498,8 +498,23 @@ export default function FleetApprovals() {
       );
     } else {
       const prb = item.raw;
+      const existingOpsReview = prb.operations_manager_review;
+      const shouldRecordOpsReview = role === "manager" || Boolean(note?.trim() && !existingOpsReview?.comments);
       const updated: ProbationEvaluation = {
         ...prb,
+        operations_manager_review: shouldRecordOpsReview
+          ? {
+              manager_name: existingOpsReview?.manager_name || reviewerName,
+              comments:
+                note?.trim() ||
+                existingOpsReview?.comments ||
+                (decision === "approved"
+                  ? "Recommended for confirmation by Operations Manager."
+                  : "Recommended for probation extension / further review."),
+              signature: sig,
+              date: today,
+            }
+          : existingOpsReview,
         section_5_ceo_approval: {
           ...prb.section_5_ceo_approval,
           ceo_name: reviewerName,
@@ -1522,6 +1537,28 @@ export default function FleetApprovals() {
                   <span className="text-muted-foreground block mb-1">Details:</span>
                   {selectedHrRequest.subtitle}
                 </div>
+                {selectedHrRequest.kind === "probation" && (
+                  <div className="pt-2 border-t space-y-1.5">
+                    {selectedHrRequest.raw.section_3_supervisor_evaluation?.supervisor_comments && (
+                      <div>
+                        <span className="text-muted-foreground">Supervisor Comment: </span>
+                        <span className="text-foreground">
+                          {selectedHrRequest.raw.section_3_supervisor_evaluation.supervisor_comments}
+                        </span>
+                      </div>
+                    )}
+                    {selectedHrRequest.raw.operations_manager_review?.comments && (
+                      <div>
+                        <span className="text-muted-foreground">
+                          Operations Manager ({selectedHrRequest.raw.operations_manager_review.manager_name || "Ops Manager"}):{" "}
+                        </span>
+                        <span className="text-foreground font-medium">
+                          {selectedHrRequest.raw.operations_manager_review.comments}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
 
               {selectedHrRequest.status === "pending" && (

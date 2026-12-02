@@ -125,6 +125,7 @@ const GpsTelematicsKpis = lazy(() => import("./pages/gps/GpsTelematicsKpis"));
 const CustomerLiveTrack = lazy(() => import("./pages/gps/CustomerLiveTrack"));
 const FleetVehicleDetail = lazy(() => import("./pages/fleet/VehicleDetail"));
 const Drivers = lazy(() => import("./pages/fleet/Drivers"));
+const DriverProfilePrint = lazy(() => import("./pages/fleet/DriverProfilePrint"));
 const FleetDocuments = lazy(() => import("./pages/fleet/FleetDocuments"));
 const FleetTechnicians = lazy(() => import("./pages/fleet/Technicians"));
 const Trips = lazy(() => import("./pages/fleet/Trips"));
@@ -192,6 +193,7 @@ const FinanceVehicleProfitability = lazy(() => import("./pages/finance/FinanceVe
 const FinanceReports = lazy(() => import("./pages/finance/FinanceReports"));
 
 const HrDashboard = lazy(() => import("./pages/hr/HrDashboard"));
+const HrEmployeeProfilePrint = lazy(() => import("./pages/hr/HrEmployeeProfilePrint"));
 const HrLeaveApplicationPrint = lazy(() => import("./pages/hr/HrLeaveApplicationPrint"));
 const HrProbationEvaluationPrint = lazy(() => import("./pages/hr/HrProbationEvaluationPrint"));
 const HrLoanApplicationPrint = lazy(() => import("./pages/hr/HrLoanApplicationPrint"));
@@ -244,7 +246,9 @@ const App = () => (
                 <Route path="/work-orders/:id/print" element={<WorkOrderPrint />} />
                 <Route path="/checklist-templates/:id/print" element={<ChecklistTemplatePrint />} />
                 <Route path="/fleet/trips/:id/receipt" element={<TripReceiptPrint />} />
+                <Route path="/fleet/drivers/:id/print" element={<DriverProfilePrint />} />
                 <Route path="/accounting/receipts/:id/print" element={<AccountantReceiptPrint />} />
+                <Route path="/hr/employees/:id/print" element={<HrEmployeeProfilePrint />} />
                 <Route path="/hr/leave/:id/print" element={<HrLeaveApplicationPrint />} />
                 <Route path="/hr/probation/:id/print" element={<HrProbationEvaluationPrint />} />
                 <Route path="/hr/loans/:id/print" element={<HrLoanApplicationPrint />} />

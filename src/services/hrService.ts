@@ -149,6 +149,12 @@ export interface ProbationEvaluation {
     hr_signature?: string;
     date?: string;
   };
+  operations_manager_review?: {
+    manager_name: string;
+    comments: string;
+    signature?: string;
+    date?: string;
+  };
   section_5_ceo_approval: {
     ceo_name: string;
     final_decision: "Approved" | "Disapproved" | "Pending";
@@ -1043,17 +1049,26 @@ export function getLeaveBalances(orgId: string): LeaveBalanceRecord[] {
   return DEFAULT_LEAVE_BALANCES;
 }
 
+function notifyHrUpdated(): void {
+  if (typeof window !== "undefined") {
+    try {
+      window.dispatchEvent(new CustomEvent("mc_hr_updated"));
+    } catch {}
+  }
+}
+
 export function saveLeaveBalance(orgId: string, balance: LeaveBalanceRecord): void {
   const current = getLeaveBalances(orgId);
   const idx = current.findIndex((b) => b.id === balance.id || b.employee_id === balance.employee_id);
   let updated: LeaveBalanceRecord[];
   if (idx >= 0) {
     updated = [...current];
-    updated[idx] = balance;
+    updated[idx] = { ...balance, updated_at: new Date().toISOString() };
   } else {
-    updated = [...current, balance];
+    updated = [...current, { ...balance, updated_at: new Date().toISOString() }];
   }
   localStorage.setItem(`mc_hr_leaves_${orgId || "default"}`, JSON.stringify(updated));
+  notifyHrUpdated();
 }
 
 export function getLeaveApplications(orgId: string): LeaveApplication[] {
@@ -1107,27 +1122,72 @@ export function saveLeaveApplication(orgId: string, app: LeaveApplication): void
   // If transitioning to approved, deduct from statutory leave balances once
   if (app.status === "approved" && previousStatus !== "approved") {
     const balances = getLeaveBalances(orgId);
-    const bIdx = balances.findIndex((b) => b.employee_id === app.employee_id || b.employee_name.toLowerCase() === app.employee_name.toLowerCase());
+    const normId = (app.employee_id || "").trim().toLowerCase();
+    const normName = (app.employee_name || "").trim().toLowerCase();
+
+    const bIdx = balances.findIndex(
+      (b) =>
+        (normId && (b.employee_id || "").trim().toLowerCase() === normId) ||
+        (normName && (b.employee_name || "").trim().toLowerCase() === normName),
+    );
+
+    let targetBalance: LeaveBalanceRecord;
     if (bIdx >= 0) {
-      const b = { ...balances[bIdx] };
-      if (app.leave_type === "Annual leave") {
-        b.annual_taken = (b.annual_taken || 0) + app.number_of_days;
-        b.annual_balance = Math.max(0, b.annual_due - b.annual_taken);
-      } else if (app.leave_type === "Compassionate leave") {
-        b.compassionate_taken = (b.compassionate_taken || 0) + app.number_of_days;
-        b.compassionate_balance = Math.max(0, b.compassionate_due - b.compassionate_taken);
-      } else if (app.leave_type === "Sick leave") {
-        b.sick_taken = (b.sick_taken || 0) + app.number_of_days;
-        b.sick_balance = Math.max(0, b.sick_due - b.sick_taken);
-      } else if (app.leave_type === "Paternity leave") {
-        b.paternity_taken = (b.paternity_taken || 0) + app.number_of_days;
-        b.paternity_balance = Math.max(0, b.paternity_due - b.paternity_taken);
-      } else if (app.leave_type === "Maternity leave") {
-        b.maternity_taken = (b.maternity_taken || 0) + app.number_of_days;
-        b.maternity_balance = Math.max(0, b.maternity_due - b.maternity_taken);
-      }
-      saveLeaveBalance(orgId, b);
+      targetBalance = { ...balances[bIdx] };
+    } else {
+      const matchedEmp = getHrEmployees(orgId).find(
+        (e) =>
+          (normId && (e.employee_id || "").trim().toLowerCase() === normId) ||
+          (normName && (e.full_name || "").trim().toLowerCase() === normName),
+      );
+      const resolvedEmpId = matchedEmp?.employee_id || app.employee_id || `EMP-${Date.now()}`;
+      targetBalance = {
+        id: `lb-${resolvedEmpId.toLowerCase()}`,
+        employee_id: resolvedEmpId,
+        employee_name: matchedEmp?.full_name || app.employee_name,
+        job_name: matchedEmp?.designation || app.designation || "Staff",
+        location_name: matchedEmp?.location || "Dar-es-salaam",
+        vacpack_name: "Tanzania Standard Holiday",
+        annual_due: 28,
+        annual_taken: 0,
+        annual_balance: 28,
+        compassionate_due: 7,
+        compassionate_taken: 0,
+        compassionate_balance: 7,
+        sick_due: 126,
+        sick_taken: 0,
+        sick_balance: 126,
+        paternity_due: 7,
+        paternity_taken: 0,
+        paternity_balance: 7,
+        maternity_due: 84,
+        maternity_taken: 0,
+        maternity_balance: 84,
+      };
     }
+
+    const days = Math.max(0, Number(app.number_of_days) || 0);
+    const lt = (app.leave_type || "").toLowerCase();
+    if (lt.includes("annual")) {
+      targetBalance.annual_taken = (targetBalance.annual_taken || 0) + days;
+      targetBalance.annual_balance = Math.max(0, (targetBalance.annual_due || 28) - targetBalance.annual_taken);
+    } else if (lt.includes("compassionate")) {
+      targetBalance.compassionate_taken = (targetBalance.compassionate_taken || 0) + days;
+      targetBalance.compassionate_balance = Math.max(0, (targetBalance.compassionate_due || 7) - targetBalance.compassionate_taken);
+    } else if (lt.includes("sick")) {
+      targetBalance.sick_taken = (targetBalance.sick_taken || 0) + days;
+      targetBalance.sick_balance = Math.max(0, (targetBalance.sick_due || 126) - targetBalance.sick_taken);
+    } else if (lt.includes("paternity")) {
+      targetBalance.paternity_taken = (targetBalance.paternity_taken || 0) + days;
+      targetBalance.paternity_balance = Math.max(0, (targetBalance.paternity_due || 7) - targetBalance.paternity_taken);
+    } else if (lt.includes("maternity")) {
+      targetBalance.maternity_taken = (targetBalance.maternity_taken || 0) + days;
+      targetBalance.maternity_balance = Math.max(0, (targetBalance.maternity_due || 84) - targetBalance.maternity_taken);
+    }
+
+    saveLeaveBalance(orgId, targetBalance);
+  } else {
+    notifyHrUpdated();
   }
 }
 
@@ -1175,6 +1235,7 @@ export function saveProbationEvaluation(orgId: string, evalRecord: ProbationEval
     updated = [evalRecord, ...current];
   }
   localStorage.setItem(`mc_hr_probations_${orgId || "default"}`, JSON.stringify(updated));
+  notifyHrUpdated();
 
   // If confirmed permanent, update employee record status
   if (evalRecord.status === "confirmed_permanent") {
@@ -1232,6 +1293,7 @@ export function saveStaffLoan(orgId: string, loan: StaffLoanRecord): void {
     updated = [loan, ...current];
   }
   localStorage.setItem(`mc_hr_loans_${orgId || "default"}`, JSON.stringify(updated));
+  notifyHrUpdated();
 }
 
 export const hrService = {

@@ -161,6 +161,13 @@ export function normalizeTelematicsStatus(
   return "Stopped";
 }
 
+export function normalizeTrakzeeDriverKey(name?: string | null): string {
+  return String(name || "")
+    .trim()
+    .replace(/\s+/g, " ")
+    .toLowerCase();
+}
+
 /**
  * Robustly cleans and formats driver names from telematics payloads.
  * Filters out placeholder strings like '--', 'null', 'NA', 'None', etc.
@@ -782,6 +789,8 @@ export interface FleetDriver {
 
   assigned_vehicle?: string | null;
   source?: string | null;
+  trakzee_driver_key?: string | null;
+  manually_edited?: boolean;
   user_notes: string | null;
   login_pin?: string | null;
 }
@@ -821,6 +830,8 @@ export function parseDriver(raw: any, index?: number): FleetDriver {
   let next_of_kin_2_photo_url: string | null = raw.next_of_kin_2_photo_url ?? null;
   let assigned_vehicle: string | null = raw.assigned_vehicle ?? null;
   let source: string | null = raw.source ?? null;
+  let trakzee_driver_key: string | null = raw.trakzee_driver_key ?? null;
+  let manually_edited: boolean = Boolean(raw.manually_edited);
   let user_notes: string | null = null;
 
   let login_pin: string | null = null;
@@ -859,6 +870,8 @@ export function parseDriver(raw: any, index?: number): FleetDriver {
       if (parsed.next_of_kin_2_photo_url) next_of_kin_2_photo_url = parsed.next_of_kin_2_photo_url;
       if (parsed.assigned_vehicle) assigned_vehicle = parsed.assigned_vehicle;
       if (parsed.source) source = parsed.source;
+      if (parsed.trakzee_driver_key) trakzee_driver_key = normalizeTrakzeeDriverKey(parsed.trakzee_driver_key);
+      if (typeof parsed.manually_edited === "boolean") manually_edited = parsed.manually_edited;
       if (parsed.login_pin || parsed.pin) login_pin = String(parsed.login_pin || parsed.pin).trim();
       user_notes = parsed.text ?? null;
     } catch {}
@@ -878,7 +891,7 @@ export function parseDriver(raw: any, index?: number): FleetDriver {
   }
 
   let full_name = raw.full_name;
-  if (full_name) {
+  if (full_name && !manually_edited) {
     const cleaned = cleanDriverName(full_name);
     if (cleaned) full_name = cleaned;
   }
@@ -917,6 +930,8 @@ export function parseDriver(raw: any, index?: number): FleetDriver {
     next_of_kin_2_photo_url,
     assigned_vehicle,
     source,
+    trakzee_driver_key,
+    manually_edited,
     user_notes,
     login_pin: login_pin || null,
   };
@@ -1092,9 +1107,14 @@ export function serializeDriverPayload(data: {
   next_of_kin_2_address?: string | null;
   next_of_kin_2_nida?: string | null;
   next_of_kin_2_photo_url?: string | null;
+  assigned_vehicle?: string | null;
+  source?: string | null;
+  trakzee_driver_key?: string | null;
+  manually_edited?: boolean;
   user_notes?: string | null;
 }) {
   const code = data.driver_code && data.driver_code.trim() ? data.driver_code.trim().toUpperCase() : generateDriverCode();
+  const normalizedTrakzeeKey = data.trakzee_driver_key ? normalizeTrakzeeDriverKey(data.trakzee_driver_key) : null;
   const meta = {
     driver_code: code,
     email: data.email ?? null,
@@ -1121,6 +1141,10 @@ export function serializeDriverPayload(data: {
     next_of_kin_2_address: data.next_of_kin_2_address ?? null,
     next_of_kin_2_nida: data.next_of_kin_2_nida ?? null,
     next_of_kin_2_photo_url: data.next_of_kin_2_photo_url ?? null,
+    assigned_vehicle: data.assigned_vehicle ?? null,
+    source: data.source ?? null,
+    trakzee_driver_key: normalizedTrakzeeKey,
+    manually_edited: Boolean(data.manually_edited),
     text: data.user_notes ?? "",
   };
 
