@@ -762,7 +762,7 @@ export function FinancePayroll() {
   const handleImportFleetCrew = async () => {
     try {
       // 1. Fetch Drivers
-      const { data: drivers } = await supabase.from("drivers").select("id, full_name, phone");
+      const { data: drivers } = await supabase.from("drivers").select("id, full_name, phone").neq("status", "deleted");
       // 2. Fetch Technicians / Team Profiles
       const { data: profiles } = await supabase.from("profiles").select("id, full_name, email, role");
 

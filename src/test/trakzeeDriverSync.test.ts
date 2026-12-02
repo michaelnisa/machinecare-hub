@@ -86,6 +86,9 @@ vi.mock("@/integrations/supabase/client", () => {
                 dbState.orgExcludedDrivers = [...payload.trakzee_excluded_drivers];
               }
             }
+            if (table === "drivers" && col === "id") {
+              dbState.drivers = dbState.drivers.map((d) => (d.id === val ? { ...d, ...payload } : d));
+            }
             return { error: null };
           },
         };
@@ -142,7 +145,9 @@ vi.mock("@/integrations/supabase/client", () => {
 import {
   excludeTrakzeeDriver,
   getExcludedTrakzeeDrivers,
+  isDeletedDriverRecord,
   reconcileTrakzeeDrivers,
+  softDeleteTrakzeeDriver,
   syncTrakzeeDrivers,
   unexcludeTrakzeeDriver,
 } from "@/services/trakzeeService";
@@ -337,5 +342,62 @@ describe("Trakzee Live Driver Sync — Deletions & Manual Edits (Logistixware)",
 
     await unexcludeTrakzeeDriver(LOGISTIX_ORG_ID, ["  baraka   juma "]);
     expect((await getExcludedTrakzeeDrivers(LOGISTIX_ORG_ID)).has("baraka juma")).toBe(false);
+  });
+
+  it("keeps deleted Trakzee drivers permanently excluded after logout/login (empty localStorage & no org column)", async () => {
+    dbState.drivers = [
+      {
+        id: "drv-old-1",
+        organisation_id: LOGISTIX_ORG_ID,
+        full_name: "Former Driver One",
+        status: "active",
+        notes: JSON.stringify({
+          source: "trakzee_telematics",
+          trakzee_driver_key: "former driver one",
+          manually_edited: false,
+        }),
+      },
+    ];
+
+    const delRes = await softDeleteTrakzeeDriver(LOGISTIX_ORG_ID, {
+      id: "drv-old-1",
+      full_name: "Former Driver One",
+      trakzee_driver_key: "former driver one",
+    });
+    expect(delRes.success).toBe(true);
+    expect(isDeletedDriverRecord(dbState.drivers[0])).toBe(true);
+
+    // Simulate logout + login on a completely fresh browser/device where localStorage & orgExcludedDrivers are empty
+    localStorage.clear();
+    dbState.orgExcludedDrivers = [];
+
+    const excludedAfterRelogin = await getExcludedTrakzeeDrivers(LOGISTIX_ORG_ID);
+    expect(excludedAfterRelogin.has("former driver one")).toBe(true);
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        if (String(url).includes("generateAccessToken")) {
+          return new Response(JSON.stringify({ data: { token: "mock-token" } }), { status: 200 });
+        }
+        return new Response(
+          JSON.stringify({
+            root: {
+              VehicleData: [
+                { Vehicle_No: "T 901 DDD", Driver_Name: "Former Driver One" },
+                { Vehicle_No: "T 902 EEE", Driver_Name: "Active New Driver" },
+              ],
+            },
+          }),
+          { status: 200 },
+        );
+      }),
+    );
+
+    const syncRes = await syncTrakzeeDrivers(LOGISTIX_ORG_ID);
+    expect(syncRes.success).toBe(true);
+    expect(syncRes.drivers_imported).toBe(1);
+    const activeVisibleDrivers = dbState.drivers.filter((d) => !isDeletedDriverRecord(d));
+    expect(activeVisibleDrivers.map((d) => d.full_name)).toEqual(["Active New Driver"]);
   });
 });

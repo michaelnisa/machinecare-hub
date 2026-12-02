@@ -236,7 +236,7 @@ export default function Vehicles() {
       supabase.from("trips").select("machine_id, driver_id, status, start_at").order("start_at", { ascending: false }),
       supabase.from("service_schedules").select("machine_id, next_due_date").order("next_due_date", { nullsFirst: false }),
       supabase.from("vehicle_documents").select("machine_id, expires_on").order("expires_on", { nullsFirst: false }),
-      supabase.from("drivers").select("id, full_name"),
+      supabase.from("drivers").select("id, full_name").neq("status", "deleted"),
     ]);
 
     if (e1) {

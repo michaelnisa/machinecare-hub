@@ -63,9 +63,10 @@ import {
 import {
   syncTrakzeeDrivers,
   getExcludedTrakzeeDrivers,
-  excludeTrakzeeDriver,
   unexcludeTrakzeeDriver,
   reconcileTrakzeeDrivers,
+  softDeleteTrakzeeDriver,
+  isDeletedDriverRecord,
 } from "@/services/trakzeeService";
 import { isLogistixwareAccount } from "@/services/customerService";
 import { MonthlyDriverRoster } from "@/components/fleet/MonthlyDriverRoster";
@@ -177,7 +178,17 @@ export default function Drivers() {
 
       if (dErr) toast.error(dErr.message);
 
-      const rawRegisteredDrivers = (driverData ?? []).map((raw, idx) => parseDriver(raw, idx));
+      // Exclude DB-tombstoned drivers (`status = 'deleted'` or `notes.deleted_in_machinecare`) immediately
+      const visibleDriverRows = (driverData ?? []).filter((raw) => {
+        if (isDeletedDriverRecord(raw)) {
+          const nk = normalizeTrakzeeDriverKey(raw.full_name);
+          if (nk) excludedSet.add(nk);
+          return false;
+        }
+        return true;
+      });
+
+      const rawRegisteredDrivers = visibleDriverRows.map((raw, idx) => parseDriver(raw, idx));
       // Sort manually-edited / human-managed drivers ahead of auto-imported telematics records
       rawRegisteredDrivers.sort((a, b) => {
         const aEdited = a.manually_edited || a.source !== "trakzee_telematics" ? 0 : 1;
@@ -359,24 +370,25 @@ export default function Drivers() {
     if (!confirm) return;
     const targetDriver = drivers.find((d) => d.id === confirm);
 
-    // Record Trakzee exclusion BEFORE deleting & reloading so live sync never re-imports this driver
+    // Persist tombstone (`status = 'deleted'`) directly in live Postgres `drivers` table + exclusion list
+    // so logout/login, other devices, and Trakzee live sync never re-import this driver
     if (profile?.organisation_id && targetDriver) {
-      await excludeTrakzeeDriver(profile.organisation_id, [
-        targetDriver.full_name,
-        targetDriver.trakzee_driver_key,
-      ]);
-    }
-
-    if (!String(confirm).startsWith("telematics-")) {
-      const { error } = await supabase.from("drivers").delete().eq("id", confirm);
+      const res = await softDeleteTrakzeeDriver(profile.organisation_id, {
+        id: targetDriver.id,
+        full_name: targetDriver.full_name,
+        trakzee_driver_key: targetDriver.trakzee_driver_key,
+        notes: (targetDriver as any).raw_notes ?? null,
+      });
+      if (!res.success) {
+        return toast.error(res.error || "Failed to remove driver");
+      }
+      await reconcileTrakzeeDrivers(profile.organisation_id);
+    } else if (!String(confirm).startsWith("telematics-")) {
+      const { error } = await supabase.from("drivers").update({ status: "deleted" }).eq("id", confirm);
       if (error) return toast.error(error.message);
     }
 
-    if (profile?.organisation_id) {
-      await reconcileTrakzeeDrivers(profile.organisation_id);
-    }
-
-    toast.success("Driver removed and excluded from future Trakzee live imports");
+    toast.success("Driver permanently removed and excluded from future Trakzee live imports");
     setConfirm(null);
     load();
   };
@@ -1056,7 +1068,7 @@ function DriverDialog({ open, onOpenChange, driver, onSaved, existingDrivers = [
       const isTemporaryTelematics = Boolean(driver?.id && String(driver.id).startsWith("telematics-"));
       let targetDbId: string | null = driver && !isTemporaryTelematics ? driver.id : null;
 
-      if (isTemporaryTelematics && orgId) {
+      if ((isTemporaryTelematics || !driver) && orgId) {
         const matchKeys = new Set(
           [
             normalizeTrakzeeDriverKey(driver?.full_name),
@@ -1066,11 +1078,14 @@ function DriverDialog({ open, onOpenChange, driver, onSaved, existingDrivers = [
         );
         const { data: existingRows } = await supabase
           .from("drivers")
-          .select("id, full_name")
+          .select("id, full_name, status, notes")
           .eq("organisation_id", orgId);
-        const found = (existingRows || []).find((row) =>
-          matchKeys.has(normalizeTrakzeeDriverKey(row.full_name)),
-        );
+        const found = (existingRows || []).find((row) => {
+          const matchesKey = matchKeys.has(normalizeTrakzeeDriverKey(row.full_name));
+          if (!matchesKey) return false;
+          // If creating a new driver manually, only reuse a tombstoned row so we revive it cleanly
+          return isTemporaryTelematics || isDeletedDriverRecord(row);
+        });
         if (found) targetDbId = found.id;
       }
 

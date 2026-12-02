@@ -122,11 +122,21 @@ export type DepartmentScope =
   | "workshop"
   | "general";
 
-export function resolveRoleFromDepartment(department?: string | null): Role | null {
+export function resolveRoleFromDepartment(department?: string | null, position?: string | null): Role | null {
   const dept = String(department || "").toLowerCase().trim();
-  if (!dept) return null;
-  if (dept === "hr" || dept.includes("human resource")) return "hr";
-  if (dept === "finance" || dept === "accounting" || dept.includes("account")) return "accountant";
+  const pos = String(position || "").toLowerCase().trim();
+  if (dept === "hr" || dept.includes("human resource") || pos === "hr" || pos.startsWith("hr ") || pos.includes("human resource")) {
+    return "hr";
+  }
+  if (
+    dept === "finance" ||
+    dept === "accounting" ||
+    dept.includes("account") ||
+    pos.includes("accountant") ||
+    pos.includes("financial controller")
+  ) {
+    return "accountant";
+  }
   if (dept === "workshop" || dept === "mechanic" || dept.includes("workshop") || dept.includes("maintenance")) return "technician";
   if (dept.includes("dispatch") || dept.includes("fleet operation")) return "viewer";
   return null;
@@ -174,10 +184,14 @@ export function resolveEffectiveMemberRole(
 export function usePermissions() {
   const { user, profile } = useAuth();
   const [role, setRole] = useState<Role | null>(null);
+  const [resolvedDepartmentState, setResolvedDepartmentState] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
   const resolveDepartmentRole = (): Role | null => {
-    return resolveRoleFromDepartment(profile?.department || (user?.user_metadata?.department as string));
+    return resolveRoleFromDepartment(
+      resolvedDepartmentState || profile?.department || (user?.user_metadata?.department as string),
+      (profile as any)?.position || (user?.user_metadata?.position as string)
+    );
   };
 
   const resolveFallbackRole = (): Role | null => {
@@ -256,19 +270,19 @@ export function usePermissions() {
       }
 
       const metaRole = (user?.user_metadata?.role || (user as any)?.role) as Role | undefined;
+      const resolvedPos = ((profile as any)?.position || (user?.user_metadata?.position as string) || null) as string | null;
       let resolvedDept = profile?.department || (user?.user_metadata?.department as string) || null;
       let inviteRole: Role | null = null;
 
-      // Also check the user's own org_invites record (readable via recipient email RLS)
+      // Also check the user's own org_invites record across orgs (recipient email RLS already restricts to own email)
       if (user.email) {
         try {
           const { data: myInvites } = await supabase
             .from("org_invites")
             .select("role, department, status, accepted_at, created_at")
-            .eq("organisation_id", profile.organisation_id)
             .ilike("email", user.email.trim().toLowerCase())
             .order("created_at", { ascending: false })
-            .limit(3);
+            .limit(5);
 
           const latestInvite = (myInvites || []).find((inv: any) => inv.status !== "revoked");
           if (latestInvite) {
@@ -296,11 +310,13 @@ export function usePermissions() {
           .catch(() => {});
       }
 
+      const positionInferredRole = resolveRoleFromDepartment(resolvedDept, resolvedPos);
       const effective =
-        resolveEffectiveMemberRole(topDbRole, resolvedDept, metaRole || inviteRole) ??
+        resolveEffectiveMemberRole(topDbRole, resolvedDept, positionInferredRole || metaRole || inviteRole) ??
         resolveFallbackRole();
 
       if (!cancelled) {
+        if (resolvedDept) setResolvedDepartmentState(resolvedDept);
         setRole(effective);
         setLoading(false);
       }
@@ -337,7 +353,12 @@ export function usePermissions() {
     return false;
   };
 
-  const deptLower = (profile?.department || (user?.user_metadata?.department as string) || "").toLowerCase().trim();
+  const deptLower = (
+    resolvedDepartmentState ||
+    profile?.department ||
+    (user?.user_metadata?.department as string) ||
+    ""
+  ).toLowerCase().trim();
   const effectiveIsHr = role === "hr" || deptLower === "hr" || deptLower.includes("human resource");
   const effectiveIsAccountant = role === "accountant" || deptLower === "finance" || deptLower === "accounting" || deptLower.includes("account");
   const isFleetDispatchDept =

@@ -266,7 +266,7 @@ export default function FleetVehicleDetail() {
         supabase.from("service_schedules").select("*").eq("machine_id", targetMachineId).order("next_due_date"),
         supabase.from("service_logs").select("*").eq("machine_id", targetMachineId).order("performed_at", { ascending: false }).limit(20),
         supabase.from("vehicle_documents").select("*").eq("machine_id", targetMachineId).order("expires_on"),
-        supabase.from("drivers").select(SAFE_DRIVER_COLUMNS),
+        supabase.from("drivers").select(SAFE_DRIVER_COLUMNS).neq("status", "deleted"),
         supabase.from("machines").select(SAFE_MACHINE_COLUMNS).in("category", FLEET_AND_ASSET_CATEGORIES as any),
         supabase.from("work_orders").select("id, wo_number, wo_year, title, work_type, status, priority, is_outsourced, vendor_id, vendor_cost, created_at, due_date").eq("machine_id", targetMachineId).order("created_at", { ascending: false }).limit(20),
         supabase.from("vendors").select("id, name, specialization, phone"),

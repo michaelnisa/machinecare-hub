@@ -81,9 +81,11 @@ describe("Team Role-Based Access Titles & Descriptions", () => {
     expect(FLEET_ROLE_DESCRIPTIONS.viewer).toContain("Live telematics tracking");
   });
 
-  it("elevates HR and Accountant accounts above DB fallback 'technician' role using department or metadata", () => {
+  it("elevates HR and Accountant accounts above DB fallback 'technician' role using department, position, or metadata", () => {
     expect(resolveRoleFromDepartment("Human Resources & Administration")).toBe("hr");
+    expect(resolveRoleFromDepartment(null, "HR Manager")).toBe("hr");
     expect(resolveRoleFromDepartment("Finance & Accounts")).toBe("accountant");
+    expect(resolveRoleFromDepartment(null, "Fleet Financial Controller")).toBe("accountant");
 
     // DB user_roles fell back to 'technician', but department is HR -> must resolve strictly to 'hr'
     expect(resolveEffectiveMemberRole("technician", "Human Resources & Administration", "technician")).toBe("hr");

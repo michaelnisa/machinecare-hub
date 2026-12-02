@@ -53,6 +53,8 @@ function extractDriverNoteMeta(notes?: string | null): {
   source?: string | null;
   trakzee_driver_key?: string | null;
   manually_edited?: boolean;
+  deleted_in_machinecare?: boolean;
+  trakzee_excluded?: boolean;
 } {
   if (!notes || typeof notes !== "string" || !notes.trim().startsWith("{")) return {};
   try {
@@ -61,50 +63,168 @@ function extractDriverNoteMeta(notes?: string | null): {
       source: parsed.source ?? null,
       trakzee_driver_key: parsed.trakzee_driver_key ? normalizeTrakzeeDriverKey(parsed.trakzee_driver_key) : null,
       manually_edited: Boolean(parsed.manually_edited),
+      deleted_in_machinecare: Boolean(parsed.deleted_in_machinecare),
+      trakzee_excluded: Boolean(parsed.trakzee_excluded),
     };
   } catch {
     return {};
   }
 }
 
+export function isDeletedDriverRecord(raw?: { status?: string | null; notes?: string | null } | null): boolean {
+  if (!raw) return false;
+  if (String(raw.status || "").toLowerCase().trim() === "deleted") return true;
+  const meta = extractDriverNoteMeta(raw.notes);
+  return Boolean(meta.deleted_in_machinecare || meta.trakzee_excluded);
+}
+
 /**
  * Returns the set of normalized driver names/keys manually deleted in MachineCare
- * so Trakzee live sync does not re-import inactive or removed drivers.
+ * so Trakzee live sync does not re-import inactive or removed drivers across sessions/devices.
+ * Reads from:
+ * 1) Local browser cache
+ * 2) Live Postgres `drivers` tombstone rows (status = 'deleted' or notes.deleted_in_machinecare)
+ * 3) `organisations.trakzee_excluded_drivers` JSON column (when migrated)
  */
 export async function getExcludedTrakzeeDrivers(organisationId: string): Promise<Set<string>> {
   const excluded = new Set<string>(readLocalExcludedDrivers(organisationId));
-  if (!organisationId || orgExcludedColumnAvailable === false) {
+  if (!organisationId) {
     return excluded;
   }
 
+  // Always check live `drivers` table for persisted deleted tombstones (works without any new schema migration)
   try {
-    const { data, error } = await (supabase as any)
-      .from("organisations")
-      .select("trakzee_excluded_drivers")
-      .eq("id", organisationId)
-      .maybeSingle();
+    const { data: driverRows } = await supabase
+      .from("drivers")
+      .select("full_name, status, notes")
+      .eq("organisation_id", organisationId);
 
-    if (error) {
-      const msg = String(error.message || "").toLowerCase();
-      if (msg.includes("trakzee_excluded_drivers") || error.code === "42703" || error.code === "PGRST204") {
-        orgExcludedColumnAvailable = false;
+    for (const row of driverRows || []) {
+      if (isDeletedDriverRecord(row)) {
+        const nameKey = normalizeTrakzeeDriverKey(row.full_name);
+        if (nameKey) excluded.add(nameKey);
+        const meta = extractDriverNoteMeta(row.notes);
+        if (meta.trakzee_driver_key) excluded.add(meta.trakzee_driver_key);
       }
-      return excluded;
-    }
-
-    orgExcludedColumnAvailable = true;
-    const remoteList = Array.isArray(data?.trakzee_excluded_drivers) ? data.trakzee_excluded_drivers : [];
-    for (const item of remoteList) {
-      const key = normalizeTrakzeeDriverKey(String(item));
-      if (key) excluded.add(key);
-    }
-    if (remoteList.length > 0) {
-      writeLocalExcludedDrivers(organisationId, excluded);
     }
   } catch {
-    // Non-fatal fallback to local exclusions
+    // Non-fatal fallback
+  }
+
+  if (orgExcludedColumnAvailable !== false) {
+    try {
+      const { data, error } = await (supabase as any)
+        .from("organisations")
+        .select("trakzee_excluded_drivers")
+        .eq("id", organisationId)
+        .maybeSingle();
+
+      if (error) {
+        const msg = String(error.message || "").toLowerCase();
+        if (msg.includes("trakzee_excluded_drivers") || error.code === "42703" || error.code === "PGRST204") {
+          orgExcludedColumnAvailable = false;
+        }
+      } else {
+        orgExcludedColumnAvailable = true;
+        const remoteList = Array.isArray(data?.trakzee_excluded_drivers) ? data.trakzee_excluded_drivers : [];
+        for (const item of remoteList) {
+          const key = normalizeTrakzeeDriverKey(String(item));
+          if (key) excluded.add(key);
+        }
+      }
+    } catch {
+      // Non-fatal fallback
+    }
+  }
+
+  if (excluded.size > 0) {
+    writeLocalExcludedDrivers(organisationId, excluded);
   }
   return excluded;
+}
+
+/**
+ * Persists a deleted driver as a hidden tombstone (`status = 'deleted'`) directly in live Postgres
+ * `drivers` table so logout/login, other devices, and live Trakzee Edge Function sync never re-import it.
+ */
+export async function softDeleteTrakzeeDriver(
+  organisationId: string,
+  target: {
+    id?: string | null;
+    full_name: string;
+    trakzee_driver_key?: string | null;
+    notes?: string | null;
+  },
+): Promise<{ success: boolean; error?: string }> {
+  if (!organisationId) return { success: false, error: "Organisation context missing" };
+
+  const cleanName = target.full_name.trim();
+  const normKey = normalizeTrakzeeDriverKey(target.trakzee_driver_key || cleanName);
+
+  await excludeTrakzeeDriver(organisationId, [cleanName, target.trakzee_driver_key]);
+
+  let baseNotes: Record<string, any> = {};
+  if (target.notes && typeof target.notes === "string" && target.notes.trim().startsWith("{")) {
+    try {
+      baseNotes = JSON.parse(target.notes);
+    } catch {
+      baseNotes = {};
+    }
+  }
+
+  const tombstoneNotes = JSON.stringify({
+    ...baseNotes,
+    source: baseNotes.source || "trakzee_telematics",
+    trakzee_driver_key: normKey || baseNotes.trakzee_driver_key || null,
+    deleted_in_machinecare: true,
+    trakzee_excluded: true,
+    deleted_at: new Date().toISOString(),
+  });
+
+  const isPersistedId = Boolean(target.id && !String(target.id).startsWith("telematics-"));
+  if (isPersistedId && target.id) {
+    const { error } = await supabase
+      .from("drivers")
+      .update({
+        status: "deleted",
+        notes: tombstoneNotes,
+      })
+      .eq("id", target.id);
+    if (error) return { success: false, error: error.message };
+  } else {
+    // Check if a DB row already exists for this name/key before inserting a tombstone
+    const { data: existingRows } = await supabase
+      .from("drivers")
+      .select("id, full_name, notes")
+      .eq("organisation_id", organisationId);
+
+    const matching = (existingRows || []).find((r) => {
+      const rName = normalizeTrakzeeDriverKey(r.full_name);
+      const rKey = extractDriverNoteMeta(r.notes).trakzee_driver_key;
+      return (normKey && (rName === normKey || rKey === normKey));
+    });
+
+    if (matching) {
+      const { error } = await supabase
+        .from("drivers")
+        .update({
+          status: "deleted",
+          notes: tombstoneNotes,
+        })
+        .eq("id", matching.id);
+      if (error) return { success: false, error: error.message };
+    } else {
+      const { error } = await supabase.from("drivers").insert({
+        organisation_id: organisationId,
+        full_name: cleanName,
+        status: "deleted",
+        notes: tombstoneNotes,
+      });
+      if (error) return { success: false, error: error.message };
+    }
+  }
+
+  return { success: true };
 }
 
 /**
@@ -183,7 +303,7 @@ export async function reconcileTrakzeeDrivers(organisationId: string): Promise<n
     const excludedSet = await getExcludedTrakzeeDrivers(organisationId);
     const { data: rows, error } = await supabase
       .from("drivers")
-      .select("id, full_name, notes")
+      .select("id, full_name, status, notes")
       .eq("organisation_id", organisationId);
 
     if (error || !rows || rows.length === 0) return 0;
@@ -191,9 +311,24 @@ export async function reconcileTrakzeeDrivers(organisationId: string): Promise<n
     const claimedIdsByKey = new Map<string, string>();
     const editedRows: Array<{ id: string; full_name: string; meta: ReturnType<typeof extractDriverNoteMeta> }> = [];
     const telematicsAutoRows: Array<{ id: string; full_name: string; meta: ReturnType<typeof extractDriverNoteMeta> }> = [];
+    const tombstoneKeys = new Set<string>();
+    const idsToDelete: string[] = [];
 
     for (const r of rows) {
       const meta = extractDriverNoteMeta(r.notes);
+      // Preserve one tombstone row per deleted driver key so server-side sync never re-imports them
+      if (isDeletedDriverRecord(r)) {
+        const nameKey = normalizeTrakzeeDriverKey(r.full_name);
+        const tKey = meta.trakzee_driver_key || nameKey;
+        if (tKey && tombstoneKeys.has(tKey)) {
+          idsToDelete.push(r.id);
+        } else {
+          if (nameKey) tombstoneKeys.add(nameKey);
+          if (tKey) tombstoneKeys.add(tKey);
+        }
+        continue;
+      }
+
       const isAutoTelematics = meta.source === "trakzee_telematics" && !meta.manually_edited;
       const entry = { id: r.id, full_name: r.full_name, meta };
       if (isAutoTelematics) {
@@ -211,7 +346,6 @@ export async function reconcileTrakzeeDrivers(organisationId: string): Promise<n
       }
     }
 
-    const idsToDelete: string[] = [];
     const seenAutoKeys = new Set<string>();
 
     for (const r of telematicsAutoRows) {

@@ -684,10 +684,11 @@ async function fallbackDirectCreateViaSignUp(
         // non-fatal
       }
 
+      // IMPORTANT: Keep org_invites.status = 'pending' until the member's first login (or server RPC)
+      // actually runs Postgres accept_org_invite(_token) to move profiles.organisation_id into this org!
+      // Recording accepted_by + accepted_by_name still makes them immediately visible in GM's Members list.
       try {
         const invUpdate: Record<string, any> = {
-          status: "accepted",
-          accepted_at: new Date().toISOString(),
           accepted_by: newUserId,
           accepted_by_name: effectiveFullName,
           department: params.department,

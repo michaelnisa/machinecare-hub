@@ -199,10 +199,11 @@ export default function Team() {
       };
     });
 
-    // Ensure accepted invites whose profile RLS/sync lagged (or even where accepted_by is null)
-    // still appear cleanly in Members so GM never loses sight of an invited team member
+    // Ensure accepted invites (and direct-created invites that already have accepted_by set
+    // while awaiting first login) appear cleanly in Members so GM never sees only 1 member
     allInvites.forEach((row: any) => {
-      if (row.status !== "accepted") return;
+      const isDirectLinkedPending = row.status === "pending" && Boolean(row.accepted_by);
+      if (row.status !== "accepted" && !isDirectLinkedPending) return;
       const emailLower = String(row.email || "").trim().toLowerCase();
       const rowKey = row.accepted_by || `inv_${row.id}`;
       if (row.accepted_by && profileIds.has(row.accepted_by)) return;

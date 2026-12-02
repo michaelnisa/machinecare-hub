@@ -101,18 +101,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
     }
 
-    // Also self-heal if user has an unaccepted pending invite for their email while stuck in a personal "My Company" org
+    // Also self-heal if user has ANY pending invite for their email (moves profiles.organisation_id + department)
+    let inviteDept: string | null = null;
+    let invitePosition: string | null = null;
     if (!userId.startsWith("usr_inv_") && activeUser?.email) {
       try {
-        const { data: pendingInv } = await supabase
+        const { data: myInvites } = await supabase
           .from("org_invites")
-          .select("token, organisation_id")
+          .select("token, organisation_id, status, department, position, created_at")
           .ilike("email", activeUser.email.trim().toLowerCase())
-          .eq("status", "pending")
           .order("created_at", { ascending: false })
-          .limit(1)
-          .maybeSingle();
-        if (pendingInv?.token && prof?.organisation_id !== pendingInv.organisation_id) {
+          .limit(5);
+
+        const pendingInv = (myInvites || []).find((inv: any) => inv.status === "pending");
+        if (pendingInv?.token) {
           await (supabase as any).rpc("accept_org_invite", { _token: pendingInv.token });
           const refreshed = await supabase
             .from("profiles")
@@ -123,21 +125,67 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             prof = refreshed.data;
           }
         }
+
+        const latestValid = (myInvites || []).find((inv: any) => inv.status !== "revoked");
+        if (latestValid) {
+          if (latestValid.department) inviteDept = latestValid.department;
+          if ((latestValid as any).position) invitePosition = (latestValid as any).position;
+        }
       } catch {
-        // non-fatal
+        // Retry without optional `position` column if live DB has not run position migration yet
+        try {
+          const { data: myInvitesFallback } = await supabase
+            .from("org_invites")
+            .select("token, organisation_id, status, department, created_at")
+            .ilike("email", activeUser.email.trim().toLowerCase())
+            .order("created_at", { ascending: false })
+            .limit(5);
+
+          const pendingInv = (myInvitesFallback || []).find((inv: any) => inv.status === "pending");
+          if (pendingInv?.token) {
+            await (supabase as any).rpc("accept_org_invite", { _token: pendingInv.token });
+            const refreshed = await supabase
+              .from("profiles")
+              .select("*")
+              .eq("id", userId)
+              .maybeSingle();
+            if (refreshed.data) {
+              prof = refreshed.data;
+            }
+          }
+
+          const latestValid = (myInvitesFallback || []).find((inv: any) => inv.status !== "revoked");
+          if (latestValid?.department) inviteDept = latestValid.department;
+        } catch {
+          // non-fatal
+        }
       }
+    }
+
+    const effectiveDept =
+      inviteDept ||
+      prof?.department ||
+      (activeUser?.user_metadata?.department as string | undefined) ||
+      null;
+
+    // Persist resolved department to own profile row (`profiles update self` RLS allows this)
+    if (prof && effectiveDept && prof.department !== effectiveDept && !userId.startsWith("usr_inv_")) {
+      supabase
+        .from("profiles")
+        .update({ department: effectiveDept })
+        .eq("id", userId)
+        .then(() => {})
+        .catch(() => {});
     }
 
     const enrichedProfile: Profile | null = prof
       ? ({
           ...prof,
           email: (prof as any).email || activeUser?.email || null,
-          department:
-            prof.department ||
-            (activeUser?.user_metadata?.department as string | undefined) ||
-            null,
+          department: effectiveDept,
           position:
             (prof as any).position ||
+            invitePosition ||
             (activeUser?.user_metadata?.position as string | undefined) ||
             null,
         } as Profile)
