@@ -8,7 +8,7 @@ import { useAuth } from "@/contexts/AuthContext";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Wrench, Loader2, ArrowLeft, ShieldCheck } from "lucide-react";
+import { Wrench, Loader2, ArrowLeft, ShieldCheck, Eye, EyeOff } from "lucide-react";
 import { toast } from "sonner";
 import { useI18n } from "@/i18n/I18nProvider";
 import { LanguageSwitcher } from "@/components/LanguageSwitcher";
@@ -28,6 +28,7 @@ export default function Login() {
   const { t, currentLang } = useI18n();
   const isSwahili = currentLang === "sw";
   const [submitting, setSubmitting] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
   const [unconfirmedEmail, setUnconfirmedEmail] = useState<string | null>(null);
   const [resending, setResending] = useState(false);
 
@@ -47,7 +48,16 @@ export default function Login() {
   const onSubmit = async (values: FormValues) => {
     setSubmitting(true);
     setUnconfirmedEmail(null);
-    const { error } = await supabase.auth.signInWithPassword(values);
+    let { error } = await supabase.auth.signInWithPassword(values);
+    if (error && values.password !== values.password.trim()) {
+      const trimmedRetry = await supabase.auth.signInWithPassword({
+        email: values.email,
+        password: values.password.trim(),
+      });
+      if (!trimmedRetry.error) {
+        error = null;
+      }
+    }
     setSubmitting(false);
     if (error) {
       // Check if user is an invited worker with credentials saved during invite acceptance
@@ -228,12 +238,23 @@ export default function Login() {
                   {t.auth.forgotPassword}
                 </Link>
               </div>
-              <Input
-                id="password"
-                type="password"
-                autoComplete="current-password"
-                {...register("password")}
-              />
+              <div className="relative">
+                <Input
+                  id="password"
+                  type={showPassword ? "text" : "password"}
+                  autoComplete="current-password"
+                  className="pr-10"
+                  {...register("password")}
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                  title={showPassword ? "Hide password" : "Show password"}
+                >
+                  {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                </button>
+              </div>
               {errors.password && (
                 <p className="text-xs text-destructive">
                   {errors.password.message}

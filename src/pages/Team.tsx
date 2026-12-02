@@ -30,11 +30,18 @@ import {
   Check,
   Sparkles,
   ExternalLink,
+  Eye,
+  EyeOff,
+  AlertCircle,
 } from "lucide-react";
 import { toast } from "sonner";
 import { formatDate, initials } from "@/lib/format";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { cn } from "@/lib/utils";
+import {
+  provisionTeamMemberWithPassword,
+  validateDirectPassword,
+} from "@/services/inviteService";
 
 const isAppRoleEnumError = (msg?: string | null) =>
   /invalid input value for enum app_role/i.test(msg || "");
@@ -471,6 +478,8 @@ function InviteDialog({
   );
   const [provisionMode, setProvisionMode] = useState<"direct_password" | "invite_link">("direct_password");
   const [initialPassword, setInitialPassword] = useState("Logistix@2026");
+  const [showInitialPassword, setShowInitialPassword] = useState(true);
+  const [directError, setDirectError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [createdResult, setCreatedResult] = useState<{
     directCreated?: boolean;
@@ -486,6 +495,8 @@ function InviteDialog({
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [copiedSummary, setCopiedSummary] = useState(false);
 
+  const passwordCheck = validateDirectPassword(initialPassword);
+
   const reset = () => {
     setFullName("");
     setEmail("");
@@ -493,6 +504,8 @@ function InviteDialog({
     setDepartment(isFleetMode ? "Fleet Operations & Dispatch" : "Maintenance & Engineering");
     setProvisionMode("direct_password");
     setInitialPassword("Logistix@2026");
+    setShowInitialPassword(true);
+    setDirectError(null);
     setCreatedResult(null);
     setEmailDispatched(false);
     setStatusMessage(null);
@@ -517,8 +530,12 @@ function InviteDialog({
     if (!email.trim() || !email.includes("@"))
       return toast.error("Enter a valid email address");
 
-    if (provisionMode === "direct_password" && initialPassword.trim().length < 6) {
-      return toast.error("Initial password must be at least 6 characters");
+    setDirectError(null);
+
+    if (provisionMode === "direct_password" && !passwordCheck.valid) {
+      const msg = passwordCheck.error || "Initial password must be at least 6 characters";
+      setDirectError(msg);
+      return toast.error(msg);
     }
 
     setSubmitting(true);
@@ -528,6 +545,49 @@ function InviteDialog({
     const appOrigin = window.location.origin;
     const orgName = organisation?.name || "the organisation";
 
+    if (provisionMode === "direct_password") {
+      try {
+        const res = await provisionTeamMemberWithPassword({
+          email: normalizedEmail,
+          password: initialPassword,
+          role,
+          department,
+          fullName: fullName.trim() || normalizedEmail.split("@")[0],
+          origin: appOrigin,
+          fallbackRole: toDbSafeFallbackRole(role),
+        });
+
+        if (!res.success || !res.directCreated) {
+          const errMsg = res.error || "Failed to create account with Direct Password.";
+          setDirectError(errMsg);
+          toast.error(errMsg);
+          setSubmitting(false);
+          return;
+        }
+
+        setCreatedResult({
+          directCreated: true,
+          email: res.email,
+          password: res.password,
+          role: res.role,
+          department: res.department,
+          fullName: res.fullName,
+          inviteLink: res.inviteLink,
+          organisationName: res.organisationName || orgName,
+        });
+        toast.success(`Account created directly for ${res.email}!`);
+        setSubmitting(false);
+        onCreated();
+        return;
+      } catch (err: any) {
+        const msg = err?.message || "Failed to create direct password account.";
+        setDirectError(msg);
+        toast.error(msg);
+        setSubmitting(false);
+        return;
+      }
+    }
+
     try {
       const payload: any = {
         email: normalizedEmail,
@@ -536,11 +596,6 @@ function InviteDialog({
         full_name: fullName.trim() || normalizedEmail.split("@")[0],
         origin: appOrigin,
       };
-
-      if (provisionMode === "direct_password") {
-        payload.password = initialPassword.trim();
-        payload.direct_create = true;
-      }
 
       let { data, error: fnError } = await supabase.functions.invoke("invite-team-member", {
         body: payload,
@@ -566,50 +621,38 @@ function InviteDialog({
       }
 
       if (!fnError && data?.success) {
-        if (data.directCreated) {
-          setCreatedResult({
-            directCreated: true,
-            email: normalizedEmail,
-            password: initialPassword.trim(),
-            role,
-            department,
-            fullName: fullName.trim() || normalizedEmail.split("@")[0],
-            inviteLink: data.inviteLink || `${appOrigin}/accept-invite/${data.token}`,
-            organisationName: data.organisationName || orgName,
-          });
-          toast.success(`Account created directly for ${normalizedEmail}!`);
+        setCreatedResult({
+          directCreated: false,
+          email: normalizedEmail,
+          role,
+          department,
+          inviteLink: data.inviteLink || `${appOrigin}/accept-invite/${data.token}`,
+          organisationName: data.organisationName || orgName,
+        });
+        if (data.token) {
+          try {
+            const cachedRaw = localStorage.getItem("mc_cached_org_invites") || "{}";
+            const cachedMap = JSON.parse(cachedRaw);
+            cachedMap[data.token] = {
+              organisation_name: data.organisationName || orgName,
+              organisation_id: profile.organisation_id,
+              email: normalizedEmail,
+              role,
+              department,
+              status: "pending",
+              expires_at: new Date(Date.now() + 7 * 86400000).toISOString(),
+            };
+            localStorage.setItem("mc_cached_org_invites", JSON.stringify(cachedMap));
+          } catch {
+            // Ignore local cache write failures
+          }
+        }
+        setEmailDispatched(Boolean(data.emailSent));
+        setStatusMessage(data.message || "Invite link ready");
+        if (data.emailSent) {
+          toast.success(`Automated invitation email sent to ${normalizedEmail}!`);
         } else {
-          setCreatedResult({
-            directCreated: false,
-            email: normalizedEmail,
-            role,
-            department,
-            inviteLink: data.inviteLink || `${appOrigin}/accept-invite/${data.token}`,
-            organisationName: data.organisationName || orgName,
-          });
-          if (data.token) {
-            try {
-              const cachedRaw = localStorage.getItem("mc_cached_org_invites") || "{}";
-              const cachedMap = JSON.parse(cachedRaw);
-              cachedMap[data.token] = {
-                organisation_name: data.organisationName || orgName,
-                organisation_id: profile.organisation_id,
-                email: normalizedEmail,
-                role,
-                department,
-                status: "pending",
-                expires_at: new Date(Date.now() + 7 * 86400000).toISOString(),
-              };
-              localStorage.setItem("mc_cached_org_invites", JSON.stringify(cachedMap));
-            } catch {}
-          }
-          setEmailDispatched(Boolean(data.emailSent));
-          setStatusMessage(data.message || "Invite link ready");
-          if (data.emailSent) {
-            toast.success(`Automated invitation email sent to ${normalizedEmail}!`);
-          } else {
-            toast.success("Invite link generated");
-          }
+          toast.success("Invite link generated");
         }
       } else {
         throw new Error(fnError?.message || data?.error || "Edge function invocation error");
@@ -670,7 +713,9 @@ function InviteDialog({
           expires_at: new Date(Date.now() + 7 * 86400000).toISOString(),
         };
         localStorage.setItem("mc_cached_org_invites", JSON.stringify(cachedMap));
-      } catch {}
+      } catch {
+        // Ignore local cache write failures
+      }
 
       setCreatedResult({
         directCreated: false,
@@ -766,6 +811,15 @@ function InviteDialog({
                   {copiedSummary ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
                   {copiedSummary ? "Credentials Copied!" : "Copy Details for WhatsApp / SMS"}
                 </Button>
+
+                <div className="rounded-lg border border-border bg-background/80 p-3 space-y-1 text-[11px] text-muted-foreground">
+                  <div className="font-semibold text-foreground">Steps for Member Sign-In &amp; Testing:</div>
+                  <ol className="list-decimal list-inside space-y-0.5">
+                    <li>Open <span className="font-mono text-foreground">{window.location.origin}/login</span> (use an Incognito window to test without signing out).</li>
+                    <li>Enter email <span className="font-mono text-foreground">{createdResult.email}</span> and temporary password <span className="font-mono text-foreground">{createdResult.password}</span>.</li>
+                    <li>Click Login — they will be prompted immediately to set their personal permanent password.</li>
+                  </ol>
+                </div>
               </div>
             ) : (
               <div className="space-y-4">
@@ -886,18 +940,56 @@ function InviteDialog({
                   <Label htmlFor="invite_password">Initial Simple Password *</Label>
                   <button
                     type="button"
-                    onClick={() => setInitialPassword(`MC@${Math.floor(1000 + Math.random() * 9000)}!`)}
+                    onClick={() => {
+                      setInitialPassword(`MC@${Math.floor(1000 + Math.random() * 9000)}!`);
+                      setDirectError(null);
+                    }}
                     className="text-[11px] text-primary hover:underline cursor-pointer"
                   >
                     Randomize
                   </button>
                 </div>
-                <Input
-                  id="invite_password"
-                  value={initialPassword}
-                  onChange={(e) => setInitialPassword(e.target.value)}
-                  placeholder="Min 6 characters (e.g. Logistix@2026)"
-                />
+                <div className="relative">
+                  <Input
+                    id="invite_password"
+                    type={showInitialPassword ? "text" : "password"}
+                    value={initialPassword}
+                    onChange={(e) => {
+                      setInitialPassword(e.target.value);
+                      if (directError) setDirectError(null);
+                    }}
+                    placeholder="Min 6 chars — include Upper, Lower & Digit (e.g. Logistix@2026)"
+                    className="pr-10 font-mono"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowInitialPassword((prev) => !prev)}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground cursor-pointer"
+                    title={showInitialPassword ? "Hide password" : "Show password"}
+                  >
+                    {showInitialPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </button>
+                </div>
+                <div className="flex flex-wrap gap-1.5 pt-0.5 text-[10px]">
+                  <span className={cn("px-1.5 py-0.5 rounded border", passwordCheck.hasMin8 ? "bg-emerald-500/10 text-emerald-700 border-emerald-500/30" : "bg-muted text-muted-foreground border-border")}>
+                    {passwordCheck.hasMin8 ? "✓" : "•"} 8+ chars
+                  </span>
+                  <span className={cn("px-1.5 py-0.5 rounded border", passwordCheck.hasUpperAndLower ? "bg-emerald-500/10 text-emerald-700 border-emerald-500/30" : "bg-muted text-muted-foreground border-border")}>
+                    {passwordCheck.hasUpperAndLower ? "✓" : "•"} Upper &amp; Lower
+                  </span>
+                  <span className={cn("px-1.5 py-0.5 rounded border", passwordCheck.hasNumber ? "bg-emerald-500/10 text-emerald-700 border-emerald-500/30" : "bg-muted text-muted-foreground border-border")}>
+                    {passwordCheck.hasNumber ? "✓" : "•"} Number
+                  </span>
+                  <span className={cn("px-1.5 py-0.5 rounded border", passwordCheck.hasSymbol ? "bg-emerald-500/10 text-emerald-700 border-emerald-500/30" : "bg-muted text-muted-foreground border-border")}>
+                    {passwordCheck.hasSymbol ? "✓" : "•"} Symbol (@#$!)
+                  </span>
+                </div>
+                {directError && (
+                  <div className="flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/10 p-2.5 text-xs text-destructive">
+                    <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                    <span>{directError}</span>
+                  </div>
+                )}
                 <p className="text-[11px] text-muted-foreground">
                   Give this password to the employee. They will be prompted to change it when they log in.
                 </p>

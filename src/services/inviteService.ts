@@ -19,6 +19,227 @@ export interface AcceptInviteResult {
   department?: string;
 }
 
+export interface DirectPasswordCheck {
+  valid: boolean;
+  trimmed: string;
+  hasMinLength: boolean;
+  hasMin8: boolean;
+  hasUpperAndLower: boolean;
+  hasNumber: boolean;
+  hasSymbol: boolean;
+  error?: string;
+}
+
+/**
+ * Validates an admin-chosen initial password for Direct Password provisioning.
+ * Note: Supabase Auth commonly rejects short or weak passwords unless they meet
+ * minimum length and character variety policies.
+ */
+export function validateDirectPassword(rawPassword: string): DirectPasswordCheck {
+  const trimmed = String(rawPassword || "").trim();
+  const hasMinLength = trimmed.length >= 6 && trimmed.length <= 72;
+  const hasMin8 = trimmed.length >= 8;
+  const hasUpperAndLower = /[a-z]/.test(trimmed) && /[A-Z]/.test(trimmed);
+  const hasNumber = /\d/.test(trimmed);
+  const hasSymbol = /[^A-Za-z0-9]/.test(trimmed);
+
+  if (trimmed.length < 6) {
+    return {
+      valid: false,
+      trimmed,
+      hasMinLength,
+      hasMin8,
+      hasUpperAndLower,
+      hasNumber,
+      hasSymbol,
+      error: "Initial password must be at least 6 characters.",
+    };
+  }
+  if (trimmed.length > 72) {
+    return {
+      valid: false,
+      trimmed,
+      hasMinLength,
+      hasMin8,
+      hasUpperAndLower,
+      hasNumber,
+      hasSymbol,
+      error: "Password must be at most 72 characters.",
+    };
+  }
+  return {
+    valid: true,
+    trimmed,
+    hasMinLength,
+    hasMin8,
+    hasUpperAndLower,
+    hasNumber,
+    hasSymbol,
+  };
+}
+
+/**
+ * Extracts real JSON/text error details from Supabase Edge Function HTTP responses
+ * instead of showing only "Edge Function returned a non-2xx status code".
+ */
+export async function extractEdgeFunctionError(fnError: any, data?: any): Promise<string> {
+  if (data?.error && typeof data.error === "string") {
+    return data.error;
+  }
+  const ctx = fnError?.context;
+  if (ctx) {
+    try {
+      if (typeof ctx.clone === "function") {
+        const cloned = ctx.clone();
+        const json = await cloned.json();
+        if (json?.error) return String(json.error);
+        if (json?.message) return String(json.message);
+      } else if (typeof ctx.json === "function") {
+        const json = await ctx.json();
+        if (json?.error) return String(json.error);
+        if (json?.message) return String(json.message);
+      }
+    } catch {
+      try {
+        if (typeof ctx.text === "function") {
+          const txt = await ctx.text();
+          if (txt) return txt;
+        }
+      } catch {
+        // ignore parse errors
+      }
+    }
+  }
+  return fnError?.message || "Failed to reach invite service";
+}
+
+export interface DirectProvisionParams {
+  email: string;
+  password: string;
+  role: string;
+  department: string;
+  fullName?: string;
+  origin?: string;
+  fallbackRole?: string;
+}
+
+export interface DirectProvisionResponse {
+  success: boolean;
+  directCreated: boolean;
+  email: string;
+  password: string;
+  role: string;
+  department: string;
+  fullName: string;
+  inviteLink?: string;
+  organisationName?: string;
+  error?: string;
+}
+
+/**
+ * Calls the invite-team-member edge function to directly create/authorize a team member
+ * with an initial temporary password. Never silently falls back to passwordless links.
+ */
+export async function provisionTeamMemberWithPassword(
+  params: DirectProvisionParams
+): Promise<DirectProvisionResponse> {
+  const normalizedEmail = params.email.trim().toLowerCase();
+  const pwCheck = validateDirectPassword(params.password);
+  if (!pwCheck.valid) {
+    return {
+      success: false,
+      directCreated: false,
+      email: normalizedEmail,
+      password: pwCheck.trimmed,
+      role: params.role,
+      department: params.department,
+      fullName: params.fullName?.trim() || normalizedEmail.split("@")[0],
+      error: pwCheck.error || "Invalid password",
+    };
+  }
+
+  const effectiveFullName = params.fullName?.trim() || normalizedEmail.split("@")[0];
+  const baseBody = {
+    email: normalizedEmail,
+    role: params.role,
+    department: params.department,
+    full_name: effectiveFullName,
+    origin: params.origin || (typeof window !== "undefined" ? window.location.origin : "https://www.machinecare.co.tz"),
+    password: pwCheck.trimmed,
+    direct_create: true,
+  };
+
+  let { data, error: fnError } = await supabase.functions.invoke("invite-team-member", {
+    body: baseBody,
+  });
+
+  if (
+    (fnError || !data?.success) &&
+    params.fallbackRole &&
+    params.fallbackRole !== params.role
+  ) {
+    const errText = await extractEdgeFunctionError(fnError, data);
+    if (/invalid input value for enum app_role/i.test(errText) || fnError) {
+      const retryRes = await supabase.functions.invoke("invite-team-member", {
+        body: {
+          ...baseBody,
+          role: params.fallbackRole,
+          effective_role: params.role,
+        },
+      });
+      if (!retryRes.error && retryRes.data?.success) {
+        data = retryRes.data;
+        fnError = null;
+      } else if (retryRes.error || retryRes.data?.error) {
+        fnError = retryRes.error;
+        data = retryRes.data;
+      }
+    }
+  }
+
+  if (fnError || !data?.success) {
+    const realError = await extractEdgeFunctionError(fnError, data);
+    return {
+      success: false,
+      directCreated: false,
+      email: normalizedEmail,
+      password: pwCheck.trimmed,
+      role: params.role,
+      department: params.department,
+      fullName: effectiveFullName,
+      error: realError,
+    };
+  }
+
+  if (!data?.directCreated) {
+    return {
+      success: false,
+      directCreated: false,
+      email: normalizedEmail,
+      password: pwCheck.trimmed,
+      role: params.role,
+      department: params.department,
+      fullName: effectiveFullName,
+      inviteLink: data.inviteLink,
+      organisationName: data.organisationName,
+      error:
+        "The server created an invite link without setting the initial password (Edge Function update needed, or use Invite Link mode).",
+    };
+  }
+
+  return {
+    success: true,
+    directCreated: true,
+    email: normalizedEmail,
+    password: pwCheck.trimmed,
+    role: params.role,
+    department: params.department,
+    fullName: effectiveFullName,
+    inviteLink: data.inviteLink,
+    organisationName: data.organisationName,
+  };
+}
+
 export async function getInvitePreview(token: string): Promise<{ data: InvitePreviewData | null; error: any }> {
   try {
     let rawData: any = null;

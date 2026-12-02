@@ -1,6 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { FLEET_ROLE_TITLES, FLEET_ROLE_DESCRIPTIONS } from "@/core/permissions/usePermissions";
-import { acceptOrgInviteWithPassword } from "@/services/inviteService";
+import {
+  acceptOrgInviteWithPassword,
+  provisionTeamMemberWithPassword,
+  validateDirectPassword,
+} from "@/services/inviteService";
 
 vi.mock("@/integrations/supabase/client", () => {
   return {
@@ -90,5 +94,103 @@ describe("In-Page Invite Password Activation", () => {
     await expect(
       acceptOrgInviteWithPassword("expired-token", "Password@123")
     ).rejects.toThrow("This invite has expired.");
+  });
+});
+
+describe("Direct Password Team Member Provisioning", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("validates direct password length and complexity markers accurately", () => {
+    expect(validateDirectPassword("12345").valid).toBe(false);
+    const strong = validateDirectPassword("  Logistix@2026 ");
+    expect(strong.valid).toBe(true);
+    expect(strong.trimmed).toBe("Logistix@2026");
+    expect(strong.hasMin8).toBe(true);
+    expect(strong.hasUpperAndLower).toBe(true);
+    expect(strong.hasNumber).toBe(true);
+    expect(strong.hasSymbol).toBe(true);
+  });
+
+  it("creates direct password account cleanly when edge function succeeds with directCreated=true", async () => {
+    const mockInvoke = supabase.functions.invoke as any;
+    mockInvoke.mockResolvedValue({
+      data: {
+        success: true,
+        directCreated: true,
+        email: "hr.officer@logistixware.co.tz",
+        password: "Logistix@2026",
+        role: "hr",
+        department: "Human Resources & Administration",
+        fullName: "Farida Mwaimu",
+        inviteLink: "https://www.machinecare.co.tz/accept-invite/tok-1",
+        organisationName: "LOGISTIXWARE",
+      },
+      error: null,
+    });
+
+    const res = await provisionTeamMemberWithPassword({
+      email: "  hr.officer@logistixware.co.tz ",
+      password: " Logistix@2026 ",
+      role: "hr",
+      department: "Human Resources & Administration",
+      fullName: "Farida Mwaimu",
+      fallbackRole: "technician",
+    });
+
+    expect(res.success).toBe(true);
+    expect(res.directCreated).toBe(true);
+    expect(res.email).toBe("hr.officer@logistixware.co.tz");
+    expect(res.password).toBe("Logistix@2026");
+  });
+
+  it("extracts Supabase password policy errors instead of silently ignoring invalid password failures", async () => {
+    const mockInvoke = supabase.functions.invoke as any;
+    mockInvoke.mockResolvedValue({
+      data: null,
+      error: {
+        message: "Edge Function returned a non-2xx status code",
+        context: new Response(
+          JSON.stringify({ error: "Password should be at least 8 characters and contain uppercase, lowercase, and digit." }),
+          { status: 400, headers: { "Content-Type": "application/json" } },
+        ),
+      },
+    });
+
+    const res = await provisionTeamMemberWithPassword({
+      email: "driver@logistixware.co.tz",
+      password: "simple",
+      role: "viewer",
+      department: "Fleet Operations & Dispatch",
+    });
+
+    expect(res.success).toBe(false);
+    expect(res.directCreated).toBe(false);
+    expect(res.error).toContain("Password should be at least 8 characters");
+  });
+
+  it("refuses silent success when edge function returns invite-link-only without directCreated=true", async () => {
+    const mockInvoke = supabase.functions.invoke as any;
+    mockInvoke.mockResolvedValue({
+      data: {
+        success: true,
+        emailSent: false,
+        token: "tok-link-only",
+        inviteLink: "https://www.machinecare.co.tz/accept-invite/tok-link-only",
+      },
+      error: null,
+    });
+
+    const res = await provisionTeamMemberWithPassword({
+      email: "mechanic@logistixware.co.tz",
+      password: "Logistix@2026",
+      role: "technician",
+      department: "Workshop & Maintenance",
+    });
+
+    expect(res.success).toBe(false);
+    expect(res.directCreated).toBe(false);
+    expect(res.error).toContain("without setting the initial password");
   });
 });

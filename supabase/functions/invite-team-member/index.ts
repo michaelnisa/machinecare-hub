@@ -129,7 +129,29 @@ Deno.serve(async (req) => {
     const directCreate = Boolean(body.direct_create || body.directCreate || body.password)
     const initialPassword = body.password ? String(body.password).trim() : ''
 
-    if (directCreate && initialPassword.length >= 6) {
+    if (directCreate) {
+      if (initialPassword.length < 6) {
+        return new Response(
+          JSON.stringify({ error: 'Initial password must be at least 6 characters.' }),
+          { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        )
+      }
+
+      const findExistingAuthUserByEmail = async (targetEmail: string) => {
+        for (let page = 1; page <= 10; page++) {
+          const { data: listData, error: listErr } = await adminClient.auth.admin.listUsers({
+            page,
+            perPage: 1000,
+          })
+          if (listErr) break
+          const users = listData?.users || []
+          const match = users.find((u) => u.email?.toLowerCase() === targetEmail)
+          if (match) return match
+          if (users.length < 1000) break
+        }
+        return null
+      }
+
       let userId: string | null = null
 
       // Try creating user directly with auto-confirmed email and initial password
@@ -151,91 +173,112 @@ Deno.serve(async (req) => {
         userId = createData.user.id
       } else if (createError) {
         console.warn('createUser notice:', createError.message)
-        // User may already exist in auth; find by email and update password + metadata
-        const { data: listData } = await adminClient.auth.admin.listUsers()
-        const existingUser = listData?.users?.find((u) => u.email?.toLowerCase() === normalizedEmail)
-        if (existingUser) {
-          userId = existingUser.id
-          await adminClient.auth.admin.updateUserById(existingUser.id, {
-            password: initialPassword,
-            email_confirm: true,
-            user_metadata: {
-              ...(existingUser.user_metadata || {}),
-              full_name: fullName || existingUser.user_metadata?.full_name || normalizedEmail.split('@')[0],
-              organisation_id: profile.organisation_id,
-              organisation_name: orgName,
-              role: requestedRole,
-              department,
-              must_change_password: true,
-            },
-          })
-        }
-      }
-
-      if (userId) {
-        // Link profile
-        await adminClient.from('profiles').upsert(
-          {
-            id: userId,
-            organisation_id: profile.organisation_id,
-            full_name: fullName || normalizedEmail.split('@')[0],
-            department: department || null,
-          },
-          { onConflict: 'id' }
-        )
-
-        // Link role (with fallback if DB enum hasn't added hr/accountant yet)
-        const { error: roleUpsertErr } = await adminClient.from('user_roles').upsert(
-          {
-            user_id: userId,
-            organisation_id: profile.organisation_id,
-            role: dbRole,
-          },
-          { onConflict: 'user_id,organisation_id' }
-        )
-        if (
-          roleUpsertErr &&
-          /invalid input value for enum app_role/i.test(roleUpsertErr.message || '') &&
-          (dbRole === 'hr' || dbRole === 'accountant')
-        ) {
-          await adminClient.from('user_roles').upsert(
-            {
-              user_id: userId,
-              organisation_id: profile.organisation_id,
-              role: 'technician',
-            },
-            { onConflict: 'user_id,organisation_id' }
+        // Only treat as existing account if the user actually exists in Auth; otherwise surface password/validation errors
+        const existingUser = await findExistingAuthUserByEmail(normalizedEmail)
+        if (!existingUser) {
+          return new Response(
+            JSON.stringify({
+              error: createError.message || 'Could not create user account with that initial password.',
+            }),
+            { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
           )
         }
 
-        // Mark org_invites as accepted
-        await adminClient
-          .from('org_invites')
-          .update({
-            status: 'accepted',
-            accepted_at: new Date().toISOString(),
-            accepted_by: userId,
-            accepted_by_name: fullName || normalizedEmail,
-          })
-          .eq('token', token)
-
-        return new Response(
-          JSON.stringify({
-            success: true,
-            directCreated: true,
-            email: normalizedEmail,
-            password: initialPassword,
+        const { error: updateErr } = await adminClient.auth.admin.updateUserById(existingUser.id, {
+          password: initialPassword,
+          email_confirm: true,
+          user_metadata: {
+            ...(existingUser.user_metadata || {}),
+            full_name: fullName || existingUser.user_metadata?.full_name || normalizedEmail.split('@')[0],
+            organisation_id: profile.organisation_id,
+            organisation_name: orgName,
             role: requestedRole,
             department,
-            fullName: fullName || normalizedEmail.split('@')[0],
-            token,
-            inviteLink,
-            organisationName: orgName,
-            message: `Account created for ${normalizedEmail} with initial password.`,
-          }),
-          { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+            must_change_password: true,
+          },
+        })
+
+        if (updateErr) {
+          return new Response(
+            JSON.stringify({
+              error: updateErr.message || 'Password was rejected when updating this account.',
+            }),
+            { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+          )
+        }
+
+        userId = existingUser.id
+      }
+
+      if (!userId) {
+        return new Response(
+          JSON.stringify({ error: 'Failed to provision user account with initial password.' }),
+          { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
         )
       }
+
+      // Link profile
+      await adminClient.from('profiles').upsert(
+        {
+          id: userId,
+          organisation_id: profile.organisation_id,
+          full_name: fullName || normalizedEmail.split('@')[0],
+          department: department || null,
+        },
+        { onConflict: 'id' }
+      )
+
+      // Link role (with fallback if DB enum hasn't added hr/accountant yet)
+      const { error: roleUpsertErr } = await adminClient.from('user_roles').upsert(
+        {
+          user_id: userId,
+          organisation_id: profile.organisation_id,
+          role: dbRole,
+        },
+        { onConflict: 'user_id,organisation_id' }
+      )
+      if (
+        roleUpsertErr &&
+        /invalid input value for enum app_role/i.test(roleUpsertErr.message || '') &&
+        (dbRole === 'hr' || dbRole === 'accountant')
+      ) {
+        await adminClient.from('user_roles').upsert(
+          {
+            user_id: userId,
+            organisation_id: profile.organisation_id,
+            role: 'technician',
+          },
+          { onConflict: 'user_id,organisation_id' }
+        )
+      }
+
+      // Mark org_invites as accepted
+      await adminClient
+        .from('org_invites')
+        .update({
+          status: 'accepted',
+          accepted_at: new Date().toISOString(),
+          accepted_by: userId,
+          accepted_by_name: fullName || normalizedEmail,
+        })
+        .eq('token', token)
+
+      return new Response(
+        JSON.stringify({
+          success: true,
+          directCreated: true,
+          email: normalizedEmail,
+          password: initialPassword,
+          role: requestedRole,
+          department,
+          fullName: fullName || normalizedEmail.split('@')[0],
+          token,
+          inviteLink,
+          organisationName: orgName,
+          message: `Account created for ${normalizedEmail} with initial password.`,
+        }),
+        { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      )
     }
 
     // 7. Standard automated email via Supabase Auth Admin invite
