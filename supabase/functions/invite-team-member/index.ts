@@ -164,6 +164,191 @@ Deno.serve(async (req) => {
       )
     }
 
+    // Optional action: Remove a single team member and delete their account if not in other orgs
+    if (body.action === 'delete_member') {
+      const targetUserId = body.user_id ? String(body.user_id).trim() : ''
+      if (!targetUserId) {
+        return new Response(
+          JSON.stringify({ error: 'user_id is required to remove member' }),
+          { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        )
+      }
+      if (targetUserId === user.id) {
+        return new Response(
+          JSON.stringify({ error: 'You cannot delete your own active account.' }),
+          { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        )
+      }
+
+      const { data: callerRoles } = await adminClient
+        .from('user_roles')
+        .select('role')
+        .eq('user_id', user.id)
+        .eq('organisation_id', profile.organisation_id)
+
+      const callerIsOwner = (callerRoles || []).some((r) => r.role === 'owner')
+      const callerIsManager = callerIsOwner || (callerRoles || []).some((r) => r.role === 'manager')
+      if (!callerIsManager) {
+        return new Response(
+          JSON.stringify({ error: 'Only organisation owners or managers can delete team members.' }),
+          { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        )
+      }
+
+      const { data: targetRoles } = await adminClient
+        .from('user_roles')
+        .select('role')
+        .eq('user_id', targetUserId)
+        .eq('organisation_id', profile.organisation_id)
+
+      if ((targetRoles || []).some((r) => r.role === 'owner') && !callerIsOwner) {
+        return new Response(
+          JSON.stringify({ error: 'Only an owner can remove an organisation owner.' }),
+          { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        )
+      }
+
+      let targetEmail: string | null = null
+      try {
+        const { data: authData } = await adminClient.auth.admin.getUserById(targetUserId)
+        targetEmail = authData?.user?.email?.toLowerCase() || null
+      } catch (_) {}
+
+      await adminClient
+        .from('org_invites')
+        .delete()
+        .eq('organisation_id', profile.organisation_id)
+        .eq('accepted_by', targetUserId)
+
+      if (targetEmail) {
+        await adminClient
+          .from('org_invites')
+          .delete()
+          .eq('organisation_id', profile.organisation_id)
+          .ilike('email', targetEmail)
+      }
+
+      await adminClient
+        .from('user_roles')
+        .delete()
+        .eq('user_id', targetUserId)
+        .eq('organisation_id', profile.organisation_id)
+
+      await adminClient
+        .from('profiles')
+        .delete()
+        .eq('id', targetUserId)
+        .eq('organisation_id', profile.organisation_id)
+
+      const { data: otherOrgRoles } = await adminClient
+        .from('user_roles')
+        .select('id')
+        .eq('user_id', targetUserId)
+        .limit(1)
+
+      if (!otherOrgRoles || otherOrgRoles.length === 0) {
+        try {
+          await adminClient.auth.admin.deleteUser(targetUserId)
+        } catch (delErr) {
+          console.warn('deleteUser notice:', delErr)
+        }
+      }
+
+      return new Response(
+        JSON.stringify({
+          success: true,
+          deleted_user_id: targetUserId,
+          deleted_email: targetEmail,
+        }),
+        { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      )
+    }
+
+    // Optional action: Delete all invited/non-owner members and their invites + auth accounts
+    if (body.action === 'delete_all_invited_members') {
+      const { data: callerRoles } = await adminClient
+        .from('user_roles')
+        .select('role')
+        .eq('user_id', user.id)
+        .eq('organisation_id', profile.organisation_id)
+
+      const isAuthorized = (callerRoles || []).some((r) => r.role === 'owner' || r.role === 'manager')
+      if (!isAuthorized) {
+        return new Response(
+          JSON.stringify({ error: 'Only organisation owners or managers can delete invited members.' }),
+          { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        )
+      }
+
+      const [{ data: orgRoles }, { data: orgProfiles }, { data: allOrgInvites }] = await Promise.all([
+        adminClient.from('user_roles').select('user_id, role').eq('organisation_id', profile.organisation_id),
+        adminClient.from('profiles').select('id').eq('organisation_id', profile.organisation_id),
+        adminClient.from('org_invites').select('id, email, accepted_by').eq('organisation_id', profile.organisation_id),
+      ])
+
+      const ownerIds = new Set<string>(
+        (orgRoles || []).filter((r) => r.role === 'owner').map((r) => r.user_id)
+      )
+      ownerIds.add(user.id)
+
+      const memberIdsToDelete = Array.from(
+        new Set<string>([
+          ...(orgRoles || []).map((r) => r.user_id),
+          ...(orgProfiles || []).map((p) => p.id),
+        ])
+      ).filter((id) => !ownerIds.has(id))
+
+      // Delete all invites in this organisation
+      await adminClient.from('org_invites').delete().eq('organisation_id', profile.organisation_id)
+
+      let deletedMembersCount = 0
+      const deletedEmails: string[] = []
+
+      for (const memberId of memberIdsToDelete) {
+        try {
+          const { data: authData } = await adminClient.auth.admin.getUserById(memberId)
+          if (authData?.user?.email) deletedEmails.push(authData.user.email.toLowerCase())
+        } catch (_) {}
+
+        await adminClient
+          .from('user_roles')
+          .delete()
+          .eq('user_id', memberId)
+          .eq('organisation_id', profile.organisation_id)
+
+        await adminClient
+          .from('profiles')
+          .delete()
+          .eq('id', memberId)
+          .eq('organisation_id', profile.organisation_id)
+
+        const { data: remainingRoles } = await adminClient
+          .from('user_roles')
+          .select('id')
+          .eq('user_id', memberId)
+          .limit(1)
+
+        if (!remainingRoles || remainingRoles.length === 0) {
+          try {
+            await adminClient.auth.admin.deleteUser(memberId)
+          } catch (delErr) {
+            console.warn('Bulk deleteUser notice:', delErr)
+          }
+        }
+        deletedMembersCount++
+      }
+
+      return new Response(
+        JSON.stringify({
+          success: true,
+          deleted_members: deletedMembersCount,
+          deleted_invites: (allOrgInvites || []).length,
+          deleted_emails: deletedEmails,
+        }),
+        { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      )
+    }
+
     const rawEmail = body.email
     const requestedRole = body.effective_role || body.role || 'technician'
     let dbRole = body.role || 'technician'

@@ -272,9 +272,9 @@ export function WaybillDocumentView({
                     ? `${machine.name} (${machine.plate_number})`
                     : machine?.name || "Heavy Freight Truck"}
                 </strong>
-                {machine?.trailer_plate && (
+                {(trip?.trailer_number || machine?.trailer_plate) && (
                   <span className="text-slate-700 font-mono block">
-                    Semi-Trailer: <strong className="text-slate-950">{machine.trailer_plate}</strong>
+                    Semi-Trailer: <strong className="text-slate-950">{trip?.trailer_number || machine?.trailer_plate}</strong>
                   </span>
                 )}
               </div>

@@ -41,6 +41,9 @@ import { cn } from "@/lib/utils";
 import {
   provisionTeamMemberWithPassword,
   validateDirectPassword,
+  deleteTeamMemberAccount,
+  deleteAllInvitedMembersAndAccounts,
+  formatSafeErrorMessage,
 } from "@/services/inviteService";
 
 const isAppRoleEnumError = (msg?: string | null) =>
@@ -83,6 +86,9 @@ export default function Team() {
   const [invites, setInvites] = useState<any[]>([]);
   const [inviteOpen, setInviteOpen] = useState(false);
   const [revokeId, setRevokeId] = useState<string | null>(null);
+  const [deleteMemberTarget, setDeleteMemberTarget] = useState<{ id: string; full_name?: string | null; email?: string | null } | null>(null);
+  const [deleteAllConfirmOpen, setDeleteAllConfirmOpen] = useState(false);
+  const [deletingMembers, setDeletingMembers] = useState(false);
   const [resendingEmailId, setResendingEmailId] = useState<string | null>(null);
 
   const getDepartmentForRole = (r: Role): string => {
@@ -118,22 +124,32 @@ export default function Team() {
 
     const allInvites = inv ?? [];
     const deptByAcceptedUser: Record<string, string> = {};
+    const emailByAcceptedUser: Record<string, string> = {};
     allInvites.forEach((row: any) => {
-      if (row.accepted_by && row.department && !deptByAcceptedUser[row.accepted_by]) {
-        deptByAcceptedUser[row.accepted_by] = row.department;
+      if (row.accepted_by) {
+        if (row.department && !deptByAcceptedUser[row.accepted_by]) {
+          deptByAcceptedUser[row.accepted_by] = row.department;
+        }
+        if (row.email && !emailByAcceptedUser[row.accepted_by]) {
+          emailByAcceptedUser[row.accepted_by] = row.email;
+        }
       }
     });
 
-    setMembers(
-      (m ?? []).map((member: any) => ({
-        ...member,
-        department: member.department || deptByAcceptedUser[member.id] || null,
-      })),
-    );
     const byUser: Record<string, Role[]> = {};
     (r ?? []).forEach((row: any) => {
       (byUser[row.user_id] ||= []).push(row.role as Role);
     });
+
+    const activeMembers = (m ?? [])
+      .filter((member: any) => member.id === profile.id || (byUser[member.id] && byUser[member.id].length > 0))
+      .map((member: any) => ({
+        ...member,
+        department: member.department || deptByAcceptedUser[member.id] || null,
+        email: emailByAcceptedUser[member.id] || null,
+      }));
+
+    setMembers(activeMembers);
     setRoles(byUser);
     setInvites(allInvites.filter((row: any) => row.status === "pending"));
     setLoading(false);
@@ -204,13 +220,68 @@ export default function Team() {
 
   const revokeInvite = async () => {
     if (!revokeId) return;
+    const invToDelete = invites.find((i) => i.id === revokeId);
     const { error } = await supabase
       .from("org_invites")
-      .update({ status: "revoked" })
+      .delete()
       .eq("id", revokeId);
-    if (error) return toast.error(error.message);
-    toast.success("Invite revoked");
+    if (error) return toast.error(formatSafeErrorMessage(error, "Failed to delete invite"));
+    if (invToDelete?.token && typeof window !== "undefined") {
+      try {
+        const raw = localStorage.getItem("mc_cached_org_invites");
+        if (raw) {
+          const map = JSON.parse(raw);
+          delete map[invToDelete.token];
+          localStorage.setItem("mc_cached_org_invites", JSON.stringify(map));
+        }
+      } catch {
+        // ignore cache cleanup error
+      }
+    }
+    toast.success("Invite deleted");
     setRevokeId(null);
+    load();
+  };
+
+  const handleDeleteMember = async () => {
+    if (!profile?.organisation_id || !deleteMemberTarget) return;
+    setDeletingMembers(true);
+    const res = await deleteTeamMemberAccount(
+      profile.organisation_id,
+      deleteMemberTarget.id,
+      deleteMemberTarget.email,
+    );
+    setDeletingMembers(false);
+    if (!res.success) {
+      return toast.error(res.error || "Could not delete team member");
+    }
+    toast.success(`Removed ${deleteMemberTarget.full_name || "member"} and their account.`);
+    setDeleteMemberTarget(null);
+    load();
+  };
+
+  const handleDeleteAllInvitedMembers = async () => {
+    if (!profile?.organisation_id) return;
+    const deletableIds = members
+      .filter((m) => {
+        const userRoles = roles[m.id] ?? [];
+        const primary = resolveDisplayRole((userRoles[0] ?? "viewer") as Role, m.department);
+        return m.id !== profile.id && primary !== "owner";
+      })
+      .map((m) => m.id);
+
+    setDeletingMembers(true);
+    const res = await deleteAllInvitedMembersAndAccounts(
+      profile.organisation_id,
+      profile.id,
+      deletableIds,
+    );
+    setDeletingMembers(false);
+    if (!res.success) {
+      return toast.error(res.error || "Could not delete invited members");
+    }
+    toast.success("All invited members, pending invites, and associated accounts have been deleted.");
+    setDeleteAllConfirmOpen(false);
     load();
   };
 
@@ -297,7 +368,24 @@ export default function Team() {
               : "Invite mechanics, managers, and viewers to your organisation."}
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {isManager &&
+            (invites.length > 0 ||
+              members.some((m) => {
+                const userRoles = roles[m.id] ?? [];
+                const primary = resolveDisplayRole((userRoles[0] ?? "viewer") as Role, m.department);
+                return m.id !== profile?.id && primary !== "owner";
+              })) && (
+              <Button
+                variant="outline"
+                onClick={() => setDeleteAllConfirmOpen(true)}
+                disabled={deletingMembers}
+                className="text-destructive border-destructive/30 hover:bg-destructive/10 hover:text-destructive"
+              >
+                <Trash2 className="mr-2 h-4 w-4" />
+                Delete All Invited Members
+              </Button>
+            )}
           {isManager && (
             <Button onClick={() => setInviteOpen(true)}>
               <UserPlus className="mr-2 h-4 w-4" /> Invite member
@@ -411,6 +499,7 @@ export default function Team() {
               <th className="px-5 py-3 font-medium">Role</th>
               <th className="px-5 py-3 font-medium">Contact</th>
               <th className="px-5 py-3 font-medium">Joined</th>
+              {isManager && <th className="px-5 py-3 text-right font-medium">Actions</th>}
             </tr>
           </thead>
           <tbody>
@@ -461,6 +550,21 @@ export default function Team() {
                   <td className="px-5 py-3 text-muted-foreground">
                     {formatDate(m.created_at)}
                   </td>
+                  {isManager && (
+                    <td className="px-5 py-3 text-right">
+                      {canEdit && (
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          onClick={() => setDeleteMemberTarget(m)}
+                          title="Delete member and account"
+                          disabled={deletingMembers}
+                        >
+                          <Trash2 className="h-4 w-4 text-destructive" />
+                        </Button>
+                      )}
+                    </td>
+                  )}
                 </tr>
               );
             })}
@@ -477,11 +581,31 @@ export default function Team() {
       <ConfirmDialog
         open={!!revokeId}
         onOpenChange={(v) => !v && setRevokeId(null)}
-        title="Revoke this invite?"
-        description="The invite link will stop working immediately."
+        title="Delete this invite?"
+        description="The invite link will be deleted and stop working immediately."
+        confirmLabel="Delete invite"
+        confirmVariant="destructive"
         onConfirm={async () => {
           await revokeInvite();
         }}
+      />
+      <ConfirmDialog
+        open={!!deleteMemberTarget}
+        onOpenChange={(v) => !v && setDeleteMemberTarget(null)}
+        title={`Delete ${deleteMemberTarget?.full_name || "member"} & account?`}
+        description="This removes the member's role, profile, invites, and deletes their login account so the email can be freshly re-invited if needed."
+        confirmLabel="Delete member & account"
+        confirmVariant="destructive"
+        onConfirm={handleDeleteMember}
+      />
+      <ConfirmDialog
+        open={deleteAllConfirmOpen}
+        onOpenChange={setDeleteAllConfirmOpen}
+        title="Delete all invited members & accounts?"
+        description="This will remove all invited non-owner members, pending/accepted invites, and their user accounts from this organisation. Your owner/admin account remains untouched."
+        confirmLabel="Delete all invited members"
+        confirmVariant="destructive"
+        onConfirm={handleDeleteAllInvitedMembers}
       />
     </div>
   );
@@ -618,7 +742,7 @@ function InviteDialog({
         onCreated();
         return;
       } catch (err: any) {
-        const msg = err?.message || "Failed to create direct password account.";
+        const msg = formatSafeErrorMessage(err, "Failed to create direct password account.");
         setDirectError(msg);
         toast.error(msg);
         setSubmitting(false);
@@ -693,7 +817,7 @@ function InviteDialog({
           toast.success("Invite link generated");
         }
       } else {
-        throw new Error(fnError?.message || data?.error || "Edge function invocation error");
+        throw new Error(formatSafeErrorMessage(data?.error ?? fnError, "Edge function invocation error"));
       }
     } catch (e: any) {
       console.warn("Fallback to direct org_invites table insert:", e);
@@ -734,7 +858,7 @@ function InviteDialog({
 
       if (error) {
         setSubmitting(false);
-        return toast.error(error.message);
+        return toast.error(formatSafeErrorMessage(error, "Could not create team invite. Please check your permissions and try again."));
       }
 
       const fallbackLink = `${appOrigin}/accept-invite/${data.token}`;

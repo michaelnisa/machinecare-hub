@@ -19,8 +19,8 @@ interface Props {
 type Driver = { id: string; full_name: string };
 
 const T = {
-  en: { title: "Start trip", driver: "Driver", purpose: "Purpose (optional)", destination: "Destination (optional)", startOdo: "Start odometer (km)", start: "Start trip", starting: "Starting…", started: "Trip started", noDrivers: "No active drivers — add one under Fleet → Drivers first." },
-  sw: { title: "Anza safari", driver: "Dereva", purpose: "Kusudi (si lazima)", destination: "Mahali unakoenda (si lazima)", startOdo: "Odometa ya kuanzia (km)", start: "Anza safari", starting: "Inaanza…", started: "Safari imeanza", noDrivers: "Hakuna dereva aliyepo — ongeza dereva chini ya Meli → Madereva kwanza." },
+  en: { title: "Start trip", driver: "Driver", trailerNumber: "Trailer number (optional)", purpose: "Purpose (optional)", destination: "Destination (optional)", startOdo: "Start odometer (km)", start: "Start trip", starting: "Starting…", started: "Trip started", noDrivers: "No active drivers — add one under Fleet → Drivers first." },
+  sw: { title: "Anza safari", driver: "Dereva", trailerNumber: "Namba ya tela (si lazima)", purpose: "Kusudi (si lazima)", destination: "Mahali unakoenda (si lazima)", startOdo: "Odometa ya kuanzia (km)", start: "Anza safari", starting: "Inaanza…", started: "Safari imeanza", noDrivers: "Hakuna dereva aliyepo — ongeza dereva chini ya Meli → Madereva kwanza." },
 };
 
 export function QuickStartTripDialog({ open, onOpenChange, machineId, defaultDriverId, onSaved }: Props) {
@@ -37,14 +37,27 @@ export function QuickStartTripDialog({ open, onOpenChange, machineId, defaultDri
     if (!open) return;
     const session = getActiveDriverSession();
     const resolvedDriver = defaultDriverId || session?.id || "";
-    setForm({ driver_id: resolvedDriver, purpose: "", destination: "", start_odo: "" });
+    setForm({ driver_id: resolvedDriver, trailer_number: "", purpose: "", destination: "", start_odo: "" });
     supabase.from("drivers").select("id, full_name").eq("status", "active").order("full_name").then(({ data }) => setDrivers((data ?? []) as Driver[]));
-    supabase.from("machines").select("current_odometer_km, current_hours").eq("id", machineId).maybeSingle().then(({ data }: any) => {
+    supabase.from("machines").select("current_odometer_km, current_hours, notes").eq("id", machineId).maybeSingle().then(({ data }: any) => {
       const odo = data?.current_odometer_km ?? data?.current_hours;
+      let defaultTrailer = "";
+      if (data?.notes && typeof data.notes === "string" && data.notes.trim().startsWith("{")) {
+        try {
+          const parsed = JSON.parse(data.notes);
+          defaultTrailer = parsed?.linked_trailer_plate || parsed?.trailer_plate || "";
+        } catch {
+          // ignore notes parse error
+        }
+      }
       if (odo != null) {
         setCurrentOdo(Number(odo));
-        setForm((f: any) => ({ ...f, start_odo: String(odo) }));
       }
+      setForm((f: any) => ({
+        ...f,
+        ...(odo != null ? { start_odo: String(odo) } : {}),
+        ...(defaultTrailer ? { trailer_number: defaultTrailer } : {}),
+      }));
     });
   }, [open, machineId, defaultDriverId]);
 
@@ -66,12 +79,14 @@ export function QuickStartTripDialog({ open, onOpenChange, machineId, defaultDri
     }
 
     setBusy(true);
-    const payload = {
+    const cleanTrailer = form.trailer_number?.trim() ? form.trailer_number.trim().toUpperCase() : null;
+    const payload: any = {
       organisation_id: profile.organisation_id,
       machine_id: machineId,
       driver_id: form.driver_id || null,
       purpose: form.purpose?.trim() || null,
       destination: form.destination?.trim() || null,
+      ...(cleanTrailer ? { cargo_description: JSON.stringify({ trailer_number: cleanTrailer }) } : {}),
       start_odo: form.start_odo === "" ? null : Number(form.start_odo),
       status: "in_progress",
       start_at: new Date().toISOString(),
@@ -104,6 +119,9 @@ export function QuickStartTripDialog({ open, onOpenChange, machineId, defaultDri
                 placeholder="Search or pick an active driver..."
               />
             )}
+          </Field>
+          <Field label={t.trailerNumber}>
+            <input type="text" value={form.trailer_number ?? ""} onChange={(e) => setForm({ ...form, trailer_number: e.target.value.toUpperCase() })} placeholder="e.g. T 882 EFG" className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm font-mono" />
           </Field>
           <Field label={t.destination}>
             <input type="text" value={form.destination ?? ""} onChange={(e) => setForm({ ...form, destination: e.target.value })} className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm" />

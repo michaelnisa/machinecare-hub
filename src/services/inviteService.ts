@@ -80,13 +80,44 @@ export function validateDirectPassword(rawPassword: string): DirectPasswordCheck
   };
 }
 
+function isMeaninglessErrorString(val: string): boolean {
+  const s = val.trim();
+  return !s || s === "{}" || s === "[]" || s === "null" || s === "undefined" || s === "[object Object]";
+}
+
+/**
+ * Normalizes any error / response payload into a human-readable message,
+ * preventing empty objects ("{}") from appearing in UI toasts or alerts.
+ */
+export function formatSafeErrorMessage(err: unknown, fallback: string): string {
+  if (!err) return fallback;
+  if (typeof err === "string") {
+    return isMeaninglessErrorString(err) ? fallback : err.trim();
+  }
+  if (err instanceof Error) {
+    return isMeaninglessErrorString(err.message) ? fallback : err.message.trim();
+  }
+  if (typeof err === "object") {
+    const obj = err as Record<string, any>;
+    const candidate = obj.error ?? obj.message ?? obj.msg ?? obj.error_description ?? obj.details ?? obj.hint;
+    if (typeof candidate === "string" && !isMeaninglessErrorString(candidate)) {
+      return candidate.trim();
+    }
+    if (candidate && typeof candidate === "object") {
+      return formatSafeErrorMessage(candidate, fallback);
+    }
+  }
+  return fallback;
+}
+
 /**
  * Extracts real JSON/text error details from Supabase Edge Function HTTP responses
- * instead of showing only "Edge Function returned a non-2xx status code".
+ * instead of showing "{}" or "Edge Function returned a non-2xx status code".
  */
 export async function extractEdgeFunctionError(fnError: any, data?: any): Promise<string> {
-  if (data?.error && typeof data.error === "string") {
-    return data.error;
+  if (data) {
+    const fromData = formatSafeErrorMessage(data?.error ?? data?.message ?? data, "");
+    if (fromData) return fromData;
   }
   const ctx = fnError?.context;
   if (ctx) {
@@ -94,25 +125,29 @@ export async function extractEdgeFunctionError(fnError: any, data?: any): Promis
       if (typeof ctx.clone === "function") {
         const cloned = ctx.clone();
         const json = await cloned.json();
-        if (json?.error) return String(json.error);
-        if (json?.message) return String(json.message);
+        const fromJson = formatSafeErrorMessage(json, "");
+        if (fromJson) return fromJson;
       } else if (typeof ctx.json === "function") {
         const json = await ctx.json();
-        if (json?.error) return String(json.error);
-        if (json?.message) return String(json.message);
+        const fromJson = formatSafeErrorMessage(json, "");
+        if (fromJson) return fromJson;
       }
     } catch {
       try {
         if (typeof ctx.text === "function") {
           const txt = await ctx.text();
-          if (txt) return txt;
+          if (txt && !isMeaninglessErrorString(txt)) return txt.trim();
         }
       } catch {
         // ignore parse errors
       }
     }
+    const status = Number(ctx.status || 0);
+    if (status === 404 || status >= 500) {
+      return `Edge function unavailable (HTTP ${status})`;
+    }
   }
-  return fnError?.message || "Failed to reach invite service";
+  return formatSafeErrorMessage(fnError, "Failed to reach invite service");
 }
 
 export interface DirectProvisionParams {
@@ -145,8 +180,12 @@ export interface DirectProvisionResponse {
 function isEdgeFunctionUnavailableError(message: string, fnError: any): boolean {
   const lower = String(message || fnError?.message || "").toLowerCase();
   const name = String(fnError?.name || "").toLowerCase();
+  const status = Number(fnError?.context?.status || 0);
   return (
+    status === 404 ||
+    status >= 502 ||
     name.includes("functionsfetcherror") ||
+    lower.includes("edge function unavailable") ||
     lower.includes("failed to send a request to the edge function") ||
     lower.includes("failed to fetch") ||
     lower.includes("networkerror") ||
@@ -248,7 +287,7 @@ async function fallbackDirectCreateViaSignUp(
       role: params.role,
       department: params.department,
       fullName: effectiveFullName,
-      error: invErr?.message || "Failed to register team invite before account creation.",
+      error: formatSafeErrorMessage(invErr, "Failed to register team invite before account creation."),
     };
   }
 
@@ -332,7 +371,7 @@ async function fallbackDirectCreateViaSignUp(
       role: params.role,
       department: params.department,
       fullName: effectiveFullName,
-      error: signUpErr.message || "Failed to create account with this password.",
+      error: formatSafeErrorMessage(signUpErr, "Failed to create account with this password."),
     };
   }
 
@@ -523,6 +562,174 @@ export async function provisionTeamMemberWithPassword(
     inviteLink: data.inviteLink,
     organisationName: data.organisationName,
   };
+}
+
+function clearLocalInviteAndCredentialCaches(emailsToClear?: string[], orgId?: string): void {
+  if (typeof window === "undefined") return;
+  const emailSet = new Set((emailsToClear || []).map((e) => e.trim().toLowerCase()).filter(Boolean));
+  try {
+    if (emailSet.size === 0) {
+      localStorage.removeItem("mc_invited_user_credentials");
+      localStorage.removeItem("mc_cached_org_invites");
+    } else {
+      const credsRaw = localStorage.getItem("mc_invited_user_credentials");
+      if (credsRaw) {
+        const creds = JSON.parse(credsRaw);
+        for (const key of Object.keys(creds)) {
+          if (emailSet.has(key.toLowerCase())) delete creds[key];
+        }
+        localStorage.setItem("mc_invited_user_credentials", JSON.stringify(creds));
+      }
+      const cacheRaw = localStorage.getItem("mc_cached_org_invites");
+      if (cacheRaw) {
+        const cache = JSON.parse(cacheRaw);
+        for (const tok of Object.keys(cache)) {
+          if (emailSet.has(String(cache[tok]?.email || "").toLowerCase())) {
+            delete cache[tok];
+          }
+        }
+        localStorage.setItem("mc_cached_org_invites", JSON.stringify(cache));
+      }
+    }
+    if (orgId) {
+      const workersKey = `mc_staff_workers_${orgId}`;
+      if (emailSet.size === 0) {
+        localStorage.removeItem(workersKey);
+      } else {
+        const wRaw = localStorage.getItem(workersKey);
+        if (wRaw) {
+          const workers = JSON.parse(wRaw);
+          if (Array.isArray(workers)) {
+            localStorage.setItem(
+              workersKey,
+              JSON.stringify(workers.filter((w: any) => !emailSet.has(String(w?.email || "").toLowerCase()))),
+            );
+          }
+        }
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export async function deleteTeamMemberAccount(
+  organisationId: string,
+  userId: string,
+  email?: string | null,
+): Promise<{ success: boolean; error?: string }> {
+  try {
+    const { data, error: fnError } = await supabase.functions.invoke("invite-team-member", {
+      body: {
+        action: "delete_member",
+        user_id: userId,
+      },
+    });
+    if (!fnError && data?.success) {
+      clearLocalInviteAndCredentialCaches(
+        [data.deleted_email || email || ""].filter(Boolean),
+        organisationId,
+      );
+      return { success: true };
+    }
+    const errMsg = await extractEdgeFunctionError(fnError, data);
+    if (!isEdgeFunctionUnavailableError(errMsg, fnError)) {
+      return { success: false, error: errMsg };
+    }
+  } catch {
+    // proceed to client DB cleanup fallback
+  }
+
+  // Fallback when edge function is unreachable: delete membership role & invites via manager RLS
+  try {
+    await supabase
+      .from("org_invites")
+      .delete()
+      .eq("organisation_id", organisationId)
+      .eq("accepted_by", userId);
+
+    if (email) {
+      await supabase
+        .from("org_invites")
+        .delete()
+        .eq("organisation_id", organisationId)
+        .ilike("email", email.trim().toLowerCase());
+    }
+
+    const { error: roleDelErr } = await supabase
+      .from("user_roles")
+      .delete()
+      .eq("organisation_id", organisationId)
+      .eq("user_id", userId);
+
+    if (roleDelErr) {
+      return { success: false, error: formatSafeErrorMessage(roleDelErr, "Failed to remove member role.") };
+    }
+
+    clearLocalInviteAndCredentialCaches(email ? [email] : [], organisationId);
+    return { success: true };
+  } catch (err: any) {
+    return { success: false, error: formatSafeErrorMessage(err, "Failed to remove team member.") };
+  }
+}
+
+export async function deleteAllInvitedMembersAndAccounts(
+  organisationId: string,
+  currentUserId: string,
+  memberIdsToRemove: string[],
+): Promise<{ success: boolean; deletedCount: number; error?: string }> {
+  try {
+    const { data, error: fnError } = await supabase.functions.invoke("invite-team-member", {
+      body: {
+        action: "delete_all_invited_members",
+      },
+    });
+    if (!fnError && data?.success) {
+      clearLocalInviteAndCredentialCaches(undefined, organisationId);
+      return {
+        success: true,
+        deletedCount: Number(data.deleted_members || 0) + Number(data.deleted_invites || 0),
+      };
+    }
+    const errMsg = await extractEdgeFunctionError(fnError, data);
+    if (!isEdgeFunctionUnavailableError(errMsg, fnError)) {
+      return { success: false, deletedCount: 0, error: errMsg };
+    }
+  } catch {
+    // proceed to client DB cleanup fallback
+  }
+
+  try {
+    await supabase
+      .from("org_invites")
+      .delete()
+      .eq("organisation_id", organisationId);
+
+    const targets = memberIdsToRemove.filter((id) => id && id !== currentUserId);
+    if (targets.length > 0) {
+      const { error: rErr } = await supabase
+        .from("user_roles")
+        .delete()
+        .eq("organisation_id", organisationId)
+        .in("user_id", targets);
+      if (rErr) {
+        return {
+          success: false,
+          deletedCount: 0,
+          error: formatSafeErrorMessage(rErr, "Failed to remove invited member roles."),
+        };
+      }
+    }
+
+    clearLocalInviteAndCredentialCaches(undefined, organisationId);
+    return { success: true, deletedCount: targets.length };
+  } catch (err: any) {
+    return {
+      success: false,
+      deletedCount: 0,
+      error: formatSafeErrorMessage(err, "Failed to delete invited members."),
+    };
+  }
 }
 
 export async function getInvitePreview(token: string): Promise<{ data: InvitePreviewData | null; error: any }> {

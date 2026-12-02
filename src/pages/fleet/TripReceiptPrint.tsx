@@ -121,6 +121,7 @@ export default function TripReceiptPrint() {
         payment_terms: parsedMeta.payment_terms || "Upon Delivery & Offloading",
         tax_percent: parsedMeta.tax_percent ?? 0,
         custom_logo_url: parsedMeta.custom_logo_url || null,
+        trailer_number: parsedMeta.trailer_number || null,
         expenses: Array.isArray(parsedMeta.expenses) ? parsedMeta.expenses : [],
       };
 
@@ -450,7 +451,11 @@ export default function TripReceiptPrint() {
                   </span>
                   <p className="text-sm font-semibold text-gray-900">
                     Vehicle: {machine?.plate_number ? `${machine.name} (${machine.plate_number})` : machine?.name || "Heavy Freight Truck"}
-                    {machine?.trailer_plate && <span className="text-primary ml-1 font-mono">[{machine.trailer_plate}]</span>}
+                    {(trip.trailer_number || machine?.trailer_plate) && (
+                      <span className="text-primary ml-1 font-mono">
+                        [Trailer: {trip.trailer_number || machine?.trailer_plate}]
+                      </span>
+                    )}
                   </p>
                   <p className="text-xs text-gray-700">
                     Route: <strong className="text-gray-900">{trip.origin || "Origin"}</strong> to <strong className="text-primary">{trip.destination || "Destination"}</strong>

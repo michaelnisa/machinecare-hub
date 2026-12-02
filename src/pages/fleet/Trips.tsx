@@ -132,6 +132,8 @@ export type Trip = {
   include_statutory_tolls?: boolean | null;
   custom_logo_url?: string | null;
   safari_float?: SafariFloatRecord | null;
+  trailer_id?: string | null;
+  trailer_number?: string | null;
 };
 
 const STATUS_CLASS: Record<string, string> = {
@@ -173,6 +175,8 @@ export function parseTripRecord(raw: any): Trip {
   let include_statutory_tolls = raw.include_statutory_tolls ?? null;
   let custom_logo_url = raw.custom_logo_url ?? null;
   let safari_float = raw.safari_float ?? null;
+  let trailer_id = raw.trailer_id ?? null;
+  let trailer_number = raw.trailer_number ?? null;
 
   if (raw.cargo_description && typeof raw.cargo_description === "string" && raw.cargo_description.trim().startsWith("{")) {
     const parsed = parseCargoMeta(raw.cargo_description);
@@ -202,6 +206,8 @@ export function parseTripRecord(raw: any): Trip {
       if (parsed.include_statutory_tolls != null) include_statutory_tolls = Boolean(parsed.include_statutory_tolls);
       if (parsed.custom_logo_url) custom_logo_url = parsed.custom_logo_url;
       if (parsed.safari_float) safari_float = parsed.safari_float;
+      if (parsed.trailer_id) trailer_id = parsed.trailer_id;
+      if (parsed.trailer_number) trailer_number = parsed.trailer_number;
     } else {
       cargo_description = null;
     }
@@ -244,6 +250,8 @@ export function parseTripRecord(raw: any): Trip {
     include_statutory_tolls,
     custom_logo_url,
     safari_float,
+    trailer_id,
+    trailer_number,
   };
 }
 
@@ -451,6 +459,7 @@ export default function Trips() {
           t.cargo_description,
           vehicle?.name,
           vehicle?.plate_number,
+          t.trailer_number,
           vehicle?.trailer_plate,
           driver?.full_name,
         ]
@@ -647,9 +656,9 @@ export default function Trips() {
                     >
                       <td className="px-5 py-3 font-medium" onClick={(e) => e.stopPropagation()}>
                         <div className="font-semibold text-foreground">{vehicleLabel(t.machine_id)}</div>
-                        {m?.has_trailer && m.trailer_plate && (
-                          <div className="text-[11px] text-primary font-medium">
-                            Trailer: {m.trailer_plate}
+                        {(t.trailer_number || (m?.has_trailer && m.trailer_plate)) && (
+                          <div className="text-[11px] text-primary font-medium font-mono">
+                            Trailer: {t.trailer_number || m?.trailer_plate}
                           </div>
                         )}
                       </td>
@@ -1027,6 +1036,8 @@ export default function Trips() {
 
 type NewTripForm = {
   machine_id: string;
+  trailer_id: string;
+  trailer_number: string;
   driver_id: string;
   client_name: string;
   client_order_no: string;
@@ -1055,6 +1066,8 @@ type NewTripForm = {
 
 const EMPTY_NEW_TRIP: NewTripForm = {
   machine_id: "",
+  trailer_id: "",
+  trailer_number: "",
   driver_id: "",
   client_name: "",
   client_order_no: "",
@@ -1134,13 +1147,28 @@ function NewTripDialog({
   const [exchangeRate, setExchangeRate] = useState<number>(DEFAULT_USD_TO_TZS_RATE);
   const [expenseItems, setExpenseItems] = useState<EditableCorridorExpense[]>([]);
 
+  const fleetTrailers = useMemo(
+    () => machines.filter((m) => String(m.category || "").toLowerCase().includes("trailer")),
+    [machines]
+  );
+
   // Initialize or reset form and corridor items
   useEffect(() => {
     if (!open) return;
     const initialM = initialVehicleId ? machines.find((x) => x.id === initialVehicleId) : null;
+    const linkedTrailerPlate = initialM?.trailer_plate || "";
+    const matchedTrailer = linkedTrailerPlate
+      ? machines.find(
+          (m) =>
+            String(m.category || "").toLowerCase().includes("trailer") &&
+            (m.plate_number || m.name || "").trim().toLowerCase() === linkedTrailerPlate.trim().toLowerCase()
+        )
+      : null;
     setForm({
       ...EMPTY_NEW_TRIP,
       machine_id: initialVehicleId || "",
+      trailer_id: matchedTrailer?.id || "",
+      trailer_number: linkedTrailerPlate,
       start_odo: initialM?.current_odometer_km != null ? String(initialM.current_odometer_km) : (initialM?.current_hours != null ? String(initialM.current_hours) : ""),
     });
     setCurrencyMode("USD");
@@ -1293,11 +1321,35 @@ function NewTripDialog({
 
   const onMachineChange = (machineId: string) => {
     const m = machines.find((x) => x.id === machineId);
+    const linkedPlate = m?.trailer_plate || "";
+    const matchedTrailer = linkedPlate
+      ? fleetTrailers.find(
+          (tr) =>
+            (tr.plate_number || tr.name || "").trim().toLowerCase() ===
+            linkedPlate.trim().toLowerCase()
+        )
+      : undefined;
     setForm({
       ...form,
       machine_id: machineId,
+      trailer_id: matchedTrailer?.id || "",
+      trailer_number: linkedPlate,
       start_odo: m?.current_odometer_km != null ? String(m.current_odometer_km) : "",
     });
+  };
+
+  const onTrailerSelect = (trailerId: string) => {
+    if (!trailerId) {
+      setForm((prev) => ({ ...prev, trailer_id: "", trailer_number: "" }));
+      return;
+    }
+    const tr = fleetTrailers.find((t) => t.id === trailerId);
+    const trPlate = tr?.plate_number || tr?.name || "";
+    setForm((prev) => ({
+      ...prev,
+      trailer_id: trailerId,
+      trailer_number: trPlate,
+    }));
   };
 
   const selectedMachine = machines.find((m) => m.id === form.machine_id);
@@ -1375,6 +1427,8 @@ function NewTripDialog({
       corridor_id: selectedCorridor?.id || null,
       corridor_name: selectedCorridor?.name || null,
       border_post: selectedCorridor?.borderPost || null,
+      trailer_id: form.trailer_id || null,
+      trailer_number: form.trailer_number.trim() ? form.trailer_number.trim().toUpperCase() : null,
       currency: currencyMode,
       exchange_rate: exchangeRate,
       expenses: cleanExpensesPayload,
@@ -1525,13 +1579,61 @@ function NewTripDialog({
                 <p className="text-[11px] text-primary font-medium flex items-center gap-1">
                   <Check className="h-3 w-3 text-emerald-600 shrink-0" />
                   <span>
-                    Attached Trailer: {selectedMachine.trailer_plate || "Hitched"}
+                    Default Linked Trailer: {selectedMachine.trailer_plate || "Hitched"}
                     {selectedMachine.total_tank_capacity_l
                       ? ` (Total Tank: ${selectedMachine.total_tank_capacity_l} L)`
                       : ""}
                   </span>
                 </p>
               )}
+            </div>
+
+            {/* Trailer Number / Semi-Trailer (like Vehicle) */}
+            <div className="space-y-1.5 sm:col-span-2">
+              <div className="flex items-center justify-between">
+                <Label htmlFor="trip_trailer_number">Trailer Number / Semi-Trailer (Optional)</Label>
+                {form.trailer_number && (
+                  <button
+                    type="button"
+                    onClick={() => setForm({ ...form, trailer_id: "", trailer_number: "" })}
+                    className="text-[11px] text-muted-foreground hover:text-destructive underline cursor-pointer"
+                  >
+                    Clear trailer
+                  </button>
+                )}
+              </div>
+              <div className={fleetTrailers.length > 0 ? "grid gap-2 sm:grid-cols-2" : ""}>
+                {fleetTrailers.length > 0 && (
+                  <SearchableVehicleSelect
+                    vehicles={fleetTrailers}
+                    value={form.trailer_id ?? ""}
+                    onChange={onTrailerSelect}
+                    placeholder="Pick fleet trailer (optional)..."
+                  />
+                )}
+                <Input
+                  id="trip_trailer_number"
+                  value={form.trailer_number}
+                  onChange={(e) => {
+                    const val = e.target.value.toUpperCase();
+                    const matched = fleetTrailers.find(
+                      (tr) => (tr.plate_number || tr.name || "").trim().toUpperCase() === val.trim()
+                    );
+                    setForm({
+                      ...form,
+                      trailer_number: val,
+                      trailer_id: matched?.id || "",
+                    });
+                  }}
+                  placeholder="Enter Trailer Plate Number (e.g. T 882 EFG)"
+                  className="font-mono"
+                />
+              </div>
+              <p className="text-[11px] text-muted-foreground">
+                {fleetTrailers.length > 0
+                  ? "Select a registered fleet trailer or type any trailer plate number for this trip."
+                  : "Enter the attached trailer registration plate number for this trip waybill."}
+              </p>
             </div>
 
             {/* Assigned Driver */}
@@ -2642,8 +2744,13 @@ function TripDetailDialog({
               </div>
               <div>
                 <span className="text-xs text-muted-foreground block">Attached Trailer:</span>
-                {machine?.has_trailer && machine.trailer_plate ? (
-                  <span className="font-semibold text-primary">{machine.trailer_plate} ({machine.trailer_make_model || "Trailer unit"})</span>
+                {trip.trailer_number || (machine?.has_trailer && machine.trailer_plate) ? (
+                  <span className="font-semibold text-primary font-mono">
+                    {trip.trailer_number || machine?.trailer_plate}
+                    {machine?.trailer_make_model && (!trip.trailer_number || trip.trailer_number === machine?.trailer_plate)
+                      ? ` (${machine.trailer_make_model})`
+                      : ""}
+                  </span>
                 ) : (
                   <span className="text-muted-foreground">No trailer hitched</span>
                 )}

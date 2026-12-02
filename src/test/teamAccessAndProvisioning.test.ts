@@ -7,6 +7,10 @@ import {
 } from "@/core/permissions/usePermissions";
 import {
   acceptOrgInviteWithPassword,
+  deleteAllInvitedMembersAndAccounts,
+  deleteTeamMemberAccount,
+  extractEdgeFunctionError,
+  formatSafeErrorMessage,
   provisionTeamMemberWithPassword,
   validateDirectPassword,
 } from "@/services/inviteService";
@@ -31,7 +35,10 @@ vi.mock("@/integrations/supabase/client", () => {
     insert: () => chain,
     select: () => chain,
     eq: () => chain,
+    in: () => chain,
+    ilike: () => chain,
     single: vi.fn(async () => ({ data: { token: "fallback-tok-hr" }, error: null })),
+    then: (resolve: (res: { data: any; error: any }) => void) => resolve({ data: null, error: null }),
   };
   return {
     supabase: {
@@ -261,5 +268,35 @@ describe("Direct Password Team Member Provisioning", () => {
     expect(res.role).toBe("hr");
     expect(res.department).toBe("Human Resources & Administration");
     expect(res.inviteLink).toContain("/accept-invite/fallback-tok-hr");
+  });
+
+  it("never exposes '{}' or '[object Object]' errors and handles bulk deletion of invited members", async () => {
+    expect(formatSafeErrorMessage({}, "Fallback error")).toBe("Fallback error");
+    expect(formatSafeErrorMessage("{}", "Fallback error")).toBe("Fallback error");
+    expect(formatSafeErrorMessage({ error: {} }, "Fallback error")).toBe("Fallback error");
+
+    const emptyErrMsg = await extractEdgeFunctionError(
+      { context: new Response("{}", { status: 500, headers: { "Content-Type": "application/json" } }) },
+      {},
+    );
+    expect(emptyErrMsg).not.toBe("{}");
+    expect(emptyErrMsg).toContain("unavailable");
+
+    const mockInvoke = supabase.functions.invoke as any;
+    mockInvoke.mockResolvedValue({
+      data: { success: true, deleted_members: 2, deleted_invites: 3, deleted_emails: ["a@test.com", "b@test.com"] },
+      error: null,
+    });
+
+    const bulkRes = await deleteAllInvitedMembersAndAccounts("org-1", "owner-1", ["u-1", "u-2"]);
+    expect(bulkRes.success).toBe(true);
+    expect(bulkRes.deletedCount).toBe(5);
+
+    mockInvoke.mockResolvedValue({
+      data: null,
+      error: { name: "FunctionsFetchError", message: "Failed to send a request to the Edge Function" },
+    });
+    const singleDel = await deleteTeamMemberAccount("org-1", "u-1", "a@test.com");
+    expect(singleDel.success).toBe(true);
   });
 });
