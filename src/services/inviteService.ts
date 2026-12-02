@@ -249,16 +249,31 @@ function isWeakPasswordAuthError(err: any): boolean {
 
 export async function linkExistingMemberByEmail(params: {
   organisationId: string;
+  organisationName?: string;
+  invitedBy?: string;
   email: string;
   role: string;
   department: string;
   position?: string;
   fullName?: string;
   fallbackRole?: string;
-}): Promise<{ success: boolean; userId?: string; error?: string }> {
+  skipPendingInviteFallback?: boolean;
+}): Promise<{
+  success: boolean;
+  userId?: string;
+  linkedViaPendingInvite?: boolean;
+  inviteLink?: string;
+  message?: string;
+  error?: string;
+}> {
   const cleanEmail = params.email.trim().toLowerCase();
   const cleanPos = params.position?.trim() || null;
 
+  if (cleanPos) {
+    saveLocalMemberPosition(params.organisationId, cleanEmail, cleanPos);
+  }
+
+  // 1. Edge Function (when deployed)
   try {
     const { data, error } = await supabase.functions.invoke("invite-team-member", {
       body: {
@@ -278,9 +293,12 @@ export async function linkExistingMemberByEmail(params: {
       return { success: true, userId: data.user_id };
     }
   } catch {
-    // Fall through to Postgres SECURITY DEFINER RPC
+    // Fall through to Postgres RPC
   }
 
+  // 2. Postgres SECURITY DEFINER RPC (when migration 20261202020000 is pushed)
+  let rpcMissingInSchema = false;
+  let rpcErrMessage = "";
   try {
     const { data: rpcData, error: rpcErr } = await (supabase as any).rpc("link_member_by_email", {
       _org_id: params.organisationId,
@@ -296,13 +314,112 @@ export async function linkExistingMemberByEmail(params: {
       }
       return { success: true, userId: rpcData.user_id };
     }
+    const errText = String(rpcErr?.message || rpcData?.error || "");
+    rpcErrMessage = errText;
+    rpcMissingInSchema =
+      rpcErr?.code === "PGRST202" ||
+      /could not find the function|schema cache|does not exist/i.test(errText);
+  } catch (e: any) {
+    const errText = formatSafeErrorMessage(e, "");
+    rpcErrMessage = errText;
+    rpcMissingInSchema = /could not find the function|schema cache|does not exist/i.test(errText);
+  }
+
+  if (params.skipPendingInviteFallback || !rpcMissingInSchema) {
     return {
       success: false,
-      error: rpcData?.error || formatSafeErrorMessage(rpcErr, "Could not link member by email."),
+      error: rpcErrMessage || "Could not link member by email.",
     };
-  } catch (e: any) {
-    return { success: false, error: formatSafeErrorMessage(e, "Could not link member by email.") };
   }
+
+  // 3. Live-schema fallback: register a pending org_invites row using manager RLS.
+  // AuthContext automatically runs accept_org_invite on the user's next login/refresh,
+  // moving their profile into this org with the exact department, role, and position!
+  try {
+    await supabase
+      .from("org_invites")
+      .delete()
+      .eq("organisation_id", params.organisationId)
+      .ilike("email", cleanEmail)
+      .eq("status", "pending");
+  } catch {
+    // ignore cleanup failure
+  }
+
+  const fallbackRole =
+    params.fallbackRole || (params.role === "hr" || params.role === "accountant" ? "technician" : params.role);
+  const insertObj: Record<string, any> = {
+    organisation_id: params.organisationId,
+    email: cleanEmail,
+    role: params.role,
+    department: params.department,
+    ...(cleanPos ? { position: cleanPos } : {}),
+    ...(params.invitedBy ? { invited_by: params.invitedBy } : {}),
+  };
+
+  let { data: invData, error: invErr } = await supabase
+    .from("org_invites")
+    .insert(insertObj)
+    .select("token")
+    .single();
+
+  if (invErr && cleanPos && /position/i.test(invErr.message || "")) {
+    delete insertObj.position;
+    const rPos = await supabase.from("org_invites").insert(insertObj).select("token").single();
+    invData = rPos.data;
+    invErr = rPos.error;
+  }
+
+  if (invErr && /invalid input value for enum app_role/i.test(invErr.message || "") && fallbackRole !== insertObj.role) {
+    insertObj.role = fallbackRole;
+    const rRole = await supabase.from("org_invites").insert(insertObj).select("token").single();
+    invData = rRole.data;
+    invErr = rRole.error;
+  }
+
+  if (invErr && /department/i.test(invErr.message || "")) {
+    delete insertObj.department;
+    const rDept = await supabase.from("org_invites").insert(insertObj).select("token").single();
+    invData = rDept.data;
+    invErr = rDept.error;
+  }
+
+  if (invErr || !invData?.token) {
+    return {
+      success: false,
+      error: formatSafeErrorMessage(invErr, "Could not create organisation link invite for this email."),
+    };
+  }
+
+  const appOrigin = typeof window !== "undefined" ? window.location.origin : "https://www.machinecare.co.tz";
+  const inviteLink = `${appOrigin}/accept-invite/${invData.token}`;
+
+  if (typeof window !== "undefined") {
+    try {
+      const cachedRaw = localStorage.getItem("mc_cached_org_invites") || "{}";
+      const cachedMap = JSON.parse(cachedRaw);
+      cachedMap[invData.token] = {
+        organisation_name: params.organisationName || "Logistixware",
+        organisation_id: params.organisationId,
+        email: cleanEmail,
+        role: params.role,
+        department: params.department,
+        position: cleanPos || undefined,
+        status: "pending",
+        expires_at: new Date(Date.now() + 7 * 86400000).toISOString(),
+      };
+      localStorage.setItem("mc_cached_org_invites", JSON.stringify(cachedMap));
+    } catch {
+      // ignore local cache write failure
+    }
+  }
+
+  return {
+    success: true,
+    linkedViaPendingInvite: true,
+    inviteLink,
+    message: `Auto-link registered for ${cleanEmail} as ${cleanPos || params.role.toUpperCase()} (${params.department}). Ask them to refresh or sign in again — their account will automatically switch to ${params.department} and appear in Members.`,
+  };
 }
 
 function isEdgeFunctionUnavailableError(message: string, fnError: any): boolean {
@@ -500,6 +617,7 @@ async function fallbackDirectCreateViaSignUp(
         position: effectivePosition || undefined,
         fullName: effectiveFullName,
         fallbackRole: params.fallbackRole,
+        skipPendingInviteFallback: true,
       });
       if (linked.success) {
         return {
@@ -590,6 +708,7 @@ async function fallbackDirectCreateViaSignUp(
       position: effectivePosition || undefined,
       fullName: effectiveFullName,
       fallbackRole: params.fallbackRole,
+      skipPendingInviteFallback: true,
     });
     if (linked.success) {
       return {

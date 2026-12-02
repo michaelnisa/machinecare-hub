@@ -420,6 +420,28 @@ describe("Direct Password Team Member Provisioning", () => {
       fullName: "Farida A. Mwaimu",
     });
     expect(linked.success).toBe(true);
+
+    // When live DB has not run migration yet (schema cache PGRST202), falls back seamlessly to auto-link org_invites
+    (supabase.rpc as any).mockResolvedValueOnce({
+      data: null,
+      error: {
+        code: "PGRST202",
+        message: "Could not find the function public.link_member_by_email(_department, _email, _full_name, _org_id, _position, _role) in the schema cache",
+      },
+    });
+    const fallbackLinked = await linkExistingMemberByEmail({
+      organisationId: "df6b0c4b-e56b-4694-838a-0381eb480043",
+      organisationName: "LOGISTIXWARE",
+      email: "farida.mwaimu@logistixware.co.tz",
+      role: "hr",
+      fallbackRole: "technician",
+      department: "Human Resources & Administration",
+      position: "HR Manager",
+      fullName: "Farida A. Mwaimu",
+    });
+    expect(fallbackLinked.success).toBe(true);
+    expect(fallbackLinked.linkedViaPendingInvite).toBe(true);
+    expect(fallbackLinked.inviteLink).toContain("/accept-invite/fallback-tok-hr");
   });
 
   it("establishes fallback session when accept-invite is 404 and signUp returns unconfirmed session=null, and rejects empty-identities existing users clearly", async () => {

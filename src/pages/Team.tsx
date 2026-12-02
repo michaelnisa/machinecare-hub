@@ -1757,7 +1757,7 @@ function LinkExistingMemberDialog({
   isFleetMode?: boolean;
   getDepartmentForRole: (r: Role) => string;
 }) {
-  const { profile } = useAuth();
+  const { profile, organisation } = useAuth();
   const [email, setEmail] = useState("");
   const [fullName, setFullName] = useState("");
   const [position, setPosition] = useState("HR Manager");
@@ -1767,11 +1767,24 @@ function LinkExistingMemberDialog({
   );
   const [linking, setLinking] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [pendingResult, setPendingResult] = useState<{
+    email: string;
+    message: string;
+    inviteLink?: string;
+  } | null>(null);
 
   const handleRoleChange = (nextRole: Role) => {
     setRole(nextRole);
     setDepartment(getDepartmentForRole(nextRole));
     setPosition(getDefaultPositionForRole(nextRole, isFleetMode));
+  };
+
+  const handleClose = (nextOpen: boolean) => {
+    if (!nextOpen) {
+      setErrorMsg(null);
+      setPendingResult(null);
+    }
+    onOpenChange(nextOpen);
   };
 
   const handleLink = async () => {
@@ -1781,10 +1794,15 @@ function LinkExistingMemberDialog({
     }
     setLinking(true);
     setErrorMsg(null);
+    setPendingResult(null);
+    const normalizedEmail = email.trim().toLowerCase();
     const res = await linkExistingMemberByEmail({
       organisationId: profile.organisation_id,
-      email: email.trim().toLowerCase(),
+      organisationName: organisation?.name || "Logistixware",
+      invitedBy: profile.id,
+      email: normalizedEmail,
       role,
+      fallbackRole: toDbSafeFallbackRole(role),
       department,
       position: position.trim() || getDefaultPositionForRole(role, isFleetMode),
       fullName: fullName.trim() || undefined,
@@ -1795,7 +1813,19 @@ function LinkExistingMemberDialog({
       setErrorMsg(msg);
       return toast.error(msg);
     }
-    toast.success(`Linked ${email.trim().toLowerCase()} into your team as ${position.trim() || getRoleTitleFallback(role)}!`);
+    if (res.linkedViaPendingInvite) {
+      setPendingResult({
+        email: normalizedEmail,
+        message:
+          res.message ||
+          `Auto-link ready for ${normalizedEmail}. Ask them to refresh or sign in again to activate ${department}.`,
+        inviteLink: res.inviteLink,
+      });
+      toast.success(`Auto-link created for ${normalizedEmail}! Ask them to refresh or sign in again.`);
+      onLinked();
+      return;
+    }
+    toast.success(`Linked ${normalizedEmail} into your team as ${position.trim() || getRoleTitleFallback(role)}!`);
     setEmail("");
     setFullName("");
     onOpenChange(false);
@@ -1806,7 +1836,7 @@ function LinkExistingMemberDialog({
     isFleetMode && FLEET_ROLE_TITLES[r] ? FLEET_ROLE_TITLES[r] : r.toUpperCase();
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={handleClose}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
@@ -1815,6 +1845,49 @@ function LinkExistingMemberDialog({
           </DialogTitle>
         </DialogHeader>
 
+        {pendingResult ? (
+          <div className="space-y-3 py-1">
+            <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3.5 text-xs text-emerald-950 dark:text-emerald-100 space-y-2">
+              <div className="flex items-center gap-2 font-semibold text-sm text-foreground">
+                <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
+                <span>Auto-Link Ready for {pendingResult.email}</span>
+              </div>
+              <p className="leading-relaxed text-muted-foreground">{pendingResult.message}</p>
+            </div>
+            {pendingResult.inviteLink && (
+              <div className="space-y-1.5">
+                <Label className="text-xs">Direct Activation Link (optional backup)</Label>
+                <div className="flex items-center gap-1.5">
+                  <Input value={pendingResult.inviteLink} readOnly className="h-8 text-xs font-mono" />
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="h-8 shrink-0"
+                    onClick={() => {
+                      navigator.clipboard.writeText(pendingResult.inviteLink!);
+                      toast.success("Activation link copied");
+                    }}
+                  >
+                    <Copy className="h-3.5 w-3.5 mr-1" /> Copy
+                  </Button>
+                </div>
+              </div>
+            )}
+            <DialogFooter>
+              <Button
+                onClick={() => {
+                  setEmail("");
+                  setFullName("");
+                  handleClose(false);
+                }}
+              >
+                Done
+              </Button>
+            </DialogFooter>
+          </div>
+        ) : (
+        <>
         <div className="space-y-3 py-1">
           <p className="text-xs text-muted-foreground">
             If a team member already created an account before accepting their invite and does not appear in Members yet, enter their email below to attach them with their Position and Department.
@@ -1889,7 +1962,7 @@ function LinkExistingMemberDialog({
         </div>
 
         <DialogFooter>
-          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={linking}>
+          <Button variant="outline" onClick={() => handleClose(false)} disabled={linking}>
             Cancel
           </Button>
           <Button onClick={handleLink} disabled={linking}>
@@ -1897,6 +1970,8 @@ function LinkExistingMemberDialog({
             Link Account to Team
           </Button>
         </DialogFooter>
+        </>
+        )}
       </DialogContent>
     </Dialog>
   );
