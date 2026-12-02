@@ -11,9 +11,31 @@ import {
   validateDirectPassword,
 } from "@/services/inviteService";
 
+vi.mock("@supabase/supabase-js", () => ({
+  createClient: vi.fn(() => ({
+    auth: {
+      signUp: vi.fn(async ({ email }: any) => ({
+        data: {
+          user: { id: "usr-ephemeral-hr", email, identities: [{ id: "id-1" }] },
+          session: { access_token: "ephemeral-tok" },
+        },
+        error: null,
+      })),
+    },
+  })),
+}));
+
 vi.mock("@/integrations/supabase/client", () => {
+  const chain: any = {
+    delete: () => chain,
+    insert: () => chain,
+    select: () => chain,
+    eq: () => chain,
+    single: vi.fn(async () => ({ data: { token: "fallback-tok-hr" }, error: null })),
+  };
   return {
     supabase: {
+      from: vi.fn(() => chain),
       functions: {
         invoke: vi.fn(),
       },
@@ -210,5 +232,34 @@ describe("Direct Password Team Member Provisioning", () => {
     expect(res.success).toBe(false);
     expect(res.directCreated).toBe(false);
     expect(res.error).toContain("without setting the initial password");
+  });
+
+  it("falls back seamlessly to non-persistent client signUp + org_invites when Edge Function fetch fails", async () => {
+    const mockInvoke = supabase.functions.invoke as any;
+    mockInvoke.mockResolvedValue({
+      data: null,
+      error: {
+        name: "FunctionsFetchError",
+        message: "Failed to send a request to the Edge Function",
+      },
+    });
+
+    const res = await provisionTeamMemberWithPassword({
+      email: "farida@logistixware.co.tz",
+      password: "Logistix@2026",
+      role: "hr",
+      department: "Human Resources & Administration",
+      fullName: "Farida Mwaimu",
+      fallbackRole: "technician",
+      organisationId: "df6b0c4b-e56b-4694-838a-0381eb480043",
+      organisationName: "LOGISTIXWARE",
+      invitedBy: "admin-1",
+    });
+
+    expect(res.success).toBe(true);
+    expect(res.directCreated).toBe(true);
+    expect(res.role).toBe("hr");
+    expect(res.department).toBe("Human Resources & Administration");
+    expect(res.inviteLink).toContain("/accept-invite/fallback-tok-hr");
   });
 });

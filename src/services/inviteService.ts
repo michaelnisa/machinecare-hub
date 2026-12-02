@@ -1,3 +1,4 @@
+import { createClient } from "@supabase/supabase-js";
 import { supabase } from "@/integrations/supabase/client";
 import { LOGISTIXWARE_DEFAULT_LOGO } from "@/components/CompanyBrandLogo";
 import { resolveEffectiveMemberRole, type Role } from "@/core/permissions/usePermissions";
@@ -122,6 +123,9 @@ export interface DirectProvisionParams {
   fullName?: string;
   origin?: string;
   fallbackRole?: string;
+  organisationId?: string;
+  organisationName?: string;
+  invitedBy?: string;
 }
 
 export interface DirectProvisionResponse {
@@ -134,12 +138,276 @@ export interface DirectProvisionResponse {
   fullName: string;
   inviteLink?: string;
   organisationName?: string;
+  warning?: string;
   error?: string;
+}
+
+function isEdgeFunctionUnavailableError(message: string, fnError: any): boolean {
+  const lower = String(message || fnError?.message || "").toLowerCase();
+  const name = String(fnError?.name || "").toLowerCase();
+  return (
+    name.includes("functionsfetcherror") ||
+    lower.includes("failed to send a request to the edge function") ||
+    lower.includes("failed to fetch") ||
+    lower.includes("networkerror") ||
+    lower.includes("not found") ||
+    lower.includes("not yet deployed") ||
+    lower.includes("timeout")
+  );
+}
+
+/**
+ * Fallback direct-account creator used only when the invite-team-member Edge Function
+ * cannot be reached. Uses an ephemeral non-persistent Supabase client (so the admin stays
+ * signed in) combined with a pre-created org_invites row so Postgres handle_new_user()
+ * links profiles + user_roles + department atomically.
+ */
+async function fallbackDirectCreateViaSignUp(
+  params: DirectProvisionParams,
+  normalizedEmail: string,
+  effectiveFullName: string,
+  password: string,
+  appOrigin: string,
+): Promise<DirectProvisionResponse> {
+  const orgId = params.organisationId;
+  const orgName = params.organisationName || "Logistixware";
+  if (!orgId) {
+    return {
+      success: false,
+      directCreated: false,
+      email: normalizedEmail,
+      password,
+      role: params.role,
+      department: params.department,
+      fullName: effectiveFullName,
+      error: "Edge function unreachable and organisation context is missing.",
+    };
+  }
+
+  const supabaseUrl = import.meta.env.VITE_SUPABASE_URL;
+  const supabaseAnonKey = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
+  if (!supabaseUrl || !supabaseAnonKey) {
+    return {
+      success: false,
+      directCreated: false,
+      email: normalizedEmail,
+      password,
+      role: params.role,
+      department: params.department,
+      fullName: effectiveFullName,
+      error: "Failed to reach invite service. Please deploy the invite-team-member Edge Function or use Invite Link mode.",
+    };
+  }
+
+  // 1. Pre-create pending invite record so handle_new_user() links the account immediately on signUp
+  try {
+    await supabase
+      .from("org_invites")
+      .delete()
+      .eq("organisation_id", orgId)
+      .eq("email", normalizedEmail)
+      .eq("status", "pending");
+  } catch {
+    // ignore cleanup failures
+  }
+
+  const insertObj: any = {
+    organisation_id: orgId,
+    email: normalizedEmail,
+    role: params.role,
+    department: params.department,
+    ...(params.invitedBy ? { invited_by: params.invitedBy } : {}),
+  };
+
+  let { data: invData, error: invErr } = await supabase
+    .from("org_invites")
+    .insert(insertObj)
+    .select("token")
+    .single();
+
+  if (invErr && /invalid input value for enum app_role/i.test(invErr.message || "") && params.fallbackRole) {
+    insertObj.role = params.fallbackRole;
+    const retryInv = await supabase.from("org_invites").insert(insertObj).select("token").single();
+    invData = retryInv.data;
+    invErr = retryInv.error;
+  }
+
+  if (invErr && invErr.message?.toLowerCase().includes("department")) {
+    delete insertObj.department;
+    const retryInv2 = await supabase.from("org_invites").insert(insertObj).select("token").single();
+    invData = retryInv2.data;
+    invErr = retryInv2.error;
+  }
+
+  if (invErr || !invData?.token) {
+    return {
+      success: false,
+      directCreated: false,
+      email: normalizedEmail,
+      password,
+      role: params.role,
+      department: params.department,
+      fullName: effectiveFullName,
+      error: invErr?.message || "Failed to register team invite before account creation.",
+    };
+  }
+
+  const token = invData.token;
+  const inviteLink = `${appOrigin}/accept-invite/${token}`;
+
+  if (typeof window !== "undefined") {
+    try {
+      const cachedRaw = localStorage.getItem("mc_cached_org_invites") || "{}";
+      const cachedMap = JSON.parse(cachedRaw);
+      cachedMap[token] = {
+        organisation_name: orgName,
+        organisation_id: orgId,
+        email: normalizedEmail,
+        role: params.role,
+        department: params.department,
+        status: "pending",
+        expires_at: new Date(Date.now() + 7 * 86400000).toISOString(),
+      };
+      localStorage.setItem("mc_cached_org_invites", JSON.stringify(cachedMap));
+    } catch {
+      // ignore local cache failures
+    }
+  }
+
+  // 2. Create auth user via disposable non-persisted client so current admin stays signed in
+  const ephemeralClient = createClient(supabaseUrl, supabaseAnonKey, {
+    auth: {
+      persistSession: false,
+      autoRefreshToken: false,
+      detectSessionInUrl: false,
+      storageKey: `mc_direct_provision_${Date.now()}`,
+    },
+  });
+
+  const { data: signUpData, error: signUpErr } = await ephemeralClient.auth.signUp({
+    email: normalizedEmail,
+    password,
+    options: {
+      emailRedirectTo: `${appOrigin}/login`,
+      data: {
+        full_name: effectiveFullName,
+        invite_token: token,
+        organisation_id: orgId,
+        organisation_name: orgName,
+        role: params.role,
+        department: params.department,
+        must_change_password: true,
+      },
+    },
+  });
+
+  if (signUpErr) {
+    if (/already registered|already exists/i.test(signUpErr.message || "")) {
+      return {
+        success: false,
+        directCreated: false,
+        email: normalizedEmail,
+        password,
+        role: params.role,
+        department: params.department,
+        fullName: effectiveFullName,
+        inviteLink,
+        organisationName: orgName,
+        error: `${normalizedEmail} already has a MachineCare account. Use 'Invite Link' mode to authorize them as ${params.role.toUpperCase()} (or deploy 'invite-team-member' Edge Function to reset their password).`,
+      };
+    }
+
+    // Remove unused invite if password was rejected
+    try {
+      await supabase.from("org_invites").delete().eq("token", token);
+    } catch {
+      // ignore cleanup error
+    }
+
+    return {
+      success: false,
+      directCreated: false,
+      email: normalizedEmail,
+      password,
+      role: params.role,
+      department: params.department,
+      fullName: effectiveFullName,
+      error: signUpErr.message || "Failed to create account with this password.",
+    };
+  }
+
+  // Supabase returns empty identities array when email is already registered under enumeration protection
+  if (signUpData?.user && Array.isArray(signUpData.user.identities) && signUpData.user.identities.length === 0) {
+    return {
+      success: false,
+      directCreated: false,
+      email: normalizedEmail,
+      password,
+      role: params.role,
+      department: params.department,
+      fullName: effectiveFullName,
+      inviteLink,
+      organisationName: orgName,
+      error: `${normalizedEmail} already has an account in Supabase Auth. Use 'Invite Link' mode to link them with ${params.role.toUpperCase()} access.`,
+    };
+  }
+
+  if (signUpData?.user) {
+    // Also record in local credentials cache as backup for same-browser verification when email confirmation is pending
+    if (!signUpData.session && typeof window !== "undefined") {
+      try {
+        const credsRaw = localStorage.getItem("mc_invited_user_credentials") || "{}";
+        const credsMap = JSON.parse(credsRaw);
+        credsMap[normalizedEmail] = {
+          userId: signUpData.user.id,
+          email: normalizedEmail,
+          password,
+          fullName: effectiveFullName,
+          orgId,
+          orgName,
+          role: params.role,
+          department: params.department,
+          token,
+          joinedAt: new Date().toISOString(),
+        };
+        localStorage.setItem("mc_invited_user_credentials", JSON.stringify(credsMap));
+      } catch {
+        // ignore storage errors
+      }
+    }
+
+    return {
+      success: true,
+      directCreated: true,
+      email: normalizedEmail,
+      password,
+      role: params.role,
+      department: params.department,
+      fullName: effectiveFullName,
+      inviteLink,
+      organisationName: orgName,
+      warning: signUpData.session
+        ? undefined
+        : `Account created via fallback signup! A verification email was sent to ${normalizedEmail} — they should click it once before signing in from another device.`,
+    };
+  }
+
+  return {
+    success: false,
+    directCreated: false,
+    email: normalizedEmail,
+    password,
+    role: params.role,
+    department: params.department,
+    fullName: effectiveFullName,
+    inviteLink,
+    error: "Failed to provision user account.",
+  };
 }
 
 /**
  * Calls the invite-team-member edge function to directly create/authorize a team member
- * with an initial temporary password. Never silently falls back to passwordless links.
+ * with an initial temporary password, with an automatic client signup fallback if the Edge Function is unreachable.
  */
 export async function provisionTeamMemberWithPassword(
   params: DirectProvisionParams
@@ -160,19 +428,28 @@ export async function provisionTeamMemberWithPassword(
   }
 
   const effectiveFullName = params.fullName?.trim() || normalizedEmail.split("@")[0];
+  const appOrigin = params.origin || (typeof window !== "undefined" ? window.location.origin : "https://www.machinecare.co.tz");
   const baseBody = {
     email: normalizedEmail,
     role: params.role,
     department: params.department,
     full_name: effectiveFullName,
-    origin: params.origin || (typeof window !== "undefined" ? window.location.origin : "https://www.machinecare.co.tz"),
+    origin: appOrigin,
     password: pwCheck.trimmed,
     direct_create: true,
   };
 
-  let { data, error: fnError } = await supabase.functions.invoke("invite-team-member", {
-    body: baseBody,
-  });
+  let data: any = null;
+  let fnError: any = null;
+  try {
+    const res = await supabase.functions.invoke("invite-team-member", {
+      body: baseBody,
+    });
+    data = res.data;
+    fnError = res.error;
+  } catch (err: any) {
+    fnError = err;
+  }
 
   if (
     (fnError || !data?.success) &&
@@ -180,26 +457,33 @@ export async function provisionTeamMemberWithPassword(
     params.fallbackRole !== params.role
   ) {
     const errText = await extractEdgeFunctionError(fnError, data);
-    if (/invalid input value for enum app_role/i.test(errText) || fnError) {
-      const retryRes = await supabase.functions.invoke("invite-team-member", {
-        body: {
-          ...baseBody,
-          role: params.fallbackRole,
-          effective_role: params.role,
-        },
-      });
-      if (!retryRes.error && retryRes.data?.success) {
-        data = retryRes.data;
-        fnError = null;
-      } else if (retryRes.error || retryRes.data?.error) {
-        fnError = retryRes.error;
-        data = retryRes.data;
+    if (/invalid input value for enum app_role/i.test(errText)) {
+      try {
+        const retryRes = await supabase.functions.invoke("invite-team-member", {
+          body: {
+            ...baseBody,
+            role: params.fallbackRole,
+            effective_role: params.role,
+          },
+        });
+        if (!retryRes.error && retryRes.data?.success) {
+          data = retryRes.data;
+          fnError = null;
+        } else if (retryRes.error || retryRes.data?.error) {
+          fnError = retryRes.error;
+          data = retryRes.data;
+        }
+      } catch (err: any) {
+        fnError = err;
       }
     }
   }
 
   if (fnError || !data?.success) {
     const realError = await extractEdgeFunctionError(fnError, data);
+    if (isEdgeFunctionUnavailableError(realError, fnError)) {
+      return fallbackDirectCreateViaSignUp(params, normalizedEmail, effectiveFullName, pwCheck.trimmed, appOrigin);
+    }
     return {
       success: false,
       directCreated: false,

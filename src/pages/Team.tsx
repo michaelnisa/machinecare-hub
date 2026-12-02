@@ -519,6 +519,7 @@ function InviteDialog({
     fullName?: string;
     inviteLink?: string;
     organisationName?: string;
+    warning?: string;
   } | null>(null);
   const [emailDispatched, setEmailDispatched] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
@@ -584,6 +585,9 @@ function InviteDialog({
           fullName: fullName.trim() || normalizedEmail.split("@")[0],
           origin: appOrigin,
           fallbackRole: toDbSafeFallbackRole(role),
+          organisationId: profile.organisation_id || undefined,
+          organisationName: orgName,
+          invitedBy: profile.id,
         });
 
         if (!res.success || !res.directCreated) {
@@ -603,8 +607,13 @@ function InviteDialog({
           fullName: res.fullName,
           inviteLink: res.inviteLink,
           organisationName: res.organisationName || orgName,
+          warning: res.warning,
         });
-        toast.success(`Account created directly for ${res.email}!`);
+        if (res.warning) {
+          toast.info(res.warning);
+        } else {
+          toast.success(`Account created directly for ${res.email}!`);
+        }
         setSubmitting(false);
         onCreated();
         return;
@@ -849,6 +858,12 @@ function InviteDialog({
                     <li>Click Login — they will be prompted immediately to set their personal permanent password.</li>
                   </ol>
                 </div>
+
+                {createdResult.warning && (
+                  <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-2.5 text-[11px] text-amber-900 dark:text-amber-200">
+                    {createdResult.warning}
+                  </div>
+                )}
               </div>
             ) : (
               <div className="space-y-4">
