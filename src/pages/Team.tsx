@@ -178,9 +178,11 @@ export default function Team() {
     });
 
     const profileIds = new Set<string>();
+    const knownEmails = new Set<string>();
     const activeMembers = (m ?? []).map((member: any) => {
       profileIds.add(member.id);
       const emailLower = (emailByAcceptedUser[member.id] || "").toLowerCase();
+      if (emailLower) knownEmails.add(emailLower);
       const resolvedDept = member.department || deptByAcceptedUser[member.id] || null;
       const resolvedPos =
         member.position ||
@@ -197,29 +199,35 @@ export default function Team() {
       };
     });
 
-    // Ensure accepted invites whose profile RLS/sync lagged still appear cleanly in Members
+    // Ensure accepted invites whose profile RLS/sync lagged (or even where accepted_by is null)
+    // still appear cleanly in Members so GM never loses sight of an invited team member
     allInvites.forEach((row: any) => {
-      if (row.status === "accepted" && row.accepted_by && !profileIds.has(row.accepted_by)) {
-        profileIds.add(row.accepted_by);
-        const emailLower = String(row.email || "").toLowerCase();
-        activeMembers.push({
-          id: row.accepted_by,
-          full_name: row.accepted_by_name || String(row.email || "Team Member").split("@")[0],
-          phone: null,
-          department: row.department || null,
-          position:
-            row.position ||
-            localPositions[row.accepted_by] ||
-            (emailLower ? localPositions[emailLower] : "") ||
-            null,
-          email: row.email || null,
-          created_at: row.accepted_at || row.created_at,
-          hasRoleRecord: Boolean(byUser[row.accepted_by]?.length),
-          pendingProfileSync: true,
-        });
-        if (!byUser[row.accepted_by]?.length && row.role) {
-          byUser[row.accepted_by] = [row.role as Role];
-        }
+      if (row.status !== "accepted") return;
+      const emailLower = String(row.email || "").trim().toLowerCase();
+      const rowKey = row.accepted_by || `inv_${row.id}`;
+      if (row.accepted_by && profileIds.has(row.accepted_by)) return;
+      if (emailLower && knownEmails.has(emailLower)) return;
+
+      profileIds.add(rowKey);
+      if (emailLower) knownEmails.add(emailLower);
+      activeMembers.push({
+        id: rowKey,
+        inviteRowId: row.id,
+        full_name: row.accepted_by_name || String(row.email || "Team Member").split("@")[0],
+        phone: null,
+        department: row.department || null,
+        position:
+          row.position ||
+          (row.accepted_by ? localPositions[row.accepted_by] : "") ||
+          (emailLower ? localPositions[emailLower] : "") ||
+          null,
+        email: row.email || null,
+        created_at: row.accepted_at || row.created_at,
+        hasRoleRecord: Boolean(row.accepted_by && byUser[row.accepted_by]?.length),
+        pendingProfileSync: true,
+      });
+      if (!byUser[rowKey]?.length && row.role) {
+        byUser[rowKey] = [row.role as Role];
       }
     });
 

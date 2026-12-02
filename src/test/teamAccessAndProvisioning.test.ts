@@ -55,6 +55,7 @@ vi.mock("@/integrations/supabase/client", () => {
       },
       auth: {
         signInWithPassword: vi.fn(),
+        signUp: vi.fn(),
       },
     },
   };
@@ -417,5 +418,61 @@ describe("Direct Password Team Member Provisioning", () => {
       fullName: "Farida A. Mwaimu",
     });
     expect(linked.success).toBe(true);
+  });
+
+  it("establishes fallback session when accept-invite is 404 and signUp returns unconfirmed session=null, and rejects empty-identities existing users clearly", async () => {
+    const mockInvoke = supabase.functions.invoke as any;
+    const mockSignIn = supabase.auth.signInWithPassword as any;
+    const mockSignUp = (supabase.auth as any).signUp;
+
+    mockInvoke.mockResolvedValue({
+      data: null,
+      error: { name: "FunctionsHttpError", message: "Requested function was not found" },
+    });
+    mockSignIn.mockResolvedValue({
+      data: { user: null, session: null },
+      error: { message: "Invalid login credentials" },
+    });
+
+    // Case 1: Existing email returns identities: [] -> must throw actionable error instead of bouncing to /login
+    mockSignUp.mockResolvedValueOnce({
+      data: { user: { id: "u-existing", identities: [] }, session: null },
+      error: null,
+    });
+    await expect(
+      acceptOrgInviteWithPassword("tok-existing", "Logistix@2026", "Farida Mwaimu", "farida.mwaimu@logistixware.co.tz"),
+    ).rejects.toThrow(/already exists/i);
+
+    // Case 2: Fresh email with mailer_autoconfirm=false (session: null) -> establishes fallback session cleanly
+    mockSignUp.mockResolvedValueOnce({
+      data: { user: { id: "u-fresh-hr", identities: [{ id: "id-new" }] }, session: null },
+      error: null,
+    });
+    localStorage.setItem(
+      "mc_cached_org_invites",
+      JSON.stringify({
+        "tok-fresh-hr": {
+          organisation_id: "df6b0c4b-e56b-4694-838a-0381eb480043",
+          organisation_name: "LOGISTIXWARE",
+          email: "hr.new@logistixware.co.tz",
+          role: "hr",
+          department: "Human Resources & Administration",
+          position: "HR Manager",
+          status: "pending",
+          expires_at: new Date(Date.now() + 86400000).toISOString(),
+        },
+      }),
+    );
+
+    const res = await acceptOrgInviteWithPassword(
+      "tok-fresh-hr",
+      "Logistix@2026",
+      "Farida Mwaimu",
+      "hr.new@logistixware.co.tz",
+    );
+    expect(res.success).toBe(true);
+    const fb = JSON.parse(localStorage.getItem("mc_fallback_auth_session") || "{}");
+    expect(fb?.user?.id).toBe("u-fresh-hr");
+    expect(fb?.profile?.department).toBe("Human Resources & Administration");
   });
 });

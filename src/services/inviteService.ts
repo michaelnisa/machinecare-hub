@@ -1552,20 +1552,26 @@ export async function acceptOrgInviteWithPassword(
   // Strategy 2: Supabase Auth direct signIn or signUp
   if (inviteEmail) {
     const normalizedEmail = inviteEmail.trim().toLowerCase();
+    const trimmedPassword = password.trim();
+    const previewPosition = previewRes.data?.position;
 
     let authUser: any = null;
+    let hasActiveSession = false;
+
     const { data: signInData, error: signInErr } = await supabase.auth.signInWithPassword({
       email: normalizedEmail,
-      password,
+      password: trimmedPassword,
     });
 
-    if (!signInErr && signInData?.user) {
+    if (!signInErr && signInData?.user && signInData?.session) {
       authUser = signInData.user;
+      hasActiveSession = true;
     } else {
       const { data: signUpData, error: signUpErr } = await supabase.auth.signUp({
         email: normalizedEmail,
-        password,
+        password: trimmedPassword,
         options: {
+          emailRedirectTo: `${typeof window !== "undefined" ? window.location.origin : "https://www.machinecare.co.tz"}/login`,
           data: {
             full_name: effectiveName,
             invite_token: token,
@@ -1573,120 +1579,203 @@ export async function acceptOrgInviteWithPassword(
             organisation_name: orgName,
             role: role,
             department: department || null,
+            ...(previewPosition ? { position: previewPosition } : {}),
           },
         },
       });
 
+      if (signUpErr) {
+        if (/already registered|already exists|user_already_exists/i.test(signUpErr.message || "")) {
+          throw new Error(
+            `An account already exists for ${normalizedEmail}. Click "I already have an account" below and sign in with your existing password (or reset your password on the Login page).`
+          );
+        }
+        if (isWeakPasswordAuthError(signUpErr)) {
+          throw new Error(
+            formatSafeErrorMessage(
+              signUpErr,
+              "Password is too weak. Use at least 8 characters with uppercase, lowercase, a number, and a symbol."
+            )
+          );
+        }
+      }
+
+      // Supabase returns empty identities when the email is already registered under enumeration protection
+      if (signUpData?.user && Array.isArray(signUpData.user.identities) && signUpData.user.identities.length === 0) {
+        throw new Error(
+          `An account already exists for ${normalizedEmail}. Click "I already have an account" below and sign in with your existing password (or use Forgot Password on the Login page).`
+        );
+      }
+
       if (!signUpErr && signUpData?.user) {
         authUser = signUpData.user;
-        if (!signUpData.session) {
+        hasActiveSession = Boolean(signUpData.session);
+        if (!hasActiveSession) {
           const { data: s2 } = await supabase.auth.signInWithPassword({
             email: normalizedEmail,
-            password,
+            password: trimmedPassword,
           });
-          if (s2?.user) authUser = s2.user;
+          if (s2?.user && s2?.session) {
+            authUser = s2.user;
+            hasActiveSession = true;
+          }
         }
       }
     }
 
     if (authUser) {
-      try {
-        await supabase.from("profiles").upsert(
-          {
+      // Only run RLS-protected DB mutations when we actually hold an authenticated Supabase session
+      if (hasActiveSession) {
+        try {
+          const profData: Record<string, any> = {
             id: authUser.id,
             organisation_id: orgId,
             full_name: effectiveName,
             department: department || null,
-          },
-          { onConflict: "id" }
-        );
+          };
+          if (previewPosition) profData.position = previewPosition;
+          const { error: pErr } = await supabase.from("profiles").upsert(profData, { onConflict: "id" });
+          if (pErr && previewPosition && /position/i.test(pErr.message || "")) {
+            delete profData.position;
+            await supabase.from("profiles").upsert(profData, { onConflict: "id" });
+          }
 
-        const { error: roleErr } = await supabase.from("user_roles").upsert(
-          {
-            user_id: authUser.id,
-            organisation_id: orgId,
-            role: role as any,
-          },
-          { onConflict: "user_id,organisation_id" }
-        );
-        if (
-          roleErr &&
-          /invalid input value for enum app_role/i.test(roleErr.message || "") &&
-          (role === "hr" || role === "accountant")
-        ) {
-          await supabase.from("user_roles").upsert(
+          const { error: roleErr } = await supabase.from("user_roles").upsert(
             {
               user_id: authUser.id,
               organisation_id: orgId,
-              role: "technician" as any,
+              role: role as any,
             },
             { onConflict: "user_id,organisation_id" }
           );
+          if (
+            roleErr &&
+            /invalid input value for enum app_role/i.test(roleErr.message || "") &&
+            (role === "hr" || role === "accountant")
+          ) {
+            await supabase.from("user_roles").upsert(
+              {
+                user_id: authUser.id,
+                organisation_id: orgId,
+                role: "technician" as any,
+              },
+              { onConflict: "user_id,organisation_id" }
+            );
+          }
+
+          await supabase.from("org_invites").update({
+            status: "accepted",
+            accepted_at: new Date().toISOString(),
+            accepted_by: authUser.id,
+            accepted_by_name: effectiveName,
+          }).eq("token", token);
+        } catch (linkErr) {
+          console.warn("Profile/role link notice:", linkErr);
         }
 
-        await supabase.from("org_invites").update({
-          status: "accepted",
-          accepted_at: new Date().toISOString(),
-          accepted_by: authUser.id,
-          accepted_by_name: effectiveName,
-        }).eq("token", token);
-      } catch (linkErr) {
-        console.warn("Profile/role link notice:", linkErr);
-      }
-
-      // Try accept_org_invite RPC
-      try {
-        await (supabase as any).rpc("accept_org_invite", { _token: token });
-      } catch {
-        // ignore RPC unavailability during fallback
+        try {
+          await (supabase as any).rpc("accept_org_invite", { _token: token });
+        } catch {
+          // ignore RPC unavailability during fallback
+        }
       }
 
       // Store registered credentials for subsequent Login.tsx logins and role lookups
-      try {
-        const credsRaw = localStorage.getItem("mc_invited_user_credentials") || "{}";
-        const credsMap = JSON.parse(credsRaw);
-        credsMap[normalizedEmail] = {
-          userId: authUser.id,
-          email: normalizedEmail,
-          password,
-          fullName: effectiveName,
-          orgId,
-          orgName,
-          role,
-          department,
-          token,
-          joinedAt: new Date().toISOString(),
-        };
-        localStorage.setItem("mc_invited_user_credentials", JSON.stringify(credsMap));
-      } catch (e) {
-        console.warn("Saving invited creds notice:", e);
+      if (typeof window !== "undefined") {
+        try {
+          const credsRaw = localStorage.getItem("mc_invited_user_credentials") || "{}";
+          const credsMap = JSON.parse(credsRaw);
+          credsMap[normalizedEmail] = {
+            userId: authUser.id,
+            email: normalizedEmail,
+            password: trimmedPassword,
+            fullName: effectiveName,
+            orgId,
+            orgName,
+            role,
+            department,
+            position: previewPosition || undefined,
+            token,
+            joinedAt: new Date().toISOString(),
+          };
+          localStorage.setItem("mc_invited_user_credentials", JSON.stringify(credsMap));
+        } catch (e) {
+          console.warn("Saving invited creds notice:", e);
+        }
+
+        // If Supabase email confirmation is still pending (no active JWT yet), establish an immediate
+        // fallback session so AcceptInvite navigates directly into the member's department dashboard
+        // instead of bouncing back to /login!
+        if (!hasActiveSession) {
+          const fallbackSession = {
+            user: {
+              id: authUser.id,
+              email: normalizedEmail,
+              user_metadata: {
+                full_name: effectiveName,
+                company_name: orgName,
+                organisation_name: orgName,
+                role: role,
+                department: department || null,
+                position: previewPosition || null,
+                must_change_password: false,
+              },
+            },
+            profile: {
+              id: authUser.id,
+              organisation_id: orgId,
+              full_name: effectiveName,
+              department: department || "Operations",
+              position: previewPosition || null,
+              email: normalizedEmail,
+            },
+            organisation: {
+              id: orgId,
+              name: orgName,
+              logo_url:
+                previewRes.data?.logo_url ||
+                (orgName?.toLowerCase().includes("logistix") ? LOGISTIXWARE_DEFAULT_LOGO : null),
+              plan: "enterprise",
+              industry_profile: "fleet_logistics",
+            },
+            role: role,
+          };
+          try {
+            localStorage.setItem("mc_fallback_auth_session", JSON.stringify(fallbackSession));
+            window.dispatchEvent(new CustomEvent("mc_auth_changed", { detail: fallbackSession }));
+          } catch (e) {
+            console.warn("Setting fallback session notice:", e);
+          }
+        }
       }
 
       // Register worker in mc_staff_workers_${orgId}
-      try {
-        const workersKey = `mc_staff_workers_${orgId}`;
-        const rawWorkers = localStorage.getItem(workersKey) || "[]";
-        const workers = JSON.parse(rawWorkers);
-        const existingIdx = workers.findIndex((w: any) => w.email?.toLowerCase() === normalizedEmail);
-        const workerRecord = {
-          id: authUser.id,
-          organisation_id: orgId,
-          employee_id: `EMP-${Math.floor(1000 + Math.random() * 9000)}`,
-          full_name: effectiveName,
-          email: normalizedEmail,
-          designation: role,
-          department: department || "Operations",
-          status: "active",
-          created_at: new Date().toISOString(),
-        };
-        if (existingIdx >= 0) {
-          workers[existingIdx] = { ...workers[existingIdx], ...workerRecord };
-        } else {
-          workers.push(workerRecord);
+      if (typeof window !== "undefined") {
+        try {
+          const workersKey = `mc_staff_workers_${orgId}`;
+          const rawWorkers = localStorage.getItem(workersKey) || "[]";
+          const workers = JSON.parse(rawWorkers);
+          const existingIdx = workers.findIndex((w: any) => w.email?.toLowerCase() === normalizedEmail);
+          const workerRecord = {
+            id: authUser.id,
+            organisation_id: orgId,
+            employee_id: `EMP-${Math.floor(1000 + Math.random() * 9000)}`,
+            full_name: effectiveName,
+            email: normalizedEmail,
+            designation: previewPosition || role,
+            department: department || "Operations",
+            status: "active",
+            created_at: new Date().toISOString(),
+          };
+          if (existingIdx >= 0) {
+            workers[existingIdx] = { ...workers[existingIdx], ...workerRecord };
+          } else {
+            workers.push(workerRecord);
+          }
+          localStorage.setItem(workersKey, JSON.stringify(workers));
+        } catch (e) {
+          console.warn("Saving staff worker notice:", e);
         }
-        localStorage.setItem(workersKey, JSON.stringify(workers));
-      } catch (e) {
-        console.warn("Saving staff worker notice:", e);
       }
 
       return {

@@ -9,7 +9,7 @@ import { KeyRound, Lock, Loader2, ShieldCheck, Eye, EyeOff } from "lucide-react"
 import { toast } from "sonner";
 
 export function ForcePasswordChangeModal() {
-  const { user, refresh } = useAuth();
+  const { user, session, refresh } = useAuth();
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
@@ -31,6 +31,35 @@ export function ForcePasswordChangeModal() {
 
     setSubmitting(true);
     try {
+      const isFallbackSession =
+        session?.access_token === "fb_token" || user?.id?.startsWith("usr_inv_");
+
+      if (isFallbackSession && typeof window !== "undefined") {
+        const fbRaw = localStorage.getItem("mc_fallback_auth_session");
+        if (fbRaw) {
+          const fb = JSON.parse(fbRaw);
+          if (fb?.user?.user_metadata) {
+            fb.user.user_metadata.must_change_password = false;
+          }
+          localStorage.setItem("mc_fallback_auth_session", JSON.stringify(fb));
+          window.dispatchEvent(new CustomEvent("mc_auth_changed", { detail: fb }));
+        }
+        if (user?.email) {
+          const credsRaw = localStorage.getItem("mc_invited_user_credentials");
+          if (credsRaw) {
+            const creds = JSON.parse(credsRaw);
+            const key = user.email.trim().toLowerCase();
+            if (creds[key]) {
+              creds[key].password = newPassword;
+              localStorage.setItem("mc_invited_user_credentials", JSON.stringify(creds));
+            }
+          }
+        }
+        toast.success("Password updated successfully! Welcome to MachineCare.");
+        await refresh();
+        return;
+      }
+
       const { error } = await supabase.auth.updateUser({
         password: newPassword,
         data: {
@@ -39,7 +68,14 @@ export function ForcePasswordChangeModal() {
       });
 
       if (error) {
-        throw error;
+        if (/different from the old password|same_password/i.test(error.message || "")) {
+          const { error: metaErr } = await supabase.auth.updateUser({
+            data: { must_change_password: false },
+          });
+          if (metaErr) throw metaErr;
+        } else {
+          throw error;
+        }
       }
 
       toast.success("Password updated successfully! Welcome to MachineCare.");
