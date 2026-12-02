@@ -76,6 +76,7 @@ export default function Login() {
                   company_name: userCred.orgName,
                   organisation_name: userCred.orgName,
                   role: userCred.role,
+                  department: userCred.department || null,
                 },
               },
               profile: {

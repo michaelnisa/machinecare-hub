@@ -877,7 +877,24 @@ export async function acceptOrgInvite(token: string): Promise<AcceptInviteResult
       .rpc("accept_org_invite", { _token: token });
 
     if (!rpcError && rpcData?.success) {
-      return rpcData as AcceptInviteResult;
+      const effectiveRole =
+        resolveEffectiveMemberRole(rpcData.role as Role, rpcData.department) || rpcData.role;
+      try {
+        await supabase.auth.updateUser({
+          data: {
+            organisation_id: rpcData.organisation_id,
+            organisation_name: rpcData.organisation_name,
+            role: effectiveRole,
+            department: rpcData.department || null,
+          },
+        });
+      } catch {
+        // non-fatal metadata sync
+      }
+      return {
+        ...rpcData,
+        role: effectiveRole,
+      } as AcceptInviteResult;
     }
     if (rpcError && !rpcError.message?.includes("function") && !rpcError.message?.includes("not found")) {
       // Known logic exception from RPC (e.g. email mismatch or expired)
@@ -911,7 +928,10 @@ export async function acceptOrgInvite(token: string): Promise<AcceptInviteResult
     if (user) {
       const previewRes = await getInvitePreview(token);
       const orgName = previewRes.data?.organisation_name || "the organisation";
-      const role = previewRes.data?.role || "mechanic";
+      const role =
+        resolveEffectiveMemberRole((previewRes.data?.role || "mechanic") as Role, previewRes.data?.department) ||
+        previewRes.data?.role ||
+        "mechanic";
       const orgId = previewRes.data?.organisation_id || (user.user_metadata?.organisation_id || "org_active");
 
       await supabase.from("profiles").upsert(
@@ -924,7 +944,7 @@ export async function acceptOrgInvite(token: string): Promise<AcceptInviteResult
         { onConflict: "id" }
       );
 
-      await supabase.from("user_roles").upsert(
+      const { error: rErr3 } = await supabase.from("user_roles").upsert(
         {
           user_id: user.id,
           organisation_id: orgId,
@@ -932,6 +952,33 @@ export async function acceptOrgInvite(token: string): Promise<AcceptInviteResult
         },
         { onConflict: "user_id,organisation_id" }
       );
+      if (
+        rErr3 &&
+        /invalid input value for enum app_role/i.test(rErr3.message || "") &&
+        (role === "hr" || role === "accountant")
+      ) {
+        await supabase.from("user_roles").upsert(
+          {
+            user_id: user.id,
+            organisation_id: orgId,
+            role: "technician" as any,
+          },
+          { onConflict: "user_id,organisation_id" }
+        );
+      }
+
+      try {
+        await supabase.auth.updateUser({
+          data: {
+            organisation_id: orgId,
+            organisation_name: orgName,
+            role,
+            department: previewRes.data?.department || null,
+          },
+        });
+      } catch {
+        // non-fatal metadata sync
+      }
 
       await supabase.from("org_invites").update({
         status: "accepted",

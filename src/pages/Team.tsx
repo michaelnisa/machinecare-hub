@@ -633,6 +633,7 @@ function InviteDialog({
   const [initialPassword, setInitialPassword] = useState("Logistix@2026");
   const [showInitialPassword, setShowInitialPassword] = useState(true);
   const [directError, setDirectError] = useState<string | null>(null);
+  const [directBackupLink, setDirectBackupLink] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [createdResult, setCreatedResult] = useState<{
     directCreated?: boolean;
@@ -660,6 +661,7 @@ function InviteDialog({
     setInitialPassword("Logistix@2026");
     setShowInitialPassword(true);
     setDirectError(null);
+    setDirectBackupLink(null);
     setCreatedResult(null);
     setEmailDispatched(false);
     setStatusMessage(null);
@@ -685,6 +687,7 @@ function InviteDialog({
       return toast.error("Enter a valid email address");
 
     setDirectError(null);
+    setDirectBackupLink(null);
 
     if (provisionMode === "direct_password" && !passwordCheck.valid) {
       const msg = passwordCheck.error || "Initial password must be at least 6 characters";
@@ -717,6 +720,7 @@ function InviteDialog({
         if (!res.success || !res.directCreated) {
           const errMsg = res.error || "Failed to create account with Direct Password.";
           setDirectError(errMsg);
+          setDirectBackupLink(res.inviteLink || null);
           toast.error(errMsg);
           setSubmitting(false);
           return;
@@ -1111,6 +1115,7 @@ function InviteDialog({
                     onClick={() => {
                       setInitialPassword(`MC@${Math.floor(1000 + Math.random() * 9000)}!`);
                       setDirectError(null);
+                      setDirectBackupLink(null);
                     }}
                     className="text-[11px] text-primary hover:underline cursor-pointer"
                   >
@@ -1153,9 +1158,28 @@ function InviteDialog({
                   </span>
                 </div>
                 {directError && (
-                  <div className="flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/10 p-2.5 text-xs text-destructive">
-                    <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
-                    <span>{directError}</span>
+                  <div className="space-y-2 rounded-lg border border-destructive/30 bg-destructive/10 p-2.5 text-xs text-destructive">
+                    <div className="flex items-start gap-2">
+                      <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                      <span>{directError}</span>
+                    </div>
+                    {directBackupLink && (
+                      <div className="flex items-center gap-1.5 pt-1">
+                        <Input value={directBackupLink} readOnly className="h-7 bg-background text-[11px] font-mono text-foreground" />
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className="h-7 px-2 text-[11px] shrink-0"
+                          onClick={() => {
+                            navigator.clipboard.writeText(directBackupLink);
+                            toast.success("Activation link copied");
+                          }}
+                        >
+                          <Copy className="h-3 w-3 mr-1" /> Copy Link
+                        </Button>
+                      </div>
+                    )}
                   </div>
                 )}
                 <p className="text-[11px] text-muted-foreground">
