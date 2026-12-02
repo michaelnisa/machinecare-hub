@@ -499,4 +499,47 @@ describe("Direct Password Team Member Provisioning", () => {
     expect(fb?.user?.id).toBe("u-fresh-hr");
     expect(fb?.profile?.department).toBe("Human Resources & Administration");
   });
+
+  it("auto-recovers from HTTP 500 inside handle_new_user invite branch by retrying signUp without invite_token", async () => {
+    const mockInvoke = supabase.functions.invoke as any;
+    mockInvoke.mockResolvedValue({
+      data: null,
+      error: { name: "FunctionsFetchError", message: "Failed to send a request to the Edge Function" },
+    });
+
+    const signUpMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        data: { user: null, session: null },
+        error: { name: "AuthRetryableFetchError", status: 500, message: "{}" },
+      })
+      .mockResolvedValueOnce({
+        data: {
+          user: { id: "usr-recovered-500", email: "hr.retry@logistixware.co.tz", identities: [{ id: "id-1" }] },
+          session: { access_token: "ephemeral-tok" },
+        },
+        error: null,
+      });
+
+    (createClient as any).mockReturnValueOnce({
+      auth: { signUp: signUpMock },
+    });
+
+    const res = await provisionTeamMemberWithPassword({
+      email: "hr.retry@logistixware.co.tz",
+      password: "Logistix@2026",
+      role: "hr",
+      department: "Human Resources & Administration",
+      position: "HR Manager",
+      fullName: "Farida A. Mwaimu",
+      organisationId: "df6b0c4b-e56b-4694-838a-0381eb480043",
+      organisationName: "LOGISTIXWARE",
+    });
+
+    expect(signUpMock).toHaveBeenCalledTimes(2);
+    expect(signUpMock.mock.calls[0][0].options.data.invite_token).toBe("fallback-tok-hr");
+    expect(signUpMock.mock.calls[1][0].options.data.invite_token).toBeUndefined();
+    expect(res.success).toBe(true);
+    expect(res.directCreated).toBe(true);
+  });
 });

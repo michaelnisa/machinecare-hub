@@ -573,7 +573,30 @@ async function fallbackDirectCreateViaSignUp(
     }
   }
 
-  // 2. Create auth user via disposable non-persisted client so current admin stays signed in
+  // 2. Create auth user via disposable non-persisted client so current admin stays signed in.
+  // Wrap fetch to preserve real GoTrue JSON error bodies on HTTP 500 (auth-js otherwise discards them as "{}").
+  let lastAuthHttpErrorBody = "";
+  const inspectAuthFetch: typeof fetch = async (input, init) => {
+    const res = await fetch(input, init);
+    if (!res.ok) {
+      try {
+        const text = await res.clone().text();
+        if (text) {
+          try {
+            const parsed = JSON.parse(text);
+            const extracted = formatSafeErrorMessage(parsed, "");
+            if (extracted) lastAuthHttpErrorBody = extracted;
+          } catch {
+            if (!isMeaninglessErrorString(text)) lastAuthHttpErrorBody = text.trim();
+          }
+        }
+      } catch {
+        // ignore body read issues
+      }
+    }
+    return res;
+  };
+
   const ephemeralClient = createClient(supabaseUrl, supabaseAnonKey, {
     auth: {
       persistSession: false,
@@ -581,28 +604,58 @@ async function fallbackDirectCreateViaSignUp(
       detectSessionInUrl: false,
       storageKey: `mc_direct_provision_${Date.now()}`,
     },
+    ...(typeof fetch === "function" ? { global: { fetch: inspectAuthFetch } } : {}),
   });
 
-  const { data: signUpData, error: signUpErr } = await ephemeralClient.auth.signUp({
+  const baseMetadata: Record<string, any> = {
+    full_name: effectiveFullName,
+    organisation_id: orgId,
+    organisation_name: orgName,
+    role: params.role,
+    department: params.department,
+    ...(effectivePosition ? { position: effectivePosition } : {}),
+    must_change_password: true,
+  };
+
+  let { data: signUpData, error: signUpErr } = await ephemeralClient.auth.signUp({
     email: normalizedEmail,
     password,
     options: {
       emailRedirectTo: `${appOrigin}/login`,
       data: {
-        full_name: effectiveFullName,
+        ...baseMetadata,
         invite_token: token,
-        organisation_id: orgId,
-        organisation_name: orgName,
-        role: params.role,
-        department: params.department,
-        ...(effectivePosition ? { position: effectivePosition } : {}),
-        must_change_password: true,
       },
     },
   });
 
+  // Auto-recovery: if the live DB's handle_new_user() trigger crashed inside its invite_token branch (HTTP 500),
+  // retry signup WITHOUT invite_token; AuthContext will link the pending org_invites row via accept_org_invite on first login!
+  if (
+    signUpErr &&
+    (Number((signUpErr as any)?.status) === 500 ||
+      /database error saving new user/i.test(lastAuthHttpErrorBody || signUpErr.message || "")) &&
+    !/sending confirmation email|smtp|mail/i.test(lastAuthHttpErrorBody)
+  ) {
+    lastAuthHttpErrorBody = "";
+    const retryWithoutToken = await ephemeralClient.auth.signUp({
+      email: normalizedEmail,
+      password,
+      options: {
+        emailRedirectTo: `${appOrigin}/login`,
+        data: baseMetadata,
+      },
+    });
+    if (!retryWithoutToken.error && retryWithoutToken.data?.user) {
+      signUpData = retryWithoutToken.data;
+      signUpErr = null;
+    } else if (retryWithoutToken.error) {
+      signUpErr = retryWithoutToken.error;
+    }
+  }
+
   if (signUpErr) {
-    const rawMsg = String(signUpErr.message || "");
+    const rawMsg = String(lastAuthHttpErrorBody || signUpErr.message || "");
     const rawCode = String((signUpErr as any).code || "");
     const isAlreadyExists =
       /already registered|already exists|user_already_exists/i.test(rawMsg) ||
@@ -671,17 +724,29 @@ async function fallbackDirectCreateViaSignUp(
       };
     }
 
-    // For non-password Auth failures (email rate-limit, confirmation email failure, trigger error, or empty {}),
-    // KEEP the pending org_invites row intact and surface the copyable Invite Link so GM isn't blocked!
-    const statusHint = (signUpErr as any)?.status ? ` (HTTP ${(signUpErr as any).status})` : "";
-    const parsedReason = formatSafeErrorMessage(
-      signUpErr,
-      `Direct signup was blocked by Supabase Auth${statusHint}. Your pending invite link is ready below — share it with ${normalizedEmail} to complete setup.`,
-    );
-    const actionableError =
-      parsedReason.includes("invite link")
-        ? parsedReason
-        : `${parsedReason} The pending invite is saved — you can copy and send the Invite Link below.`;
+    // For non-password Auth failures (SMTP/confirmation email failure, DB trigger error, rate limit),
+    // KEEP the pending org_invites row intact and surface the real cause + copyable Invite Link!
+    const statusNum = Number((signUpErr as any)?.status || 0);
+    const statusHint = statusNum ? ` (HTTP ${statusNum})` : "";
+    const realAuthReason =
+      lastAuthHttpErrorBody ||
+      formatSafeErrorMessage(
+        signUpErr,
+        `Direct signup was blocked by Supabase Auth${statusHint}.`,
+      );
+
+    let actionableError: string;
+    if (/sending confirmation email|smtp|mail/i.test(realAuthReason)) {
+      actionableError = `Supabase Auth email error${statusHint}: ${realAuthReason}. Turn OFF "Confirm email" (or fix SMTP) in Supabase Dashboard → Authentication → Providers → Email, or deploy invite-team-member. The pending invite is saved — copy and send the Invite Link below.`;
+    } else if (/database error saving new user|handle_new_user|profiles/i.test(realAuthReason)) {
+      actionableError = `Supabase signup trigger error${statusHint}: ${realAuthReason}. Run migration 20261202030000_auto_confirm_invited_users.sql in Supabase SQL Editor. The pending invite is saved — copy and send the Invite Link below.`;
+    } else if (statusNum === 500) {
+      actionableError = `Supabase Auth server error (HTTP 500: ${realAuthReason}). This usually means either SMTP confirmation email failed or the handle_new_user() trigger needs updating in Supabase Dashboard. The pending invite is saved — copy and send the Invite Link below.`;
+    } else {
+      actionableError = realAuthReason.includes("invite link")
+        ? realAuthReason
+        : `${realAuthReason} The pending invite is saved — you can copy and send the Invite Link below.`;
+    }
 
     return {
       success: false,
@@ -1919,12 +1984,13 @@ export async function acceptOrgInviteWithPassword(
     credsMap[fallbackEmail] = {
       userId,
       email: fallbackEmail,
-      password,
+      password: password.trim(),
       fullName: effectiveName,
       orgId,
       orgName,
       role,
       department,
+      position: previewRes.data?.position || undefined,
       token,
       joinedAt: new Date().toISOString(),
     };
@@ -1945,7 +2011,7 @@ export async function acceptOrgInviteWithPassword(
       employee_id: `EMP-${Math.floor(1000 + Math.random() * 9000)}`,
       full_name: effectiveName,
       email: fallbackEmail,
-      designation: role,
+      designation: previewRes.data?.position || role,
       department: department || "Operations",
       status: "active",
       created_at: new Date().toISOString(),
@@ -1970,6 +2036,9 @@ export async function acceptOrgInviteWithPassword(
         company_name: orgName,
         organisation_name: orgName,
         role: role,
+        department: department || null,
+        position: previewRes.data?.position || null,
+        must_change_password: false,
       },
     },
     profile: {
@@ -1977,6 +2046,7 @@ export async function acceptOrgInviteWithPassword(
       organisation_id: orgId,
       full_name: effectiveName,
       department: department || "Operations",
+      position: previewRes.data?.position || null,
       email: fallbackEmail,
     },
     organisation: {
