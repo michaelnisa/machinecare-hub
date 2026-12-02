@@ -33,6 +33,9 @@ import {
   Eye,
   EyeOff,
   AlertCircle,
+  Pencil,
+  Briefcase,
+  UserCheck,
 } from "lucide-react";
 import { toast } from "sonner";
 import { formatDate, initials } from "@/lib/format";
@@ -44,7 +47,21 @@ import {
   deleteTeamMemberAccount,
   deleteAllInvitedMembersAndAccounts,
   formatSafeErrorMessage,
+  getLocalMemberPositions,
+  saveLocalMemberPosition,
+  updateMemberAccessAndPosition,
+  linkExistingMemberByEmail,
 } from "@/services/inviteService";
+
+const getDefaultPositionForRole = (r: Role, isFleetMode = false): string => {
+  if (r === "hr") return "HR Manager";
+  if (r === "accountant") return isFleetMode ? "Fleet Financial Controller" : "Senior Accountant";
+  if (r === "owner") return isFleetMode ? "Fleet Director / GM" : "Managing Director / Owner";
+  if (r === "manager") return isFleetMode ? "Fleet Operations Manager" : "Operations Manager";
+  if (r === "engineer") return isFleetMode ? "Workshop Superintendent" : "Lead Engineer";
+  if (r === "viewer") return isFleetMode ? "Fleet Dispatcher" : "Operations Coordinator";
+  return isFleetMode ? "Commercial Mechanic" : "Maintenance Technician";
+};
 
 const isAppRoleEnumError = (msg?: string | null) =>
   /invalid input value for enum app_role/i.test(msg || "");
@@ -85,6 +102,8 @@ export default function Team() {
   const [roles, setRoles] = useState<Record<string, Role[]>>({});
   const [invites, setInvites] = useState<any[]>([]);
   const [inviteOpen, setInviteOpen] = useState(false);
+  const [linkMemberOpen, setLinkMemberOpen] = useState(false);
+  const [editMemberTarget, setEditMemberTarget] = useState<any | null>(null);
   const [revokeId, setRevokeId] = useState<string | null>(null);
   const [deleteMemberTarget, setDeleteMemberTarget] = useState<{ id: string; full_name?: string | null; email?: string | null } | null>(null);
   const [deleteAllConfirmOpen, setDeleteAllConfirmOpen] = useState(false);
@@ -105,12 +124,24 @@ export default function Team() {
   const load = async () => {
     if (!profile) return;
     setLoading(true);
-    const [{ data: m }, { data: r }, { data: inv }] = await Promise.all([
-      supabase
+
+    const fetchProfiles = async () => {
+      const first = await (supabase as any)
+        .from("profiles")
+        .select("id, full_name, phone, department, position, created_at")
+        .eq("organisation_id", profile.organisation_id)
+        .order("created_at");
+      if (!first.error) return first.data as any[] | null;
+      const fallback = await supabase
         .from("profiles")
         .select("id, full_name, phone, department, created_at")
         .eq("organisation_id", profile.organisation_id)
-        .order("created_at"),
+        .order("created_at");
+      return (fallback.data as any[] | null) ?? [];
+    };
+
+    const [m, { data: r }, { data: inv }] = await Promise.all([
+      fetchProfiles(),
       supabase
         .from("user_roles")
         .select("user_id, role")
@@ -123,8 +154,10 @@ export default function Team() {
     ]);
 
     const allInvites = inv ?? [];
+    const localPositions = getLocalMemberPositions(profile.organisation_id);
     const deptByAcceptedUser: Record<string, string> = {};
     const emailByAcceptedUser: Record<string, string> = {};
+    const posByAcceptedUser: Record<string, string> = {};
     allInvites.forEach((row: any) => {
       if (row.accepted_by) {
         if (row.department && !deptByAcceptedUser[row.accepted_by]) {
@@ -132,6 +165,9 @@ export default function Team() {
         }
         if (row.email && !emailByAcceptedUser[row.accepted_by]) {
           emailByAcceptedUser[row.accepted_by] = row.email;
+        }
+        if (row.position && !posByAcceptedUser[row.accepted_by]) {
+          posByAcceptedUser[row.accepted_by] = row.position;
         }
       }
     });
@@ -141,13 +177,51 @@ export default function Team() {
       (byUser[row.user_id] ||= []).push(row.role as Role);
     });
 
-    const activeMembers = (m ?? [])
-      .filter((member: any) => member.id === profile.id || (byUser[member.id] && byUser[member.id].length > 0))
-      .map((member: any) => ({
+    const profileIds = new Set<string>();
+    const activeMembers = (m ?? []).map((member: any) => {
+      profileIds.add(member.id);
+      const emailLower = (emailByAcceptedUser[member.id] || "").toLowerCase();
+      const resolvedDept = member.department || deptByAcceptedUser[member.id] || null;
+      const resolvedPos =
+        member.position ||
+        localPositions[member.id] ||
+        (emailLower ? localPositions[emailLower] : "") ||
+        posByAcceptedUser[member.id] ||
+        null;
+      return {
         ...member,
-        department: member.department || deptByAcceptedUser[member.id] || null,
+        department: resolvedDept,
+        position: resolvedPos,
         email: emailByAcceptedUser[member.id] || null,
-      }));
+        hasRoleRecord: Boolean(byUser[member.id]?.length),
+      };
+    });
+
+    // Ensure accepted invites whose profile RLS/sync lagged still appear cleanly in Members
+    allInvites.forEach((row: any) => {
+      if (row.status === "accepted" && row.accepted_by && !profileIds.has(row.accepted_by)) {
+        profileIds.add(row.accepted_by);
+        const emailLower = String(row.email || "").toLowerCase();
+        activeMembers.push({
+          id: row.accepted_by,
+          full_name: row.accepted_by_name || String(row.email || "Team Member").split("@")[0],
+          phone: null,
+          department: row.department || null,
+          position:
+            row.position ||
+            localPositions[row.accepted_by] ||
+            (emailLower ? localPositions[emailLower] : "") ||
+            null,
+          email: row.email || null,
+          created_at: row.accepted_at || row.created_at,
+          hasRoleRecord: Boolean(byUser[row.accepted_by]?.length),
+          pendingProfileSync: true,
+        });
+        if (!byUser[row.accepted_by]?.length && row.role) {
+          byUser[row.accepted_by] = [row.role as Role];
+        }
+      }
+    });
 
     setMembers(activeMembers);
     setRoles(byUser);
@@ -158,64 +232,62 @@ export default function Team() {
     load();
   }, [profile]);
 
-  const updateRole = async (userId: string, newRole: Role) => {
-    if (!profile) return;
+  const updateRole = async (member: any, newRole: Role) => {
+    if (!profile?.organisation_id) return;
     const targetDept = getDepartmentForRole(newRole);
+    const prevPrimary = resolveDisplayRole(((roles[member.id] ?? [])[0] ?? "viewer") as Role, member.department);
+    const prevDefaultPos = getDefaultPositionForRole(prevPrimary, isFleetMode);
+    const nextPosition =
+      !member.position || member.position === prevDefaultPos
+        ? getDefaultPositionForRole(newRole, isFleetMode)
+        : member.position;
 
-    // 1. Update via edge function (SERVICE_ROLE) so auth user_metadata, profiles.department, user_roles, and org_invites all sync
-    let edgeUpdated = false;
-    try {
-      const { data: fnData, error: fnErr } = await supabase.functions.invoke("invite-team-member", {
-        body: {
-          action: "update_member_access",
-          user_id: userId,
-          role: newRole,
-          effective_role: newRole,
-          department: targetDept,
-        },
-      });
-      if (!fnErr && fnData?.success) {
-        edgeUpdated = true;
-      }
-    } catch {
-      // fallback below handles client RPC + org_invites update
+    const res = await updateMemberAccessAndPosition({
+      organisationId: profile.organisation_id,
+      userId: member.id,
+      role: newRole,
+      fallbackRole: toDbSafeFallbackRole(newRole),
+      department: targetDept,
+      position: nextPosition,
+      email: member.email,
+      fullName: member.full_name,
+    });
+
+    if (!res.success) {
+      return toast.error(res.error || "Could not update member access.");
     }
 
-    // 2. Also ensure client-side RPC & org_invites mirror the new role/department immediately
-    const dbSafeRole = toDbSafeFallbackRole(newRole);
-    if (!edgeUpdated) {
-      const { error } = await supabase.rpc("set_user_role", {
-        _user_id: userId,
-        _org_id: profile.organisation_id,
-        _role: newRole as any,
-      });
-      if (error) {
-        if (isAppRoleEnumError(error.message) && (newRole === "hr" || newRole === "accountant")) {
-          const { error: fbErr } = await supabase.rpc("set_user_role", {
-            _user_id: userId,
-            _org_id: profile.organisation_id,
-            _role: dbSafeRole as any,
-          });
-          if (fbErr) return toast.error(fbErr.message);
-        } else {
-          return toast.error(error.message);
-        }
-      }
-    }
-
-    // Update org_invites department (managers have RLS FOR ALL on org_invites even when profiles RLS blocks updating others)
-    try {
-      await supabase
-        .from("org_invites")
-        .update({ department: targetDept })
-        .eq("organisation_id", profile.organisation_id)
-        .eq("accepted_by", userId);
-    } catch {
-      // non-fatal
-    }
-
-    toast.success(`Access updated to ${getRoleTitle(newRole)} (${targetDept}). Ask member to refresh if already signed in.`);
+    toast.success(`Access updated to ${nextPosition} (${targetDept}). Ask member to refresh if already signed in.`);
     load();
+  };
+
+  const handleSaveMemberEdit = async (payload: {
+    userId: string;
+    role: Role;
+    department: string;
+    position: string;
+    email?: string | null;
+    fullName?: string | null;
+  }) => {
+    if (!profile?.organisation_id) return false;
+    const res = await updateMemberAccessAndPosition({
+      organisationId: profile.organisation_id,
+      userId: payload.userId,
+      role: payload.role,
+      fallbackRole: toDbSafeFallbackRole(payload.role),
+      department: payload.department,
+      position: payload.position,
+      email: payload.email,
+      fullName: payload.fullName,
+    });
+    if (!res.success) {
+      toast.error(res.error || "Failed to update member position & access.");
+      return false;
+    }
+    toast.success(`Updated ${payload.fullName || "member"}: ${payload.position || getRoleTitle(payload.role)} (${payload.department})`);
+    setEditMemberTarget(null);
+    load();
+    return true;
   };
 
   const revokeInvite = async () => {
@@ -387,9 +459,14 @@ export default function Team() {
               </Button>
             )}
           {isManager && (
-            <Button onClick={() => setInviteOpen(true)}>
-              <UserPlus className="mr-2 h-4 w-4" /> Invite member
-            </Button>
+            <>
+              <Button variant="outline" onClick={() => setLinkMemberOpen(true)}>
+                <UserCheck className="mr-2 h-4 w-4" /> Link Existing Email
+              </Button>
+              <Button onClick={() => setInviteOpen(true)}>
+                <UserPlus className="mr-2 h-4 w-4" /> Invite member
+              </Button>
+            </>
           )}
         </div>
       </div>
@@ -415,7 +492,7 @@ export default function Team() {
             <thead className="text-left text-xs uppercase tracking-wide text-muted-foreground">
               <tr>
                 <th className="px-5 py-3 font-medium">Email</th>
-                <th className="px-5 py-3 font-medium">Role</th>
+                <th className="px-5 py-3 font-medium">Position &amp; Role</th>
                 <th className="px-5 py-3 font-medium">Expires</th>
                 <th className="px-5 py-3 font-medium">Actions</th>
                 <th className="px-5 py-3"></th>
@@ -426,13 +503,21 @@ export default function Team() {
                 const link = `${window.location.origin}/accept-invite/${inv.token}`;
                 const expired = new Date(inv.expires_at) < new Date();
                 const isResending = resendingEmailId === inv.id;
+                const localPositions = profile?.organisation_id ? getLocalMemberPositions(profile.organisation_id) : {};
+                const invPos = inv.position || localPositions[String(inv.email || "").toLowerCase()] || "";
+                const displayInvRole = resolveDisplayRole(inv.role as Role, inv.department);
                 return (
                   <tr key={inv.id} className="border-t border-border">
                     <td className="px-5 py-3">
                       <Mail className="mr-1 inline h-3.5 w-3.5 text-muted-foreground" />
                       {inv.email}
                     </td>
-                    <td className="px-5 py-3 capitalize">{resolveDisplayRole(inv.role as Role, inv.department)}</td>
+                    <td className="px-5 py-3">
+                      <div className="flex flex-col">
+                        {invPos && <span className="font-semibold text-xs text-foreground">{invPos}</span>}
+                        <span className="capitalize text-xs text-muted-foreground">{getRoleTitle(displayInvRole)}</span>
+                      </div>
+                    </td>
                     <td className="px-5 py-3 text-muted-foreground">
                       <Clock className="mr-1 inline h-3 w-3" />
                       {expired ? (
@@ -488,88 +573,139 @@ export default function Team() {
       )}
 
       <div className="overflow-hidden rounded-xl border border-border bg-card">
-        <div className="border-b border-border px-5 py-3">
-          <h2 className="font-semibold">Members</h2>
+        <div className="border-b border-border px-5 py-3 flex flex-wrap items-center justify-between gap-2">
+          <h2 className="font-semibold">Members ({members.length})</h2>
+          {isManager && (
+            <span className="text-xs text-muted-foreground">
+              Click a member&apos;s Position or the edit icon to change Position, Department &amp; Role
+            </span>
+          )}
         </div>
-        <table className="w-full text-sm">
-          <thead className="text-left text-xs uppercase tracking-wide text-muted-foreground">
-            <tr>
-              <th className="px-5 py-3 font-medium">Name</th>
-              <th className="px-5 py-3 font-medium">Department</th>
-              <th className="px-5 py-3 font-medium">Role</th>
-              <th className="px-5 py-3 font-medium">Contact</th>
-              <th className="px-5 py-3 font-medium">Joined</th>
-              {isManager && <th className="px-5 py-3 text-right font-medium">Actions</th>}
-            </tr>
-          </thead>
-          <tbody>
-            {members.map((m) => {
-              const userRoles = roles[m.id] ?? [];
-              const primary = resolveDisplayRole((userRoles[0] ?? "viewer") as Role, m.department);
-              const canEdit =
-                isManager &&
-                m.id !== profile?.id &&
-                (isOwner || primary !== "owner");
-              return (
-                <tr key={m.id} className="border-t border-border">
-                  <td className="px-5 py-3">
-                    <div className="flex items-center gap-2">
-                      <div className="flex h-8 w-8 items-center justify-center rounded-full bg-primary-soft text-xs font-semibold text-primary">
-                        {initials(m.full_name)}
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead className="text-left text-xs uppercase tracking-wide text-muted-foreground">
+              <tr>
+                <th className="px-5 py-3 font-medium">Name</th>
+                <th className="px-5 py-3 font-medium">Position / Title</th>
+                <th className="px-5 py-3 font-medium">Department</th>
+                <th className="px-5 py-3 font-medium">Role</th>
+                <th className="px-5 py-3 font-medium">Contact</th>
+                <th className="px-5 py-3 font-medium">Joined</th>
+                {isManager && <th className="px-5 py-3 text-right font-medium">Actions</th>}
+              </tr>
+            </thead>
+            <tbody>
+              {members.map((m) => {
+                const userRoles = roles[m.id] ?? [];
+                const primary = resolveDisplayRole((userRoles[0] ?? "viewer") as Role, m.department);
+                const canDelete =
+                  isManager &&
+                  m.id !== profile?.id &&
+                  (isOwner || primary !== "owner");
+                const canEditAccess =
+                  isManager &&
+                  (m.id === profile?.id || isOwner || primary !== "owner");
+                const effectivePosition = m.position || getDefaultPositionForRole(primary, isFleetMode);
+                return (
+                  <tr key={m.id} className="border-t border-border">
+                    <td className="px-5 py-3">
+                      <div className="flex items-center gap-2">
+                        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary-soft text-xs font-semibold text-primary">
+                          {initials(m.full_name)}
+                        </div>
+                        <div className="min-w-0">
+                          <div className="font-medium truncate">{m.full_name ?? "—"}</div>
+                          {m.email && (
+                            <div className="text-[11px] text-muted-foreground truncate">{m.email}</div>
+                          )}
+                          {m.hasRoleRecord === false && (
+                            <span className="inline-block mt-0.5 text-[10px] rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 px-1.5 py-0.5">
+                              Role sync needed
+                            </span>
+                          )}
+                        </div>
                       </div>
-                      <span className="font-medium">{m.full_name ?? "—"}</span>
-                    </div>
-                  </td>
-                  <td className="px-5 py-3">
-                    <span className="capitalize inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-muted/60 text-foreground border border-border">
-                      {m.department || "Operations"}
-                    </span>
-                  </td>
-                  <td className="px-5 py-3">
-                    {canEdit ? (
-                      <select
-                        value={primary}
-                        onChange={(e) =>
-                          updateRole(m.id, e.target.value as Role)
-                        }
-                        className="h-8 rounded-md border border-input bg-background px-2 text-xs"
-                      >
-                        {availableRoles.map((r) => (
-                          <option key={r} value={r}>
-                            {getRoleTitle(r)}
-                          </option>
-                        ))}
-                      </select>
-                    ) : (
-                      <span className="font-medium text-xs">{getRoleTitle(primary)}</span>
-                    )}
-                  </td>
-                  <td className="px-5 py-3 text-muted-foreground text-xs font-mono">
-                    {m.phone || "—"}
-                  </td>
-                  <td className="px-5 py-3 text-muted-foreground">
-                    {formatDate(m.created_at)}
-                  </td>
-                  {isManager && (
-                    <td className="px-5 py-3 text-right">
-                      {canEdit && (
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          onClick={() => setDeleteMemberTarget(m)}
-                          title="Delete member and account"
-                          disabled={deletingMembers}
+                    </td>
+                    <td className="px-5 py-3">
+                      {canEditAccess ? (
+                        <button
+                          type="button"
+                          onClick={() => setEditMemberTarget({ ...m, resolvedRole: primary, effectivePosition })}
+                          className="inline-flex items-center gap-1.5 rounded-md border border-border bg-muted/40 hover:bg-muted px-2.5 py-1 text-xs font-medium text-foreground transition-colors cursor-pointer"
+                          title="Edit position, department & access role"
                         >
-                          <Trash2 className="h-4 w-4 text-destructive" />
-                        </Button>
+                          <Briefcase className="h-3 w-3 text-primary shrink-0" />
+                          <span>{effectivePosition}</span>
+                          <Pencil className="h-3 w-3 text-muted-foreground shrink-0" />
+                        </button>
+                      ) : (
+                        <span className="inline-flex items-center gap-1.5 text-xs font-medium text-foreground">
+                          <Briefcase className="h-3 w-3 text-muted-foreground" />
+                          {effectivePosition}
+                        </span>
                       )}
                     </td>
-                  )}
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
+                    <td className="px-5 py-3">
+                      <span className="capitalize inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-muted/60 text-foreground border border-border">
+                        {m.department || "Operations"}
+                      </span>
+                    </td>
+                    <td className="px-5 py-3">
+                      {canDelete ? (
+                        <select
+                          value={primary}
+                          onChange={(e) => updateRole(m, e.target.value as Role)}
+                          className="h-8 rounded-md border border-input bg-background px-2 text-xs"
+                        >
+                          {availableRoles.map((r) => (
+                            <option key={r} value={r}>
+                              {getRoleTitle(r)}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <span className="font-medium text-xs">{getRoleTitle(primary)}</span>
+                      )}
+                    </td>
+                    <td className="px-5 py-3 text-muted-foreground text-xs font-mono">
+                      {m.phone || m.email || "—"}
+                    </td>
+                    <td className="px-5 py-3 text-muted-foreground">
+                      {formatDate(m.created_at)}
+                    </td>
+                    {isManager && (
+                      <td className="px-5 py-3 text-right">
+                        <div className="inline-flex items-center gap-1">
+                          {canEditAccess && (
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              onClick={() => setEditMemberTarget({ ...m, resolvedRole: primary, effectivePosition })}
+                              title="Edit position, department & role"
+                            >
+                              <Pencil className="h-4 w-4 text-primary" />
+                            </Button>
+                          )}
+                          {canDelete && (
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              onClick={() => setDeleteMemberTarget(m)}
+                              title="Delete member and account"
+                              disabled={deletingMembers}
+                            >
+                              <Trash2 className="h-4 w-4 text-destructive" />
+                            </Button>
+                          )}
+                        </div>
+                      </td>
+                    )}
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
       </div>
 
       <InviteDialog
@@ -577,6 +713,20 @@ export default function Team() {
         onOpenChange={setInviteOpen}
         onCreated={load}
         isFleetMode={isFleetMode}
+      />
+      <EditMemberDialog
+        member={editMemberTarget}
+        onOpenChange={(v) => !v && setEditMemberTarget(null)}
+        onSave={handleSaveMemberEdit}
+        isFleetMode={isFleetMode}
+        isSelf={editMemberTarget?.id === profile?.id}
+      />
+      <LinkExistingMemberDialog
+        open={linkMemberOpen}
+        onOpenChange={setLinkMemberOpen}
+        onLinked={load}
+        isFleetMode={isFleetMode}
+        getDepartmentForRole={getDepartmentForRole}
       />
       <ConfirmDialog
         open={!!revokeId}
@@ -625,6 +775,8 @@ function InviteDialog({
   const { profile, organisation } = useAuth();
   const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState("");
+  const [position, setPosition] = useState(getDefaultPositionForRole("technician", isFleetMode));
+  const [positionTouched, setPositionTouched] = useState(false);
   const [role, setRole] = useState<Role>("technician");
   const [department, setDepartment] = useState(
     isFleetMode ? "Fleet Operations & Dispatch" : "Maintenance & Engineering"
@@ -641,6 +793,7 @@ function InviteDialog({
     password?: string;
     role: string;
     department?: string;
+    position?: string;
     fullName?: string;
     inviteLink?: string;
     organisationName?: string;
@@ -656,6 +809,8 @@ function InviteDialog({
     setFullName("");
     setEmail("");
     setRole("technician");
+    setPosition(getDefaultPositionForRole("technician", isFleetMode));
+    setPositionTouched(false);
     setDepartment(isFleetMode ? "Fleet Operations & Dispatch" : "Maintenance & Engineering");
     setProvisionMode("direct_password");
     setInitialPassword("Logistix@2026");
@@ -670,6 +825,9 @@ function InviteDialog({
 
   const handleRoleChange = (newRole: Role) => {
     setRole(newRole);
+    if (!positionTouched || !position.trim()) {
+      setPosition(getDefaultPositionForRole(newRole, isFleetMode));
+    }
     if (newRole === "hr") {
       setDepartment(isFleetMode ? "Human Resources & Administration" : "Human Resources");
     } else if (newRole === "accountant") {
@@ -678,6 +836,8 @@ function InviteDialog({
       setDepartment(isFleetMode ? "Workshop & Maintenance" : "Maintenance & Engineering");
     } else if (newRole === "viewer") {
       setDepartment(isFleetMode ? "Fleet Operations & Dispatch" : "Production & Operations");
+    } else if (newRole === "manager") {
+      setDepartment(isFleetMode ? "Executive Management" : "Management & Leadership");
     }
   };
 
@@ -702,6 +862,11 @@ function InviteDialog({
     const appOrigin = window.location.origin;
     const orgName = organisation?.name || "the organisation";
 
+    const effectivePosition = position.trim() || getDefaultPositionForRole(role, isFleetMode);
+    if (profile.organisation_id && effectivePosition) {
+      saveLocalMemberPosition(profile.organisation_id, normalizedEmail, effectivePosition);
+    }
+
     if (provisionMode === "direct_password") {
       try {
         const res = await provisionTeamMemberWithPassword({
@@ -709,6 +874,7 @@ function InviteDialog({
           password: initialPassword,
           role,
           department,
+          position: effectivePosition,
           fullName: fullName.trim() || normalizedEmail.split("@")[0],
           origin: appOrigin,
           fallbackRole: toDbSafeFallbackRole(role),
@@ -723,6 +889,7 @@ function InviteDialog({
           setDirectBackupLink(res.inviteLink || null);
           toast.error(errMsg);
           setSubmitting(false);
+          onCreated();
           return;
         }
 
@@ -732,6 +899,7 @@ function InviteDialog({
           password: res.password,
           role: res.role,
           department: res.department,
+          position: res.position || effectivePosition,
           fullName: res.fullName,
           inviteLink: res.inviteLink,
           organisationName: res.organisationName || orgName,
@@ -759,6 +927,7 @@ function InviteDialog({
         email: normalizedEmail,
         role,
         department,
+        position: effectivePosition,
         full_name: fullName.trim() || normalizedEmail.split("@")[0],
         origin: appOrigin,
       };
@@ -792,6 +961,7 @@ function InviteDialog({
           email: normalizedEmail,
           role,
           department,
+          position: effectivePosition,
           inviteLink: data.inviteLink || `${appOrigin}/accept-invite/${data.token}`,
           organisationName: data.organisationName || orgName,
         });
@@ -830,6 +1000,7 @@ function InviteDialog({
         email: normalizedEmail,
         role,
         department,
+        ...(effectivePosition ? { position: effectivePosition } : {}),
         invited_by: profile.id,
       };
       let { data, error } = await supabase
@@ -837,6 +1008,17 @@ function InviteDialog({
         .insert(insertObj)
         .select("token")
         .single();
+
+      if (error && effectivePosition && error.message?.toLowerCase().includes("position")) {
+        delete insertObj.position;
+        const resPos = await supabase
+          .from("org_invites")
+          .insert(insertObj)
+          .select("token")
+          .single();
+        data = resPos.data;
+        error = resPos.error;
+      }
 
       if (error && isAppRoleEnumError(error.message) && (role === "hr" || role === "accountant")) {
         insertObj.role = toDbSafeFallbackRole(role);
@@ -888,6 +1070,7 @@ function InviteDialog({
         email: normalizedEmail,
         role,
         department,
+        position: effectivePosition,
         inviteLink: fallbackLink,
         organisationName: orgName,
       });
@@ -903,7 +1086,7 @@ function InviteDialog({
   const copyWhatsAppCredentials = () => {
     if (!createdResult) return;
     const loginUrl = `${window.location.origin}/login`;
-    const msg = `Hello ${createdResult.fullName || "there"},\n\nYour MachineCare account for ${createdResult.organisationName || "our organization"} is ready!\n\nLogin Portal: ${loginUrl}\nEmail: ${createdResult.email}\nTemporary Password: ${createdResult.password}\nDepartment: ${createdResult.department || "General"}\n\nPlease log in and update your permanent password on first sign-in.`;
+    const msg = `Hello ${createdResult.fullName || "there"},\n\nYour MachineCare account for ${createdResult.organisationName || "our organization"} is ready!\n\nLogin Portal: ${loginUrl}\nEmail: ${createdResult.email}\nTemporary Password: ${createdResult.password}\nPosition: ${createdResult.position || createdResult.role}\nDepartment: ${createdResult.department || "General"}\n\nPlease log in and update your permanent password on first sign-in.`;
 
     navigator.clipboard.writeText(msg);
     setCopiedSummary(true);
@@ -958,6 +1141,12 @@ function InviteDialog({
                       {createdResult.password}
                     </span>
                   </div>
+                  {createdResult.position && (
+                    <div className="flex justify-between items-center py-0.5 border-b border-border/50">
+                      <span className="text-muted-foreground font-sans">Position / Title:</span>
+                      <span className="font-semibold text-foreground">{createdResult.position}</span>
+                    </div>
+                  )}
                   <div className="flex justify-between items-center py-0.5 border-b border-border/50">
                     <span className="text-muted-foreground font-sans">Assigned Role:</span>
                     <span className="font-semibold text-foreground capitalize">{createdResult.role}</span>
@@ -1189,6 +1378,19 @@ function InviteDialog({
             )}
 
             <div className="space-y-1.5">
+              <Label htmlFor="invite_position">Position / Job Title</Label>
+              <Input
+                id="invite_position"
+                value={position}
+                onChange={(e) => {
+                  setPosition(e.target.value);
+                  setPositionTouched(true);
+                }}
+                placeholder="e.g. HR Manager, Fleet Operations Manager"
+              />
+            </div>
+
+            <div className="space-y-1.5">
               <Label htmlFor="invite_role">Role *</Label>
               <select
                 id="invite_role"
@@ -1272,6 +1474,364 @@ function InviteDialog({
               </Button>
             </>
           )}
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function EditMemberDialog({
+  member,
+  onOpenChange,
+  onSave,
+  isFleetMode = false,
+  isSelf = false,
+}: {
+  member: any | null;
+  onOpenChange: (v: boolean) => void;
+  onSave: (payload: {
+    userId: string;
+    role: Role;
+    department: string;
+    position: string;
+    email?: string | null;
+    fullName?: string | null;
+  }) => Promise<boolean>;
+  isFleetMode?: boolean;
+  isSelf?: boolean;
+}) {
+  const [role, setRole] = useState<Role>("viewer");
+  const [department, setDepartment] = useState("Operations");
+  const [position, setPosition] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (!member) return;
+    const initRole: Role = member.resolvedRole || "viewer";
+    setRole(initRole);
+    setDepartment(
+      member.department ||
+        (initRole === "hr"
+          ? isFleetMode
+            ? "Human Resources & Administration"
+            : "Human Resources"
+          : initRole === "accountant"
+            ? isFleetMode
+              ? "Finance & Accounts"
+              : "Finance & Accounting"
+            : "Operations")
+    );
+    setPosition(member.effectivePosition || member.position || getDefaultPositionForRole(initRole, isFleetMode));
+  }, [member, isFleetMode]);
+
+  const roleChoices = (isFleetMode ? FLEET_ROLES : STANDARD_ROLES).filter((r) =>
+    isSelf ? true : r !== "owner"
+  );
+
+  const handleRolePick = (nextRole: Role) => {
+    setRole(nextRole);
+    const currentDefault = getDefaultPositionForRole(role, isFleetMode);
+    if (!position.trim() || position === currentDefault) {
+      setPosition(getDefaultPositionForRole(nextRole, isFleetMode));
+    }
+    if (nextRole === "hr") {
+      setDepartment(isFleetMode ? "Human Resources & Administration" : "Human Resources");
+    } else if (nextRole === "accountant") {
+      setDepartment(isFleetMode ? "Finance & Accounts" : "Finance & Accounting");
+    } else if (nextRole === "technician" || nextRole === "engineer") {
+      setDepartment(isFleetMode ? "Workshop & Maintenance" : "Maintenance & Engineering");
+    } else if (nextRole === "viewer") {
+      setDepartment(isFleetMode ? "Fleet Operations & Dispatch" : "Production & Operations");
+    } else if (nextRole === "manager") {
+      setDepartment(isFleetMode ? "Executive Management" : "Management & Leadership");
+    }
+  };
+
+  const quickPositions = [
+    "HR Manager",
+    "HR Officer",
+    "Fleet Operations Manager",
+    "Fleet Financial Controller",
+    "Workshop Superintendent",
+    "Fleet Dispatcher",
+  ];
+
+  const handleSubmit = async () => {
+    if (!member) return;
+    setSaving(true);
+    const ok = await onSave({
+      userId: member.id,
+      role,
+      department,
+      position: position.trim() || getDefaultPositionForRole(role, isFleetMode),
+      email: member.email,
+      fullName: member.full_name,
+    });
+    setSaving(false);
+    if (ok) onOpenChange(false);
+  };
+
+  return (
+    <Dialog open={!!member} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            <Briefcase className="h-5 w-5 text-primary" />
+            <span>Edit Member Position &amp; Access</span>
+          </DialogTitle>
+        </DialogHeader>
+
+        {member && (
+          <div className="space-y-4 py-1">
+            <div className="rounded-lg border border-border bg-muted/40 p-3 text-xs space-y-0.5">
+              <div className="font-semibold text-sm text-foreground">{member.full_name || "Team Member"}</div>
+              {member.email && <div className="text-muted-foreground font-mono">{member.email}</div>}
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="edit_member_position">Position / Job Title *</Label>
+              <Input
+                id="edit_member_position"
+                value={position}
+                onChange={(e) => setPosition(e.target.value)}
+                placeholder="e.g. HR Manager"
+              />
+              <div className="flex flex-wrap gap-1 pt-1">
+                {quickPositions.map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => {
+                      setPosition(preset);
+                      if (preset.startsWith("HR")) {
+                        setRole("hr");
+                        setDepartment(isFleetMode ? "Human Resources & Administration" : "Human Resources");
+                      } else if (preset.includes("Financial")) {
+                        setRole("accountant");
+                        setDepartment(isFleetMode ? "Finance & Accounts" : "Finance & Accounting");
+                      }
+                    }}
+                    className={cn(
+                      "rounded-full border px-2 py-0.5 text-[11px] transition-colors cursor-pointer",
+                      position === preset
+                        ? "border-primary bg-primary/10 text-primary font-medium"
+                        : "border-border bg-background text-muted-foreground hover:text-foreground"
+                    )}
+                  >
+                    {preset}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {!isSelf && (
+              <div className="space-y-1.5">
+                <Label htmlFor="edit_member_role">System Access Role *</Label>
+                <select
+                  id="edit_member_role"
+                  value={role}
+                  onChange={(e) => handleRolePick(e.target.value as Role)}
+                  className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
+                >
+                  {roleChoices.map((r) => (
+                    <option key={r} value={r}>
+                      {isFleetMode && FLEET_ROLE_TITLES[r] ? FLEET_ROLE_TITLES[r] : r.charAt(0).toUpperCase() + r.slice(1)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            <div className="space-y-1.5">
+              <Label htmlFor="edit_member_dept">Department *</Label>
+              <select
+                id="edit_member_dept"
+                value={department}
+                onChange={(e) => setDepartment(e.target.value)}
+                className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
+              >
+                <option value="Human Resources & Administration">Human Resources &amp; Administration</option>
+                <option value="Human Resources">Human Resources</option>
+                <option value="Finance & Accounts">Finance &amp; Accounts</option>
+                <option value="Finance & Accounting">Finance &amp; Accounting</option>
+                <option value="Fleet Operations & Dispatch">Fleet Operations &amp; Dispatch</option>
+                <option value="Workshop & Maintenance">Workshop &amp; Maintenance</option>
+                <option value="Maintenance & Engineering">Maintenance &amp; Engineering</option>
+                <option value="Stores & Spare Parts">Stores &amp; Spare Parts</option>
+                <option value="Safety & Journey Management">Safety &amp; Journey Management</option>
+                <option value="Executive Management">Executive Management</option>
+                <option value="Operations">Operations</option>
+              </select>
+            </div>
+          </div>
+        )}
+
+        <DialogFooter>
+          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={saving}>
+            Cancel
+          </Button>
+          <Button onClick={handleSubmit} disabled={saving}>
+            {saving && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+            Save Position &amp; Access
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function LinkExistingMemberDialog({
+  open,
+  onOpenChange,
+  onLinked,
+  isFleetMode = false,
+  getDepartmentForRole,
+}: {
+  open: boolean;
+  onOpenChange: (v: boolean) => void;
+  onLinked: () => void;
+  isFleetMode?: boolean;
+  getDepartmentForRole: (r: Role) => string;
+}) {
+  const { profile } = useAuth();
+  const [email, setEmail] = useState("");
+  const [fullName, setFullName] = useState("");
+  const [position, setPosition] = useState("HR Manager");
+  const [role, setRole] = useState<Role>("hr");
+  const [department, setDepartment] = useState(
+    isFleetMode ? "Human Resources & Administration" : "Human Resources"
+  );
+  const [linking, setLinking] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const handleRoleChange = (nextRole: Role) => {
+    setRole(nextRole);
+    setDepartment(getDepartmentForRole(nextRole));
+    setPosition(getDefaultPositionForRole(nextRole, isFleetMode));
+  };
+
+  const handleLink = async () => {
+    if (!profile?.organisation_id) return;
+    if (!email.trim() || !email.includes("@")) {
+      return toast.error("Enter a valid email address");
+    }
+    setLinking(true);
+    setErrorMsg(null);
+    const res = await linkExistingMemberByEmail({
+      organisationId: profile.organisation_id,
+      email: email.trim().toLowerCase(),
+      role,
+      department,
+      position: position.trim() || getDefaultPositionForRole(role, isFleetMode),
+      fullName: fullName.trim() || undefined,
+    });
+    setLinking(false);
+    if (!res.success) {
+      const msg = res.error || "Could not find or link that email yet. Use Invite Member to generate an invite link.";
+      setErrorMsg(msg);
+      return toast.error(msg);
+    }
+    toast.success(`Linked ${email.trim().toLowerCase()} into your team as ${position.trim() || getRoleTitleFallback(role)}!`);
+    setEmail("");
+    setFullName("");
+    onOpenChange(false);
+    onLinked();
+  };
+
+  const getRoleTitleFallback = (r: Role) =>
+    isFleetMode && FLEET_ROLE_TITLES[r] ? FLEET_ROLE_TITLES[r] : r.toUpperCase();
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            <UserCheck className="h-5 w-5 text-primary" />
+            <span>Link Existing User to Team</span>
+          </DialogTitle>
+        </DialogHeader>
+
+        <div className="space-y-3 py-1">
+          <p className="text-xs text-muted-foreground">
+            If a team member already created an account before accepting their invite and does not appear in Members yet, enter their email below to attach them with their Position and Department.
+          </p>
+
+          <div className="space-y-1.5">
+            <Label htmlFor="link_email">Account Email *</Label>
+            <Input
+              id="link_email"
+              type="email"
+              value={email}
+              onChange={(e) => {
+                setEmail(e.target.value);
+                if (errorMsg) setErrorMsg(null);
+              }}
+              placeholder="farida.mwaimu@logistixware.co.tz"
+            />
+          </div>
+
+          <div className="space-y-1.5">
+            <Label htmlFor="link_name">Full Name (optional)</Label>
+            <Input
+              id="link_name"
+              value={fullName}
+              onChange={(e) => setFullName(e.target.value)}
+              placeholder="e.g. Farida A. Mwaimu"
+            />
+          </div>
+
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <Label htmlFor="link_position">Position / Title *</Label>
+              <Input
+                id="link_position"
+                value={position}
+                onChange={(e) => setPosition(e.target.value)}
+                placeholder="e.g. HR Manager"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="link_role">Role *</Label>
+              <select
+                id="link_role"
+                value={role}
+                onChange={(e) => handleRoleChange(e.target.value as Role)}
+                className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
+              >
+                {(isFleetMode ? FLEET_ROLES : STANDARD_ROLES).filter((r) => r !== "owner").map((r) => (
+                  <option key={r} value={r}>
+                    {getRoleTitleFallback(r)}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <Label htmlFor="link_dept">Department *</Label>
+            <Input
+              id="link_dept"
+              value={department}
+              onChange={(e) => setDepartment(e.target.value)}
+            />
+          </div>
+
+          {errorMsg && (
+            <div className="rounded-lg border border-destructive/30 bg-destructive/10 p-2.5 text-xs text-destructive">
+              {errorMsg}
+            </div>
+          )}
+        </div>
+
+        <DialogFooter>
+          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={linking}>
+            Cancel
+          </Button>
+          <Button onClick={handleLink} disabled={linking}>
+            {linking && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+            Link Account to Team
+          </Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

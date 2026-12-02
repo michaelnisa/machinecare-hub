@@ -11,9 +11,13 @@ import {
   deleteTeamMemberAccount,
   extractEdgeFunctionError,
   formatSafeErrorMessage,
+  getLocalMemberPositions,
+  linkExistingMemberByEmail,
   provisionTeamMemberWithPassword,
+  updateMemberAccessAndPosition,
   validateDirectPassword,
 } from "@/services/inviteService";
+import { createClient } from "@supabase/supabase-js";
 
 vi.mock("@supabase/supabase-js", () => ({
   createClient: vi.fn(() => ({
@@ -33,6 +37,7 @@ vi.mock("@/integrations/supabase/client", () => {
   const chain: any = {
     delete: () => chain,
     insert: () => chain,
+    update: () => chain,
     select: () => chain,
     eq: () => chain,
     in: () => chain,
@@ -43,6 +48,7 @@ vi.mock("@/integrations/supabase/client", () => {
   return {
     supabase: {
       from: vi.fn(() => chain),
+      rpc: vi.fn(async () => ({ data: { success: true }, error: null })),
       functions: {
         invoke: vi.fn(),
       },
@@ -298,5 +304,77 @@ describe("Direct Password Team Member Provisioning", () => {
     });
     const singleDel = await deleteTeamMemberAccount("org-1", "u-1", "a@test.com");
     expect(singleDel.success).toBe(true);
+  });
+
+  it("extracts AuthWeakPasswordError reasons and preserves inviteLink when fallback signUp hits rate-limit/email error", async () => {
+    expect(
+      formatSafeErrorMessage({ name: "AuthWeakPasswordError", reasons: ["pwned", "characters"] }, "Fallback"),
+    ).toContain("non-breached password");
+    expect(
+      formatSafeErrorMessage({ status: 429, code: "over_email_send_rate_limit", message: "{}" }, "Fallback"),
+    ).toContain("over_email_send_rate_limit");
+
+    const mockInvoke = supabase.functions.invoke as any;
+    mockInvoke.mockResolvedValue({
+      data: null,
+      error: { name: "FunctionsFetchError", message: "Failed to send a request to the Edge Function" },
+    });
+
+    (createClient as any).mockReturnValueOnce({
+      auth: {
+        signUp: vi.fn(async () => ({
+          data: { user: null, session: null },
+          error: { name: "AuthApiError", status: 429, code: "over_email_send_rate_limit", message: "Email rate limit exceeded" },
+        })),
+      },
+    });
+
+    const res = await provisionTeamMemberWithPassword({
+      email: "farida.mwaimu@logistixware.co.tz",
+      password: "Logistix@2026",
+      role: "hr",
+      department: "Human Resources & Administration",
+      position: "HR Manager",
+      fullName: "Farida A. Mwaimu",
+      organisationId: "df6b0c4b-e56b-4694-838a-0381eb480043",
+      organisationName: "LOGISTIXWARE",
+    });
+
+    expect(res.success).toBe(false);
+    expect(res.inviteLink).toContain("/accept-invite/fallback-tok-hr");
+    expect(res.error).toContain("Email rate limit exceeded");
+    expect(res.error).toContain("Invite Link");
+  });
+
+  it("updates member position, role & department and links existing members even when Edge Function is offline", async () => {
+    const mockInvoke = supabase.functions.invoke as any;
+    mockInvoke.mockResolvedValue({
+      data: null,
+      error: { name: "FunctionsFetchError", message: "Failed to send a request to the Edge Function" },
+    });
+
+    const upd = await updateMemberAccessAndPosition({
+      organisationId: "df6b0c4b-e56b-4694-838a-0381eb480043",
+      userId: "usr-farida",
+      role: "hr",
+      fallbackRole: "technician",
+      department: "Human Resources & Administration",
+      position: "HR Manager",
+      email: "farida.mwaimu@logistixware.co.tz",
+      fullName: "Farida A. Mwaimu",
+    });
+
+    expect(upd.success).toBe(true);
+    expect(getLocalMemberPositions("df6b0c4b-e56b-4694-838a-0381eb480043")["usr-farida"]).toBe("HR Manager");
+
+    const linked = await linkExistingMemberByEmail({
+      organisationId: "df6b0c4b-e56b-4694-838a-0381eb480043",
+      email: "farida.mwaimu@logistixware.co.tz",
+      role: "hr",
+      department: "Human Resources & Administration",
+      position: "HR Manager",
+      fullName: "Farida A. Mwaimu",
+    });
+    expect(linked.success).toBe(true);
   });
 });

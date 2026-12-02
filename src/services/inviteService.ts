@@ -8,6 +8,7 @@ export interface InvitePreviewData {
   email: string;
   role: string;
   department?: string;
+  position?: string;
   expired: boolean;
   organisation_id?: string;
   logo_url?: string | null;
@@ -85,6 +86,18 @@ function isMeaninglessErrorString(val: string): boolean {
   return !s || s === "{}" || s === "[]" || s === "null" || s === "undefined" || s === "[object Object]";
 }
 
+function formatWeakPasswordReasons(reasons: unknown): string | null {
+  if (!Array.isArray(reasons) || reasons.length === 0) return null;
+  const labels = reasons.map((r) => {
+    const k = String(r).toLowerCase();
+    if (k === "length") return "minimum password length";
+    if (k === "characters") return "uppercase, lowercase, number, and symbol characters";
+    if (k === "pwned") return "a non-breached password (avoid common words/years)";
+    return k.replace(/_/g, " ");
+  });
+  return `Password does not satisfy security requirements (${labels.join(", ")}).`;
+}
+
 /**
  * Normalizes any error / response payload into a human-readable message,
  * preventing empty objects ("{}") from appearing in UI toasts or alerts.
@@ -94,18 +107,29 @@ export function formatSafeErrorMessage(err: unknown, fallback: string): string {
   if (typeof err === "string") {
     return isMeaninglessErrorString(err) ? fallback : err.trim();
   }
-  if (err instanceof Error) {
-    return isMeaninglessErrorString(err.message) ? fallback : err.message.trim();
-  }
   if (typeof err === "object") {
     const obj = err as Record<string, any>;
+    const weakMsg = formatWeakPasswordReasons(obj.reasons);
+    if (weakMsg) return weakMsg;
+    if (obj.originalError) {
+      const nested = formatSafeErrorMessage(obj.originalError, "");
+      if (nested) return nested;
+    }
     const candidate = obj.error ?? obj.message ?? obj.msg ?? obj.error_description ?? obj.details ?? obj.hint;
     if (typeof candidate === "string" && !isMeaninglessErrorString(candidate)) {
       return candidate.trim();
     }
     if (candidate && typeof candidate === "object") {
-      return formatSafeErrorMessage(candidate, fallback);
+      const deep = formatSafeErrorMessage(candidate, "");
+      if (deep) return deep;
     }
+    if (obj.code || obj.status) {
+      const parts = [obj.code ? `code: ${obj.code}` : "", obj.status ? `HTTP ${obj.status}` : ""].filter(Boolean);
+      if (parts.length > 0) return `Auth service error (${parts.join(", ")}).`;
+    }
+  }
+  if (err instanceof Error) {
+    return isMeaninglessErrorString(err.message) ? fallback : err.message.trim();
   }
   return fallback;
 }
@@ -155,6 +179,7 @@ export interface DirectProvisionParams {
   password: string;
   role: string;
   department: string;
+  position?: string;
   fullName?: string;
   origin?: string;
   fallbackRole?: string;
@@ -170,11 +195,113 @@ export interface DirectProvisionResponse {
   password: string;
   role: string;
   department: string;
+  position?: string;
   fullName: string;
   inviteLink?: string;
   organisationName?: string;
   warning?: string;
   error?: string;
+}
+
+export const MEMBER_POSITIONS_KEY_PREFIX = "mc_member_positions_";
+
+export function getLocalMemberPositions(orgId: string): Record<string, string> {
+  if (typeof window === "undefined" || !orgId) return {};
+  try {
+    const raw = localStorage.getItem(`${MEMBER_POSITIONS_KEY_PREFIX}${orgId}`);
+    return raw ? JSON.parse(raw) : {};
+  } catch {
+    return {};
+  }
+}
+
+export function saveLocalMemberPosition(orgId: string, keyOrUserId: string, position: string | null | undefined) {
+  if (typeof window === "undefined" || !orgId || !keyOrUserId) return;
+  try {
+    const map = getLocalMemberPositions(orgId);
+    const trimmed = String(position || "").trim();
+    if (trimmed) {
+      map[keyOrUserId] = trimmed;
+    } else {
+      delete map[keyOrUserId];
+    }
+    localStorage.setItem(`${MEMBER_POSITIONS_KEY_PREFIX}${orgId}`, JSON.stringify(map));
+  } catch {
+    // ignore storage failures
+  }
+}
+
+function isWeakPasswordAuthError(err: any): boolean {
+  if (!err) return false;
+  const name = String(err.name || "").toLowerCase();
+  const code = String(err.code || "").toLowerCase();
+  const msg = String(err.message || "").toLowerCase();
+  return (
+    name.includes("weakpassword") ||
+    code === "weak_password" ||
+    (Array.isArray(err.reasons) && err.reasons.length > 0) ||
+    msg.includes("weak password") ||
+    msg.includes("password should contain") ||
+    msg.includes("password is too weak")
+  );
+}
+
+export async function linkExistingMemberByEmail(params: {
+  organisationId: string;
+  email: string;
+  role: string;
+  department: string;
+  position?: string;
+  fullName?: string;
+  fallbackRole?: string;
+}): Promise<{ success: boolean; userId?: string; error?: string }> {
+  const cleanEmail = params.email.trim().toLowerCase();
+  const cleanPos = params.position?.trim() || null;
+
+  try {
+    const { data, error } = await supabase.functions.invoke("invite-team-member", {
+      body: {
+        action: "link_member_by_email",
+        email: cleanEmail,
+        role: params.role,
+        effective_role: params.role,
+        department: params.department,
+        position: cleanPos,
+        full_name: params.fullName,
+      },
+    });
+    if (!error && data?.success) {
+      if (data.user_id && cleanPos) {
+        saveLocalMemberPosition(params.organisationId, data.user_id, cleanPos);
+      }
+      return { success: true, userId: data.user_id };
+    }
+  } catch {
+    // Fall through to Postgres SECURITY DEFINER RPC
+  }
+
+  try {
+    const { data: rpcData, error: rpcErr } = await (supabase as any).rpc("link_member_by_email", {
+      _org_id: params.organisationId,
+      _email: cleanEmail,
+      _role: params.role,
+      _department: params.department,
+      _position: cleanPos,
+      _full_name: params.fullName || null,
+    });
+    if (!rpcErr && rpcData?.success) {
+      if (rpcData.user_id && cleanPos) {
+        saveLocalMemberPosition(params.organisationId, rpcData.user_id, cleanPos);
+      }
+      return { success: true, userId: rpcData.user_id };
+    }
+    return {
+      success: false,
+      error: rpcData?.error || formatSafeErrorMessage(rpcErr, "Could not link member by email."),
+    };
+  } catch (e: any) {
+    return { success: false, error: formatSafeErrorMessage(e, "Could not link member by email.") };
+  }
 }
 
 function isEdgeFunctionUnavailableError(message: string, fnError: any): boolean {
@@ -250,11 +377,13 @@ async function fallbackDirectCreateViaSignUp(
     // ignore cleanup failures
   }
 
+  const effectivePosition = params.position?.trim() || "";
   const insertObj: any = {
     organisation_id: orgId,
     email: normalizedEmail,
     role: params.role,
     department: params.department,
+    ...(effectivePosition ? { position: effectivePosition } : {}),
     ...(params.invitedBy ? { invited_by: params.invitedBy } : {}),
   };
 
@@ -263,6 +392,13 @@ async function fallbackDirectCreateViaSignUp(
     .insert(insertObj)
     .select("token")
     .single();
+
+  if (invErr && effectivePosition && invErr.message?.toLowerCase().includes("position")) {
+    delete insertObj.position;
+    const retryPos = await supabase.from("org_invites").insert(insertObj).select("token").single();
+    invData = retryPos.data;
+    invErr = retryPos.error;
+  }
 
   if (invErr && /invalid input value for enum app_role/i.test(invErr.message || "") && params.fallbackRole) {
     insertObj.role = params.fallbackRole;
@@ -286,6 +422,7 @@ async function fallbackDirectCreateViaSignUp(
       password,
       role: params.role,
       department: params.department,
+      position: effectivePosition || undefined,
       fullName: effectiveFullName,
       error: formatSafeErrorMessage(invErr, "Failed to register team invite before account creation."),
     };
@@ -293,6 +430,10 @@ async function fallbackDirectCreateViaSignUp(
 
   const token = invData.token;
   const inviteLink = `${appOrigin}/accept-invite/${token}`;
+
+  if (effectivePosition) {
+    saveLocalMemberPosition(orgId, normalizedEmail, effectivePosition);
+  }
 
   if (typeof window !== "undefined") {
     try {
@@ -304,6 +445,7 @@ async function fallbackDirectCreateViaSignUp(
         email: normalizedEmail,
         role: params.role,
         department: params.department,
+        position: effectivePosition || undefined,
         status: "pending",
         expires_at: new Date(Date.now() + 7 * 86400000).toISOString(),
       };
@@ -335,13 +477,44 @@ async function fallbackDirectCreateViaSignUp(
         organisation_name: orgName,
         role: params.role,
         department: params.department,
+        ...(effectivePosition ? { position: effectivePosition } : {}),
         must_change_password: true,
       },
     },
   });
 
   if (signUpErr) {
-    if (/already registered|already exists/i.test(signUpErr.message || "")) {
+    const rawMsg = String(signUpErr.message || "");
+    const rawCode = String((signUpErr as any).code || "");
+    const isAlreadyExists =
+      /already registered|already exists|user_already_exists/i.test(rawMsg) ||
+      /user_already_exists|email_exists/i.test(rawCode);
+
+    if (isAlreadyExists) {
+      const linked = await linkExistingMemberByEmail({
+        organisationId: orgId,
+        email: normalizedEmail,
+        role: params.role,
+        department: params.department,
+        position: effectivePosition || undefined,
+        fullName: effectiveFullName,
+        fallbackRole: params.fallbackRole,
+      });
+      if (linked.success) {
+        return {
+          success: true,
+          directCreated: true,
+          email: normalizedEmail,
+          password,
+          role: params.role,
+          department: params.department,
+          position: effectivePosition || undefined,
+          fullName: effectiveFullName,
+          inviteLink,
+          organisationName: orgName,
+          warning: `${normalizedEmail} already had an account and has now been linked to ${orgName} as ${effectivePosition || params.role.toUpperCase()}. They can sign in with their existing password (or use the invite link to set this new password).`,
+        };
+      }
       return {
         success: false,
         directCreated: false,
@@ -349,19 +522,47 @@ async function fallbackDirectCreateViaSignUp(
         password,
         role: params.role,
         department: params.department,
+        position: effectivePosition || undefined,
         fullName: effectiveFullName,
         inviteLink,
         organisationName: orgName,
-        error: `${normalizedEmail} already has a MachineCare account. Use 'Invite Link' mode to authorize them as ${params.role.toUpperCase()} (or deploy 'invite-team-member' Edge Function to reset their password).`,
+        error: `${normalizedEmail} already has an account. The invite link is saved in Pending Invites below — send them the link to activate ${params.role.toUpperCase()} access.`,
       };
     }
 
-    // Remove unused invite if password was rejected
-    try {
-      await supabase.from("org_invites").delete().eq("token", token);
-    } catch {
-      // ignore cleanup error
+    if (isWeakPasswordAuthError(signUpErr)) {
+      try {
+        await supabase.from("org_invites").delete().eq("token", token);
+      } catch {
+        // ignore cleanup error
+      }
+      return {
+        success: false,
+        directCreated: false,
+        email: normalizedEmail,
+        password,
+        role: params.role,
+        department: params.department,
+        position: effectivePosition || undefined,
+        fullName: effectiveFullName,
+        error: formatSafeErrorMessage(
+          signUpErr,
+          "Supabase Auth rejected this password. Use at least 8 characters with uppercase, lowercase, number, and symbol (avoid common words).",
+        ),
+      };
     }
+
+    // For non-password Auth failures (email rate-limit, confirmation email failure, trigger error, or empty {}),
+    // KEEP the pending org_invites row intact and surface the copyable Invite Link so GM isn't blocked!
+    const statusHint = (signUpErr as any)?.status ? ` (HTTP ${(signUpErr as any).status})` : "";
+    const parsedReason = formatSafeErrorMessage(
+      signUpErr,
+      `Direct signup was blocked by Supabase Auth${statusHint}. Your pending invite link is ready below — share it with ${normalizedEmail} to complete setup.`,
+    );
+    const actionableError =
+      parsedReason.includes("invite link")
+        ? parsedReason
+        : `${parsedReason} The pending invite is saved — you can copy and send the Invite Link below.`;
 
     return {
       success: false,
@@ -370,13 +571,40 @@ async function fallbackDirectCreateViaSignUp(
       password,
       role: params.role,
       department: params.department,
+      position: effectivePosition || undefined,
       fullName: effectiveFullName,
-      error: formatSafeErrorMessage(signUpErr, "Failed to create account with this password."),
+      inviteLink,
+      organisationName: orgName,
+      error: actionableError,
     };
   }
 
   // Supabase returns empty identities array when email is already registered under enumeration protection
   if (signUpData?.user && Array.isArray(signUpData.user.identities) && signUpData.user.identities.length === 0) {
+    const linked = await linkExistingMemberByEmail({
+      organisationId: orgId,
+      email: normalizedEmail,
+      role: params.role,
+      department: params.department,
+      position: effectivePosition || undefined,
+      fullName: effectiveFullName,
+      fallbackRole: params.fallbackRole,
+    });
+    if (linked.success) {
+      return {
+        success: true,
+        directCreated: true,
+        email: normalizedEmail,
+        password,
+        role: params.role,
+        department: params.department,
+        position: effectivePosition || undefined,
+        fullName: effectiveFullName,
+        inviteLink,
+        organisationName: orgName,
+        warning: `${normalizedEmail} already existed and was linked to ${orgName} as ${effectivePosition || params.role.toUpperCase()}.`,
+      };
+    }
     return {
       success: false,
       directCreated: false,
@@ -384,14 +612,18 @@ async function fallbackDirectCreateViaSignUp(
       password,
       role: params.role,
       department: params.department,
+      position: effectivePosition || undefined,
       fullName: effectiveFullName,
       inviteLink,
       organisationName: orgName,
-      error: `${normalizedEmail} already has an account in Supabase Auth. Use 'Invite Link' mode to link them with ${params.role.toUpperCase()} access.`,
+      error: `${normalizedEmail} already has a registered account. Share the saved Invite Link below so they can accept ${params.role.toUpperCase()} access.`,
     };
   }
 
   if (signUpData?.user) {
+    if (effectivePosition) {
+      saveLocalMemberPosition(orgId, signUpData.user.id, effectivePosition);
+    }
     // Also record in local credentials cache as backup for same-browser verification when email confirmation is pending
     if (!signUpData.session && typeof window !== "undefined") {
       try {
@@ -406,6 +638,7 @@ async function fallbackDirectCreateViaSignUp(
           orgName,
           role: params.role,
           department: params.department,
+          position: effectivePosition || undefined,
           token,
           joinedAt: new Date().toISOString(),
         };
@@ -422,6 +655,7 @@ async function fallbackDirectCreateViaSignUp(
       password,
       role: params.role,
       department: params.department,
+      position: effectivePosition || undefined,
       fullName: effectiveFullName,
       inviteLink,
       organisationName: orgName,
@@ -438,6 +672,7 @@ async function fallbackDirectCreateViaSignUp(
     password,
     role: params.role,
     department: params.department,
+    position: effectivePosition || undefined,
     fullName: effectiveFullName,
     inviteLink,
     error: "Failed to provision user account.",
@@ -467,11 +702,13 @@ export async function provisionTeamMemberWithPassword(
   }
 
   const effectiveFullName = params.fullName?.trim() || normalizedEmail.split("@")[0];
+  const effectivePosition = params.position?.trim() || undefined;
   const appOrigin = params.origin || (typeof window !== "undefined" ? window.location.origin : "https://www.machinecare.co.tz");
-  const baseBody = {
+  const baseBody: Record<string, any> = {
     email: normalizedEmail,
     role: params.role,
     department: params.department,
+    ...(effectivePosition ? { position: effectivePosition } : {}),
     full_name: effectiveFullName,
     origin: appOrigin,
     password: pwCheck.trimmed,
@@ -551,6 +788,13 @@ export async function provisionTeamMemberWithPassword(
     };
   }
 
+  if (effectivePosition && data?.user_id) {
+    saveLocalMemberPosition(params.organisationId || "", data.user_id, effectivePosition);
+  }
+  if (effectivePosition && params.organisationId) {
+    saveLocalMemberPosition(params.organisationId, normalizedEmail, effectivePosition);
+  }
+
   return {
     success: true,
     directCreated: true,
@@ -558,10 +802,168 @@ export async function provisionTeamMemberWithPassword(
     password: pwCheck.trimmed,
     role: params.role,
     department: params.department,
+    position: effectivePosition || data.position,
     fullName: effectiveFullName,
     inviteLink: data.inviteLink,
     organisationName: data.organisationName,
   };
+}
+
+export interface UpdateMemberAccessParams {
+  organisationId: string;
+  userId: string;
+  role: Role;
+  fallbackRole?: string;
+  department: string;
+  position?: string | null;
+  email?: string | null;
+  fullName?: string | null;
+}
+
+/**
+ * Updates a team member's Role, Department, and Position / Job Title via Edge Function
+ * with automatic fallback to Postgres RPCs, org_invites sync, and local persistence.
+ */
+export async function updateMemberAccessAndPosition(
+  params: UpdateMemberAccessParams
+): Promise<{ success: boolean; error?: string }> {
+  const cleanPos = params.position !== undefined ? (String(params.position || "").trim() || null) : undefined;
+  const cleanDept = params.department.trim() || "Operations";
+
+  if (cleanPos !== undefined) {
+    saveLocalMemberPosition(params.organisationId, params.userId, cleanPos);
+    if (params.email) {
+      saveLocalMemberPosition(params.organisationId, params.email.trim().toLowerCase(), cleanPos);
+    }
+  }
+
+  // 1. Edge Function (authoritative admin auth metadata + DB update)
+  let edgeUpdated = false;
+  try {
+    const { data: fnData, error: fnErr } = await supabase.functions.invoke("invite-team-member", {
+      body: {
+        action: "update_member_access",
+        user_id: params.userId,
+        role: params.role,
+        effective_role: params.role,
+        department: cleanDept,
+        ...(cleanPos !== undefined ? { position: cleanPos } : {}),
+      },
+    });
+    if (!fnErr && fnData?.success) {
+      edgeUpdated = true;
+    }
+  } catch {
+    // Fallback below handles Postgres RPC & table updates
+  }
+
+  // 2. Try new unified SECURITY DEFINER RPC (handles profiles.position, user_roles, org_invites & auth metadata)
+  let rpcUpdated = false;
+  if (!edgeUpdated) {
+    try {
+      const { data: rpcRes, error: rpcErr } = await (supabase as any).rpc("update_team_member_access", {
+        _user_id: params.userId,
+        _org_id: params.organisationId,
+        _role: params.role,
+        _department: cleanDept,
+        _position: cleanPos ?? null,
+      });
+      if (!rpcErr && rpcRes?.success) {
+        rpcUpdated = true;
+      }
+    } catch {
+      // RPC migration may not be pushed yet; fall through to set_user_role
+    }
+  }
+
+  // 3. Fallback to existing set_user_role RPC if neither Edge Function nor unified RPC succeeded
+  if (!edgeUpdated && !rpcUpdated) {
+    const { error } = await supabase.rpc("set_user_role", {
+      _user_id: params.userId,
+      _org_id: params.organisationId,
+      _role: params.role as any,
+    });
+    if (error) {
+      const isEnumErr = /invalid input value for enum app_role/i.test(error.message || "");
+      if (isEnumErr && params.fallbackRole && (params.role === "hr" || params.role === "accountant")) {
+        const { error: fbErr } = await supabase.rpc("set_user_role", {
+          _user_id: params.userId,
+          _org_id: params.organisationId,
+          _role: params.fallbackRole as any,
+        });
+        if (fbErr) {
+          return { success: false, error: formatSafeErrorMessage(fbErr, "Could not update member role.") };
+        }
+      } else {
+        return { success: false, error: formatSafeErrorMessage(error, "Could not update member role.") };
+      }
+    }
+  }
+
+  // 4. Mirror department & position to profiles (succeeds when editing own profile or after policy update) + org_invites
+  if (!edgeUpdated && !rpcUpdated) {
+    try {
+      const profPatch: Record<string, any> = { department: cleanDept };
+      if (cleanPos !== undefined) profPatch.position = cleanPos;
+      await supabase
+        .from("profiles")
+        .update(profPatch)
+        .eq("id", params.userId)
+        .eq("organisation_id", params.organisationId);
+    } catch {
+      // ignore RLS restriction on other users' profile rows
+    }
+
+    try {
+      const invPatch: Record<string, any> = { department: cleanDept };
+      if (cleanPos !== undefined) invPatch.position = cleanPos;
+      const { error: invErr } = await supabase
+        .from("org_invites")
+        .update(invPatch)
+        .eq("organisation_id", params.organisationId)
+        .eq("accepted_by", params.userId);
+      if (invErr && cleanPos !== undefined && /position/i.test(invErr.message || "")) {
+        await supabase
+          .from("org_invites")
+          .update({ department: cleanDept })
+          .eq("organisation_id", params.organisationId)
+          .eq("accepted_by", params.userId);
+      }
+    } catch {
+      // ignore non-fatal mirror failure
+    }
+  }
+
+  // 5. Sync matching staff/credentials caches in browser so fallback views & HR views match immediately
+  if (typeof window !== "undefined") {
+    try {
+      const workersKey = `mc_staff_workers_${params.organisationId}`;
+      const rawWorkers = localStorage.getItem(workersKey);
+      if (rawWorkers) {
+        const workers = JSON.parse(rawWorkers);
+        if (Array.isArray(workers)) {
+          let touched = false;
+          const updated = workers.map((w: any) => {
+            const matchByEmail =
+              params.email && w?.email && String(w.email).toLowerCase() === params.email.trim().toLowerCase();
+            const matchById = w?.id === params.userId;
+            if (!matchByEmail && !matchById) return w;
+            touched = true;
+            return {
+              ...w,
+              department: cleanDept,
+              designation: cleanPos !== undefined ? cleanPos || w.designation : w.designation,
+            };
+          });
+          if (touched) localStorage.setItem(workersKey, JSON.stringify(updated));
+        }
+      }
+    } catch {
+      // ignore storage sync issues
+    }
+  }
+
+  return { success: true };
 }
 
 function clearLocalInviteAndCredentialCaches(emailsToClear?: string[], orgId?: string): void {
@@ -1147,7 +1549,9 @@ export async function acceptOrgInviteWithPassword(
       // Try accept_org_invite RPC
       try {
         await (supabase as any).rpc("accept_org_invite", { _token: token });
-      } catch {}
+      } catch {
+        // ignore RPC unavailability during fallback
+      }
 
       // Store registered credentials for subsequent Login.tsx logins and role lookups
       try {

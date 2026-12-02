@@ -62,6 +62,7 @@ Deno.serve(async (req) => {
       const requestedRole = String(body.effective_role || body.role || 'technician')
       let dbRole = String(body.role || 'technician')
       const targetDept = body.department || defaultDeptForRole(requestedRole) || 'Operations'
+      const targetPosition = body.position !== undefined ? String(body.position || '').trim() : undefined
 
       if (!targetUserId) {
         return new Response(
@@ -91,12 +92,24 @@ Deno.serve(async (req) => {
         .eq('id', profile.organisation_id)
         .maybeSingle()
 
-      // 1. Update profiles.department
-      await adminClient
+      // 1. Update profiles.department & optional profiles.position (graceful fallback if position column not yet added)
+      const profileUpdate: Record<string, any> = { department: targetDept }
+      if (targetPosition !== undefined) {
+        profileUpdate.position = targetPosition || null
+      }
+      const { error: profUpdateErr } = await adminClient
         .from('profiles')
-        .update({ department: targetDept })
+        .update(profileUpdate)
         .eq('id', targetUserId)
         .eq('organisation_id', profile.organisation_id)
+
+      if (profUpdateErr && targetPosition !== undefined && /position/i.test(profUpdateErr.message || '')) {
+        await adminClient
+          .from('profiles')
+          .update({ department: targetDept })
+          .eq('id', targetUserId)
+          .eq('organisation_id', profile.organisation_id)
+      }
 
       // 2. Update user_roles (with DB enum fallback if 'hr'/'accountant' migration is pending)
       const { error: rErr } = await adminClient.from('user_roles').upsert(
@@ -123,7 +136,7 @@ Deno.serve(async (req) => {
         )
       }
 
-      // 3. Update auth user metadata so future sessions carry authoritative role & department
+      // 3. Update auth user metadata so future sessions carry authoritative role, department & position
       const { data: targetAuthData } = await adminClient.auth.admin.getUserById(targetUserId)
       const targetUser = targetAuthData?.user
       if (targetUser) {
@@ -134,24 +147,45 @@ Deno.serve(async (req) => {
             organisation_name: orgInfo?.name || targetUser.user_metadata?.organisation_name || 'Logistixware',
             role: requestedRole,
             department: targetDept,
+            ...(targetPosition !== undefined ? { position: targetPosition || null } : {}),
           },
         })
 
         // 4. Sync any matching org_invites rows for this member
         if (targetUser.email) {
-          await adminClient
+          const invitePatch: Record<string, any> = { role: dbRole, department: targetDept }
+          if (targetPosition !== undefined) invitePatch.position = targetPosition || null
+          const { error: invSyncErr } = await adminClient
             .from('org_invites')
-            .update({ role: dbRole, department: targetDept })
+            .update(invitePatch)
             .eq('organisation_id', profile.organisation_id)
             .ilike('email', targetUser.email.trim().toLowerCase())
+
+          if (invSyncErr && targetPosition !== undefined && /position/i.test(invSyncErr.message || '')) {
+            await adminClient
+              .from('org_invites')
+              .update({ role: dbRole, department: targetDept })
+              .eq('organisation_id', profile.organisation_id)
+              .ilike('email', targetUser.email.trim().toLowerCase())
+          }
         }
       }
 
-      await adminClient
+      const acceptedPatch: Record<string, any> = { role: dbRole, department: targetDept }
+      if (targetPosition !== undefined) acceptedPatch.position = targetPosition || null
+      const { error: accSyncErr } = await adminClient
         .from('org_invites')
-        .update({ role: dbRole, department: targetDept })
+        .update(acceptedPatch)
         .eq('organisation_id', profile.organisation_id)
         .eq('accepted_by', targetUserId)
+
+      if (accSyncErr && targetPosition !== undefined && /position/i.test(accSyncErr.message || '')) {
+        await adminClient
+          .from('org_invites')
+          .update({ role: dbRole, department: targetDept })
+          .eq('organisation_id', profile.organisation_id)
+          .eq('accepted_by', targetUserId)
+      }
 
       return new Response(
         JSON.stringify({
@@ -159,6 +193,138 @@ Deno.serve(async (req) => {
           user_id: targetUserId,
           role: requestedRole,
           department: targetDept,
+          position: targetPosition ?? null,
+        }),
+        { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      )
+    }
+
+    // Optional action: Link an existing auth user by email into caller's organisation
+    if (body.action === 'link_member_by_email') {
+      const targetEmail = String(body.email || '').trim().toLowerCase()
+      const requestedRole = String(body.effective_role || body.role || 'viewer')
+      let dbRole = String(body.role || 'viewer')
+      const targetDept = body.department || defaultDeptForRole(requestedRole) || 'Operations'
+      const targetPosition = body.position ? String(body.position).trim() : null
+      const targetFullName = body.full_name || body.fullName || null
+
+      if (!targetEmail || !targetEmail.includes('@')) {
+        return new Response(
+          JSON.stringify({ error: 'Valid email is required to link member.' }),
+          { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        )
+      }
+
+      const { data: callerRoles } = await adminClient
+        .from('user_roles')
+        .select('role')
+        .eq('user_id', user.id)
+        .eq('organisation_id', profile.organisation_id)
+
+      const isAuthorized = (callerRoles || []).some((r) => r.role === 'owner' || r.role === 'manager')
+      if (!isAuthorized) {
+        return new Response(
+          JSON.stringify({ error: 'Only owners or managers can link members.' }),
+          { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        )
+      }
+
+      let foundUser: any = null
+      for (let page = 1; page <= 10; page++) {
+        const { data: listData, error: listErr } = await adminClient.auth.admin.listUsers({
+          page,
+          perPage: 1000,
+        })
+        if (listErr) break
+        const users = listData?.users || []
+        const match = users.find((u) => u.email?.toLowerCase() === targetEmail)
+        if (match) {
+          foundUser = match
+          break
+        }
+        if (users.length < 1000) break
+      }
+
+      if (!foundUser) {
+        return new Response(
+          JSON.stringify({ error: `No registered account found for ${targetEmail}` }),
+          { status: 404, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        )
+      }
+
+      const { data: orgInfo } = await adminClient
+        .from('organisations')
+        .select('name')
+        .eq('id', profile.organisation_id)
+        .maybeSingle()
+
+      const effectiveName = targetFullName || foundUser.user_metadata?.full_name || targetEmail.split('@')[0]
+
+      const profileRow: Record<string, any> = {
+        id: foundUser.id,
+        organisation_id: profile.organisation_id,
+        full_name: effectiveName,
+        department: targetDept,
+      }
+      if (targetPosition) profileRow.position = targetPosition
+
+      const { error: upsertProfErr } = await adminClient
+        .from('profiles')
+        .upsert(profileRow, { onConflict: 'id' })
+      if (upsertProfErr && targetPosition && /position/i.test(upsertProfErr.message || '')) {
+        delete profileRow.position
+        await adminClient.from('profiles').upsert(profileRow, { onConflict: 'id' })
+      }
+
+      const { error: rErr } = await adminClient.from('user_roles').upsert(
+        { user_id: foundUser.id, organisation_id: profile.organisation_id, role: dbRole },
+        { onConflict: 'user_id,organisation_id' }
+      )
+      if (
+        rErr &&
+        /invalid input value for enum app_role/i.test(rErr.message || '') &&
+        (dbRole === 'hr' || dbRole === 'accountant')
+      ) {
+        dbRole = 'technician'
+        await adminClient.from('user_roles').upsert(
+          { user_id: foundUser.id, organisation_id: profile.organisation_id, role: dbRole },
+          { onConflict: 'user_id,organisation_id' }
+        )
+      }
+
+      await adminClient.auth.admin.updateUserById(foundUser.id, {
+        user_metadata: {
+          ...(foundUser.user_metadata || {}),
+          organisation_id: profile.organisation_id,
+          organisation_name: orgInfo?.name || 'Logistixware',
+          full_name: effectiveName,
+          role: requestedRole,
+          department: targetDept,
+          ...(targetPosition ? { position: targetPosition } : {}),
+        },
+      })
+
+      await adminClient
+        .from('org_invites')
+        .update({
+          status: 'accepted',
+          accepted_at: new Date().toISOString(),
+          accepted_by: foundUser.id,
+          accepted_by_name: effectiveName,
+          role: dbRole,
+          department: targetDept,
+        })
+        .eq('organisation_id', profile.organisation_id)
+        .ilike('email', targetEmail)
+
+      return new Response(
+        JSON.stringify({
+          success: true,
+          user_id: foundUser.id,
+          email: targetEmail,
+          role: requestedRole,
+          department: targetDept,
+          position: targetPosition,
         }),
         { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
       )
@@ -353,6 +519,7 @@ Deno.serve(async (req) => {
     const requestedRole = body.effective_role || body.role || 'technician'
     let dbRole = body.role || 'technician'
     const department = body.department || defaultDeptForRole(requestedRole) || null
+    const position = body.position ? String(body.position).trim() : null
     const safetyRole = body.safety_role || body.safetyRole || (department === 'safety' ? 'officer' : null)
     const fullName = body.full_name || body.fullName || ''
     const appOrigin = body.origin || 'https://machinecarehub.com'
@@ -386,17 +553,26 @@ Deno.serve(async (req) => {
       .eq('organisation_id', profile.organisation_id)
       .eq('email', normalizedEmail)
 
+    const invitePayload: Record<string, any> = {
+      organisation_id: profile.organisation_id,
+      email: normalizedEmail,
+      role: dbRole,
+      department,
+      safety_role: safetyRole,
+      invited_by: profile.id,
+      token,
+    }
+    if (position) invitePayload.position = position
+
     let { error: insertError } = await adminClient
       .from('org_invites')
-      .insert({
-        organisation_id: profile.organisation_id,
-        email: normalizedEmail,
-        role: dbRole,
-        department,
-        safety_role: safetyRole,
-        invited_by: profile.id,
-        token,
-      })
+      .insert(invitePayload)
+
+    if (insertError && position && /position/i.test(insertError.message || '')) {
+      delete invitePayload.position
+      const retryPos = await adminClient.from('org_invites').insert(invitePayload)
+      insertError = retryPos.error
+    }
 
     if (
       insertError &&
@@ -404,17 +580,10 @@ Deno.serve(async (req) => {
       (dbRole === 'hr' || dbRole === 'accountant')
     ) {
       dbRole = 'technician'
+      invitePayload.role = dbRole
       const retryInsert = await adminClient
         .from('org_invites')
-        .insert({
-          organisation_id: profile.organisation_id,
-          email: normalizedEmail,
-          role: dbRole,
-          department,
-          safety_role: safetyRole,
-          invited_by: profile.id,
-          token,
-        })
+        .insert(invitePayload)
       insertError = retryInsert.error
     }
 
@@ -466,6 +635,7 @@ Deno.serve(async (req) => {
           organisation_name: orgName,
           role: requestedRole,
           department,
+          ...(position ? { position } : {}),
           must_change_password: true,
         },
       })
@@ -495,6 +665,7 @@ Deno.serve(async (req) => {
             organisation_name: orgName,
             role: requestedRole,
             department,
+            ...(position ? { position } : {}),
             must_change_password: true,
           },
         })
@@ -518,16 +689,19 @@ Deno.serve(async (req) => {
         )
       }
 
-      // Link profile
-      await adminClient.from('profiles').upsert(
-        {
-          id: userId,
-          organisation_id: profile.organisation_id,
-          full_name: fullName || normalizedEmail.split('@')[0],
-          department: department || null,
-        },
-        { onConflict: 'id' }
-      )
+      // Link profile (with fallback if position column isn't added yet)
+      const profPayload: Record<string, any> = {
+        id: userId,
+        organisation_id: profile.organisation_id,
+        full_name: fullName || normalizedEmail.split('@')[0],
+        department: department || null,
+      }
+      if (position) profPayload.position = position
+      const { error: profErr } = await adminClient.from('profiles').upsert(profPayload, { onConflict: 'id' })
+      if (profErr && position && /position/i.test(profErr.message || '')) {
+        delete profPayload.position
+        await adminClient.from('profiles').upsert(profPayload, { onConflict: 'id' })
+      }
 
       // Link role (with fallback if DB enum hasn't added hr/accountant yet)
       const { error: roleUpsertErr } = await adminClient.from('user_roles').upsert(
@@ -572,6 +746,7 @@ Deno.serve(async (req) => {
           password: initialPassword,
           role: requestedRole,
           department,
+          position,
           fullName: fullName || normalizedEmail.split('@')[0],
           token,
           inviteLink,
@@ -596,6 +771,7 @@ Deno.serve(async (req) => {
             organisation_id: profile.organisation_id,
             role: requestedRole,
             department,
+            ...(position ? { position } : {}),
             safety_role: safetyRole,
             invited_by: profile.id,
             invite_token: token,
