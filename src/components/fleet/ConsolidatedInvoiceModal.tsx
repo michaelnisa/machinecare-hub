@@ -39,6 +39,7 @@ import { parseCargoMeta, extractCleanCargo } from "@/lib/fleet-metadata";
 import { createConsolidatedFinanceInvoice } from "@/services/financeService";
 import { toast } from "sonner";
 import { useAuth } from "@/contexts/AuthContext";
+import { CustomerSelect } from "@/components/fleet/CustomerSelect";
 
 interface ConsolidatedInvoiceModalProps {
   open: boolean;
@@ -289,23 +290,22 @@ export function ConsolidatedInvoiceModal({
                 <Label htmlFor="custName" className="text-xs">
                   Customer / Corporate Client Name *
                 </Label>
-                <div className="relative">
-                  <Input
-                    id="custName"
-                    placeholder="Enter or pick customer (e.g. Bakhresa Group)"
+                <div className="space-y-2">
+                  <CustomerSelect
                     value={clientName}
-                    onChange={(e) => setClientName(e.target.value)}
-                    required
+                    onChange={(name) => setClientName(name)}
+                    organisation={organisation}
+                    placeholder="Select client or type custom client name..."
                   />
                   {clientsWithTrips.length > 0 && (
-                    <div className="flex flex-wrap gap-1.5 pt-2">
-                      <span className="text-[10px] text-muted-foreground self-center">Quick pick:</span>
-                      {clientsWithTrips.slice(0, 4).map((c) => (
+                    <div className="flex flex-wrap gap-1.5">
+                      <span className="text-[10px] text-muted-foreground self-center">Clients with unbilled trips:</span>
+                      {clientsWithTrips.slice(0, 5).map((c) => (
                         <button
                           key={c.name}
                           type="button"
                           onClick={() => setClientName(c.name)}
-                          className={`text-[10px] px-2 py-0.5 rounded-full border transition-all ${
+                          className={`text-[10px] px-2 py-0.5 rounded-full border transition-all cursor-pointer ${
                             clientName.toLowerCase() === c.name.toLowerCase()
                               ? "bg-primary text-primary-foreground border-primary"
                               : "bg-muted hover:bg-muted/80 text-foreground border-border"

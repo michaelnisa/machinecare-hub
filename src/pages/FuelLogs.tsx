@@ -12,6 +12,7 @@ import { Badge } from "@/components/ui/badge";
 import { toast } from "sonner";
 import { formatDate, formatMoney, formatNumber } from "@/lib/format";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { FuelStationSelect } from "@/components/fleet/FuelStationSelect";
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from "recharts";
 import { format, parseISO } from "date-fns";
 
@@ -535,11 +536,9 @@ function FuelDialog({ open, onOpenChange, machines, trips = [], userId, onSaved 
 
             <div className="space-y-1 sm:col-span-2">
               <Label className="text-xs font-medium">Fuel Station / Vendor</Label>
-              <Input
-                placeholder="e.g. TotalEnergies Kurasini, Puma Mbeya, Oryx Nakonde"
+              <FuelStationSelect
                 value={form.station ?? ""}
-                onChange={(e) => setForm({ ...form, station: e.target.value })}
-                className="h-9 text-xs"
+                onChange={(station) => setForm({ ...form, station })}
               />
             </div>
 

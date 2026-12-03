@@ -357,6 +357,12 @@ export function CorridorExpenseCatalogDialog({
                           {c.borderPost}
                         </div>
 
+                        {c.driverPosho && (
+                          <div className="mt-1 inline-flex items-center rounded bg-emerald-500/10 border border-emerald-500/25 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700 dark:text-emerald-400">
+                            Posho: {c.driverPosho.label}
+                          </div>
+                        )}
+
                         <div className="flex items-center justify-between gap-2 mt-2 pt-2 border-t border-border/40 text-[10.5px]">
                           <span className="text-muted-foreground">
                             {formatTurnaroundDays(c.estimatedRoundtripHours)} RT
@@ -400,6 +406,11 @@ export function CorridorExpenseCatalogDialog({
                             {formatTurnaroundDays(currentCorridor.estimatedRoundtripHours)}
                           </strong>
                         </span>
+                        {currentCorridor.driverPosho && (
+                          <span className="inline-flex items-center gap-1 rounded-md bg-emerald-500/10 border border-emerald-500/30 px-2 py-0.5 font-bold text-emerald-700 dark:text-emerald-400">
+                            Driver Posho: {currentCorridor.driverPosho.label}
+                          </span>
+                        )}
                       </div>
                       <p className="text-xs text-muted-foreground line-clamp-2 leading-relaxed">
                         {currentCorridor.description}

@@ -7,48 +7,90 @@ import {
 } from "../services/crossBorderCorridors";
 import { parseCargoMeta, extractCleanCargo } from "../lib/fleet-metadata";
 
-describe("Cross-Border Southern & Eastern Transit Corridors", () => {
-  it("includes the Great North-South Corridor across Zambia, Zimbabwe & South Africa", () => {
-    const corridor = CROSS_BORDER_CORRIDORS.find((c) => c.id === "north_south_zambia_zim_sa");
-    expect(corridor).toBeDefined();
-    expect(corridor?.name).toContain("Zambia, Zimbabwe & South Africa");
-    expect(corridor?.borderPost).toContain("Tunduma/Nakonde");
-    expect(corridor?.borderPost).toContain("Beitbridge");
-    
-    // Check specific statutory expense items with native currencies
-    const zambianToll = corridor?.expenses.find((e) => e.title.includes("Zambia Road Toll"));
-    expect(zambianToll).toBeDefined();
-    expect(zambianToll?.localCurrency).toBe("ZMW");
-    expect(zambianToll?.defaultAmountLocal).toBeGreaterThan(0);
+describe("Cross-Border Transit Corridors, Driver Posho, Clients & Fuel Stations", () => {
+  it("contains ONLY the custom configured cross-border corridors with exact checkpoints and Driver Posho", () => {
+    expect(CROSS_BORDER_CORRIDORS).toHaveLength(10);
 
-    const zimTransit = corridor?.expenses.find((e) => e.title.includes("ZIMRA Foreign Heavy Vehicle"));
-    expect(zimTransit).toBeDefined();
-    expect(zimTransit?.defaultAmountUsd).toBeGreaterThan(0);
+    const congo = CROSS_BORDER_CORRIDORS.find((c) => c.id === "dar_congo_lubumbashi");
+    expect(congo).toBeDefined();
+    expect(congo?.borderPost).toContain("Tunduma");
+    expect(congo?.borderPost).toContain("Kasumbalesa");
+    expect(congo?.borderPost).toContain("Wiski");
+    expect(congo?.borderPost).toContain("Kanyaka");
+    expect(congo?.borderPost).toContain("Lubumbashi");
+    expect(congo?.driverPosho?.tzs).toBe(1000000);
 
-    const saTransit = corridor?.expenses.find((e) => e.title.includes("SA SARS Customs"));
-    expect(saTransit).toBeDefined();
-    expect(saTransit?.localCurrency).toBe("ZAR");
+    const zmUg = CROSS_BORDER_CORRIDORS.find((c) => c.id === "zambia_uganda_kampala");
+    expect(zmUg).toBeDefined();
+    expect(zmUg?.borderPost).toContain("Nakonde");
+    expect(zmUg?.borderPost).toContain("Mtukula");
+    expect(zmUg?.borderPost).toContain("Kampala");
+    expect(zmUg?.driverPosho?.tzs).toBe(1000000);
+
+    const swaziland = CROSS_BORDER_CORRIDORS.find((c) => c.id === "dar_swaziland_oshoek");
+    expect(swaziland).toBeDefined();
+    expect(swaziland?.borderPost).toContain("Tunduma");
+    expect(swaziland?.borderPost).toContain("Kazungula");
+    expect(swaziland?.borderPost).toContain("Martins Drift");
+    expect(swaziland?.borderPost).toContain("Oshoek");
+
+    const sa = CROSS_BORDER_CORRIDORS.find((c) => c.id === "dar_south_africa");
+    expect(sa).toBeDefined();
+    expect(sa?.borderPost).toContain("Tunduma");
+    expect(sa?.borderPost).toContain("Kazungula");
+    expect(sa?.borderPost).toContain("Martins Drift");
+    expect(sa?.driverPosho?.tzs).toBe(300000);
+    expect(sa?.driverPosho?.usd).toBe(500);
+
+    const mombasa = CROSS_BORDER_CORRIDORS.find((c) => c.id === "dar_mombasa_horohoro");
+    expect(mombasa?.borderPost).toContain("Horohoro");
+    expect(mombasa?.driverPosho?.tzs).toBe(700000);
+
+    const malawi = CROSS_BORDER_CORRIDORS.find((c) => c.id === "dar_malawi_kasumulo");
+    expect(malawi?.borderPost).toContain("Kasumulo");
+    expect(malawi?.driverPosho?.tzs).toBe(700000);
+
+    const lilongwe = CROSS_BORDER_CORRIDORS.find((c) => c.id === "dar_malawi_lilongwe");
+    expect(lilongwe?.borderPost).toContain("Kasumulo");
+    expect(lilongwe?.borderPost).toContain("Lilongwe");
+    expect(lilongwe?.driverPosho?.tzs).toBe(700000);
+
+    const blantyre = CROSS_BORDER_CORRIDORS.find((c) => c.id === "dar_malawi_blantyre");
+    expect(blantyre?.borderPost).toContain("Kasumulo");
+    expect(blantyre?.borderPost).toContain("Blantyre");
+    expect(blantyre?.driverPosho?.tzs).toBe(800000);
+
+    const zmRw = CROSS_BORDER_CORRIDORS.find((c) => c.id === "zambia_rwanda_rusumo");
+    expect(zmRw?.borderPost).toContain("Nakonde");
+    expect(zmRw?.borderPost).toContain("Rusumo");
+    expect(zmRw?.driverPosho?.tzs).toBe(1000000);
+
+    const zmDar = CROSS_BORDER_CORRIDORS.find((c) => c.id === "zambia_dar_es_salaam");
+    expect(zmDar?.driverPosho?.tzs).toBe(450000);
   });
 
-  it("includes the Botswana & Southern Quadripoint Corridor with Kazungula Bridge", () => {
-    const corridor = CROSS_BORDER_CORRIDORS.find((c) => c.id === "botswana_kazungula_groblersbrug");
-    expect(corridor).toBeDefined();
-    expect(corridor?.name).toContain("Kazungula Bridge");
-    
-    const kazungula = corridor?.expenses.find((e) => e.title.includes("Kazungula Bridge"));
-    expect(kazungula).toBeDefined();
-    expect(kazungula?.localCurrency).toBe("BWP");
-    expect(kazungula?.defaultAmountLocal).toBeGreaterThan(0);
-  });
+  it("exposes all 8 official Logistixware clients and 4 default fuel stations", async () => {
+    const { getRegisteredCustomers, DEFAULT_FUEL_STATIONS } = await import("../services/customerService");
+    const logistixClients = getRegisteredCustomers({
+      id: "df6b0c4b-e56b-4694-838a-0381eb480043",
+      name: "LOGISTIXWARE",
+    }).map((c) => c.name);
 
-  it("includes Zimbabwe Chirundu Direct and Malawi-Mozambique corridors", () => {
-    const zimDirect = CROSS_BORDER_CORRIDORS.find((c) => c.id === "zimbabwe_direct_chirundu");
-    expect(zimDirect).toBeDefined();
-    expect(zimDirect?.borderPost).toContain("Chirundu OSBP");
+    expect(logistixClients).toContain("BONITE BOTTLERS");
+    expect(logistixClients).toContain("ROUND THE WORLD SHIPPING AND LOGISTIC LLC FZ");
+    expect(logistixClients).toContain("HONEST");
+    expect(logistixClients).toContain("COCACOLA KWANZA");
+    expect(logistixClients).toContain("INTER TZ");
+    expect(logistixClients).toContain("PROTEAS");
+    expect(logistixClients).toContain("ASAS FUEL");
+    expect(logistixClients).toContain("OLYMPIC FUEL");
 
-    const malawiMoz = CROSS_BORDER_CORRIDORS.find((c) => c.id === "malawi_mozambique_songwe");
-    expect(malawiMoz).toBeDefined();
-    expect(malawiMoz?.borderPost).toContain("Songwe OSBP");
+    expect(Array.from(DEFAULT_FUEL_STATIONS)).toEqual([
+      "ASAS FUEL",
+      "OLYMPIC FUEL",
+      "LAKE OIL",
+      "TOTAL ENERGY",
+    ]);
   });
 });
 

@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { useI18n } from "@/i18n/I18nProvider";
 import { toast } from "sonner";
 import { Fuel, Truck } from "lucide-react";
+import { FuelStationSelect } from "@/components/fleet/FuelStationSelect";
 
 interface Props {
   open: boolean;
@@ -289,15 +290,14 @@ export function QuickFuelDialog({ open, onOpenChange, machineId, onSaved }: Prop
               </select>
             </Field>
 
-            <Field label={t.station}>
-              <input
-                type="text"
-                value={form.station ?? ""}
-                onChange={(e) => setForm({ ...form, station: e.target.value })}
-                className="h-9 w-full rounded-md border border-input bg-background px-2.5 text-xs"
-                placeholder="Puma, Total, Oryx..."
-              />
-            </Field>
+            <div className="col-span-2">
+              <Field label={t.station}>
+                <FuelStationSelect
+                  value={form.station ?? ""}
+                  onChange={(station) => setForm({ ...form, station })}
+                />
+              </Field>
+            </div>
           </div>
 
           <Button type="submit" className="h-10 w-full mt-2 text-xs font-semibold gap-1.5" disabled={busy}>

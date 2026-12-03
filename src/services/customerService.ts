@@ -1,18 +1,28 @@
 import { pushOrgSharedStoreKey } from "@/services/orgCloudSyncService";
 
 /**
- * MachineCare Hub - Registered Customer & Consignor Directory Service
- * 
- * Manages official client accounts with organization isolation.
- * Registered customers:
- * - BONITE BOTTLES
- * - ROUND THE WORLD SHIPPING AND LOGISTIC LLC FZ/EMROLE FREIGHT ERVICES LTD
+ * MachineCare Hub - Registered Customer Directory Service
+ *
+ * Manages official client accounts and preferred fuel stations with organization isolation.
+ * Official registered clients:
+ * - BONITE BOTTLERS
+ * - ROUND THE WORLD SHIPPING AND LOGISTIC LLC FZ
  * - HONEST
  * - COCACOLA KWANZA
+ * - INTER TZ
  * - PROTEAS
  * - ASAS FUEL
  * - OLYMPIC FUEL
  */
+
+export const DEFAULT_FUEL_STATIONS = [
+  "ASAS FUEL",
+  "OLYMPIC FUEL",
+  "LAKE OIL",
+  "TOTAL ENERGY",
+] as const;
+
+export type DefaultFuelStation = (typeof DEFAULT_FUEL_STATIONS)[number];
 
 export interface RegisteredCustomer {
   id: string;
@@ -30,17 +40,17 @@ export interface RegisteredCustomer {
 
 export const LOGISTIXWARE_CUSTOMERS: RegisteredCustomer[] = [
   {
-    id: "cust_bonite",
-    name: "BONITE BOTTLES",
-    shortName: "Bonite Bottles",
+    id: "cust_bonite_bottlers",
+    name: "BONITE BOTTLERS",
+    shortName: "Bonite Bottlers",
     industryCategory: "Beverage & Bottling (Coca-Cola / Kilimanjaro)",
-    defaultCargo: "Bottled Mineral Water / Beverage Consignment (Bonite Bottles)",
+    defaultCargo: "Bottled Mineral Water & Beverage Consignment",
     defaultPaymentTerms: "Within 30 Days (Direct Bank Transfer / EFT)",
   },
   {
-    id: "cust_rtw_emrole",
-    name: "ROUND THE WORLD SHIPPING AND LOGISTIC LLC FZ/EMROLE FREIGHT ERVICES LTD",
-    shortName: "Round The World / Emrole Freight",
+    id: "cust_rtw_shipping",
+    name: "ROUND THE WORLD SHIPPING AND LOGISTIC LLC FZ",
+    shortName: "Round The World Shipping",
     industryCategory: "International Shipping, Clearing & Forwarding",
     defaultCargo: "Transit Containerized Cargo / Freight Forwarding",
     defaultPaymentTerms: "Upon Delivery & Offloading",
@@ -48,7 +58,7 @@ export const LOGISTIXWARE_CUSTOMERS: RegisteredCustomer[] = [
   {
     id: "cust_honest",
     name: "HONEST",
-    shortName: "Honest Logistics",
+    shortName: "Honest",
     industryCategory: "Commercial Distribution & Haulage",
     defaultCargo: "Commercial Goods & General Merchandise Haulage",
     defaultPaymentTerms: "Upon Delivery & Offloading",
@@ -62,9 +72,17 @@ export const LOGISTIXWARE_CUSTOMERS: RegisteredCustomer[] = [
     defaultPaymentTerms: "Within 15 Days (Direct Bank Transfer)",
   },
   {
+    id: "cust_inter_tz",
+    name: "INTER TZ",
+    shortName: "Inter TZ",
+    industryCategory: "Cross-Border Freight & Regional Transit",
+    defaultCargo: "General Cross-Border Commercial Freight",
+    defaultPaymentTerms: "Upon Delivery & Offloading",
+  },
+  {
     id: "cust_proteas",
     name: "PROTEAS",
-    shortName: "Proteas Logistics",
+    shortName: "Proteas",
     industryCategory: "Commercial Cargo & Logistics",
     defaultCargo: "Commercial Cargo / Bulk Consignment",
     defaultPaymentTerms: "Upon Delivery & Offloading",
@@ -74,7 +92,7 @@ export const LOGISTIXWARE_CUSTOMERS: RegisteredCustomer[] = [
     name: "ASAS FUEL",
     shortName: "ASAS Fuel",
     industryCategory: "Bulk Petroleum & Fuel Haulage",
-    defaultCargo: "40,000 Litres Bulk Petroleum Diesel (AGO)",
+    defaultCargo: "Bulk Petroleum Diesel (AGO)",
     defaultPaymentTerms: "Upon Delivery & Offloading / Lipa Namba",
     isFuelCarrier: true,
   },
@@ -163,17 +181,22 @@ export function isLogistixwareAccount(org?: { id?: string | null; name?: string 
 }
 
 /**
- * Retrieves all registered customers (standard + custom) for dropdowns and filter pills.
- * For Logistixware accounts, mock customers are excluded, showing only real registered clients.
+ * Retrieves all registered customers (official presets + user-added custom clients)
+ * deduplicated by normalized name so every account (including Logistixware) can pick directly.
  */
 export function getRegisteredCustomers(
-  org?: { id?: string | null; name?: string | null } | null
+  _org?: { id?: string | null; name?: string | null } | null
 ): RegisteredCustomer[] {
   const custom = getCustomCustomers();
-  if (isLogistixwareAccount(org)) {
-    return custom;
+  const seen = new Set<string>();
+  const combined: RegisteredCustomer[] = [];
+  for (const item of [...LOGISTIXWARE_CUSTOMERS, ...custom]) {
+    const key = String(item?.name || "").trim().toLowerCase();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    combined.push(item);
   }
-  return [...LOGISTIXWARE_CUSTOMERS, ...custom];
+  return combined;
 }
 
 /**

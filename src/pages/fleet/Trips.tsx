@@ -1763,14 +1763,20 @@ export function TripFormDialog({
   const applyCorridor = (c: CrossBorderCorridor) => {
     setCorridorId(c.id);
     const estDays = Math.max(1, Math.round(Number(c.estimatedRoundtripHours || 48) / 24));
+    const poshoTzs = c.driverPosho?.tzs || 0;
+    const poshoUsd = c.driverPosho?.usd || 0;
+    const totalPoshoTzs = poshoTzs + Math.round(poshoUsd * exchangeRate);
     setForm((prev) => ({
       ...prev,
       origin: c.defaultOrigin,
       destination: c.defaultDestination,
       roundtrip_days_est: String(estDays),
-      route_notes: `${c.description} (Primary Border: ${c.borderPost})`,
+      route_notes: `Via: ${c.borderPost}`,
       purpose: prev.purpose || `Transit Run: ${c.name}`,
       safari_float_posho_days: String(estDays),
+      safari_float_posho_daily_rate:
+        totalPoshoTzs > 0 ? String(Math.round(totalPoshoTzs / estDays)) : prev.safari_float_posho_daily_rate,
+      safari_float_notes: c.driverPosho ? `Driver Posho: ${c.driverPosho.label}` : prev.safari_float_notes,
     }));
 
     if (!isEditing) {
@@ -1783,7 +1789,7 @@ export function TripFormDialog({
         localCurrency: e.localCurrency,
         defaultAmountLocal: e.defaultAmountLocal,
         countryStage: e.countryStage,
-        selected: true,
+        selected: e.isRequired,
         isRequired: e.isRequired,
         notes: e.notes,
       }));
@@ -1982,19 +1988,28 @@ export function TripFormDialog({
       estReturnAt = new Date(baseTime + estHours * 3600 * 1000).toISOString();
     }
 
-    const cleanNewExpensesPayload = activeSelectedExpenses.map((exp) => ({
-      id: exp.id,
-      title: exp.title.trim() || "Trip Expense",
-      category: exp.category,
-      amountUsd: exp.amountUsd,
-      amountTzs: exp.amountTzs,
-      amount: currencyMode === "USD" ? exp.amountUsd : exp.amountTzs,
-      currency: currencyMode,
-      localCurrency: exp.localCurrency || null,
-      defaultAmountLocal: exp.defaultAmountLocal || null,
-      countryStage: exp.countryStage || null,
-      notes: exp.notes || null,
-    }));
+    const cleanNewExpensesPayload = activeSelectedExpenses.map((exp) => {
+      const isPoshoNativeTzs = exp.countryStage === "Driver Posho" && exp.localCurrency === "TZS";
+      const isPoshoNativeUsd = exp.countryStage === "Driver Posho" && exp.localCurrency === "USD";
+      const itemCurrency: "USD" | "TZS" = isPoshoNativeTzs
+        ? "TZS"
+        : isPoshoNativeUsd
+        ? "USD"
+        : currencyMode;
+      return {
+        id: exp.id,
+        title: exp.title.trim() || "Trip Expense",
+        category: exp.category,
+        amountUsd: exp.amountUsd,
+        amountTzs: exp.amountTzs,
+        amount: itemCurrency === "USD" ? exp.amountUsd : exp.amountTzs,
+        currency: itemCurrency,
+        localCurrency: exp.localCurrency || null,
+        defaultAmountLocal: exp.defaultAmountLocal || null,
+        countryStage: exp.countryStage || null,
+        notes: exp.notes || null,
+      };
+    });
 
     const billingAmountNum = form.client_billing_amount.trim() ? Number(form.client_billing_amount) : null;
     const taxPercentNum = form.tax_percent.trim() ? Number(form.tax_percent) : 0;
@@ -2100,7 +2115,7 @@ export function TripFormDialog({
           expense_type: exp.category,
           title: exp.title,
           amount: exp.amount,
-          currency: currencyMode,
+          currency: exp.currency || currencyMode,
           notes: exp.notes || (isFinanceEditor ? "Added by Finance Department" : "Added during trip edit"),
           occurred_at: now.toISOString(),
           created_by: user?.id ?? null,
@@ -2160,7 +2175,7 @@ export function TripFormDialog({
         expense_type: exp.category,
         title: exp.title,
         amount: exp.amount,
-        currency: currencyMode,
+        currency: exp.currency || currencyMode,
         notes: exp.notes
           ? `${exp.notes}${selectedCorridor ? ` · [${selectedCorridor.name}]` : ""}`
           : selectedCorridor
@@ -2431,7 +2446,7 @@ export function TripFormDialog({
                       <SelectItem value="custom">Custom / Domestic Route (No template)</SelectItem>
                       {allCorridors.map((c) => (
                         <SelectItem key={c.id} value={c.id}>
-                          {c.name} ({c.expenses.length} statutory fees)
+                          {c.name} {c.driverPosho ? `· Posho: ${c.driverPosho.label}` : `(${c.expenses.length} fees)`}
                         </SelectItem>
                       ))}
                       <SelectItem value="__create_new__" className="text-xs text-primary font-bold border-t border-border mt-1">
@@ -2440,10 +2455,37 @@ export function TripFormDialog({
                     </SelectContent>
                   </Select>
                   {selectedCorridor && (
-                    <div className="text-[11px] text-muted-foreground flex flex-wrap items-center gap-2 pt-0.5">
-                      <span>Border Post: <strong className="text-foreground">{selectedCorridor.borderPost}</strong></span>
-                      <span>·</span>
-                      <span>Est. Turnaround: <strong className="text-foreground">{formatTurnaroundDays(selectedCorridor.estimatedRoundtripHours)}</strong></span>
+                    <div className="rounded-lg border border-primary/20 bg-primary/5 px-3 py-2 text-[11px] space-y-1">
+                      <div className="flex flex-wrap items-center gap-2 text-muted-foreground">
+                        <span>Route Pass: <strong className="text-foreground">{selectedCorridor.borderPost}</strong></span>
+                        <span>·</span>
+                        <span>Est. Turnaround: <strong className="text-foreground">{formatTurnaroundDays(selectedCorridor.estimatedRoundtripHours)}</strong></span>
+                      </div>
+                      {selectedCorridor.driverPosho && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                          <span className="inline-flex items-center gap-1.5 font-bold text-emerald-700 dark:text-emerald-400">
+                            <Wallet className="h-3.5 w-3.5" />
+                            Driver Posho: {selectedCorridor.driverPosho.label}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const posho = selectedCorridor.driverPosho!;
+                              const totalTzs = posho.tzs + Math.round((posho.usd || 0) * exchangeRate);
+                              setForm((prev) => ({
+                                ...prev,
+                                enable_safari_float: true,
+                                safari_float_currency: "TZS",
+                                safari_float_amount: String(totalTzs),
+                                safari_float_notes: `Driver Posho (${selectedCorridor.name}): ${posho.label}`,
+                              }));
+                            }}
+                            className="text-[11px] font-semibold text-primary hover:underline cursor-pointer"
+                          >
+                            Apply to Safari Float →
+                          </button>
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
