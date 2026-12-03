@@ -1,0 +1,217 @@
+import { supabase } from "@/integrations/supabase/client";
+import { syncHrDataFromCloud } from "@/services/hrService";
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+let activeSyncOrgId: string | null = null;
+
+export function setActiveCloudSyncOrgId(orgId?: string | null): void {
+  activeSyncOrgId = orgId && UUID_RE.test(orgId.trim()) ? orgId.trim() : null;
+}
+
+export function getActiveCloudSyncOrgId(): string | null {
+  return activeSyncOrgId;
+}
+
+function isUuid(val?: string | null): val is string {
+  return Boolean(val && UUID_RE.test(val.trim()));
+}
+
+function isNonEmptyPayload(val: unknown): boolean {
+  if (val === null || val === undefined) return false;
+  if (Array.isArray(val)) return val.length > 0;
+  if (typeof val === "object") return Object.keys(val as Record<string, unknown>).length > 0;
+  return true;
+}
+
+/**
+ * Persists a single organisation-scoped dataset to public.org_shared_store so
+ * GM and every invited member (HR, Finance, Dispatch, Workshop, Stores, Safety)
+ * see identical live data across browsers and devices.
+ */
+export function pushOrgSharedStoreKey(
+  orgId: string | null | undefined,
+  storeKey: string,
+  payload: unknown,
+): void {
+  const targetOrgId = isUuid(orgId) ? orgId : activeSyncOrgId;
+  if (!targetOrgId || !storeKey) return;
+
+  (supabase as any)
+    .from("org_shared_store")
+    .upsert(
+      {
+        organisation_id: targetOrgId,
+        store_key: storeKey,
+        payload,
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: "organisation_id,store_key" },
+    )
+    .then(({ error }: any) => {
+      if (error) {
+        console.warn(`org_shared_store upsert (${storeKey}) notice:`, error.message);
+      }
+    })
+    .catch((err: any) => {
+      console.warn(`org_shared_store upsert (${storeKey}) notice:`, err);
+    });
+}
+
+interface StoreBinding {
+  storeKey: string;
+  localKey: string;
+}
+
+function getStandardBindings(orgId: string): StoreBinding[] {
+  return [
+    { storeKey: "fleet_approvals", localKey: `mc_fleet_approvals_${orgId}` },
+    { storeKey: "custom_customers", localKey: "machinecare_custom_customers_v1" },
+    { storeKey: "smart_parts_catalog", localKey: `smart_parts_catalog_${orgId}` },
+    { storeKey: "smart_parts_issuance", localKey: `smart_parts_issuance_${orgId}` },
+    { storeKey: "driver_complaints", localKey: `machinecare_driver_complaints_${orgId}` },
+    { storeKey: "custom_corridors", localKey: "fleet_custom_corridors_v1" },
+    { storeKey: "company_budgets", localKey: `company_budgets_${orgId}` },
+    { storeKey: "staff_workers_cache", localKey: `mc_staff_workers_${orgId}` },
+    { storeKey: "staff_overtime_cache", localKey: `mc_staff_overtime_${orgId}` },
+    { storeKey: "bank_settings", localKey: "fleet_corridor_bank_settings" },
+    { storeKey: "receipt_payment_settings", localKey: "trip_receipt_payment_settings" },
+  ];
+}
+
+function resolveDynamicLocalKey(orgId: string, storeKey: string): string | null {
+  if (storeKey.startsWith("daily_budget:")) {
+    return `mc_daily_budget_${orgId}_${storeKey.slice("daily_budget:".length)}`;
+  }
+  if (storeKey.startsWith("payroll_deductions:")) {
+    return `mc_payroll_deductions_${orgId}_${storeKey.slice("payroll_deductions:".length)}`;
+  }
+  return null;
+}
+
+/**
+ * Full-account cloud synchronization run automatically in AppLayout on login,
+ * focus, and Realtime changes.
+ *
+ * - Syncs all 5 HR datasets via public.hr_records (syncHrDataFromCloud)
+ * - Syncs all org-scoped operational stores via public.org_shared_store
+ * - When cloud has data, hydrates localStorage so invited accounts see GM's exact data
+ * - When cloud is empty for a key and the current browser has real data (e.g. GM's browser),
+ *   automatically uploads it to cloud so every team member immediately receives it.
+ */
+export async function syncAllOrgDataFromCloud(orgId: string): Promise<boolean> {
+  if (typeof window === "undefined" || !isUuid(orgId)) return false;
+  setActiveCloudSyncOrgId(orgId);
+
+  try {
+    // 1. Sync HR cloud records in parallel with org_shared_store
+    const hrSyncPromise = syncHrDataFromCloud(orgId).catch(() => false);
+    const storePromise = (supabase as any)
+      .from("org_shared_store")
+      .select("store_key, payload, updated_at")
+      .eq("organisation_id", orgId);
+
+    const [, storeRes] = await Promise.all([hrSyncPromise, storePromise]);
+    if (storeRes?.error || !Array.isArray(storeRes?.data)) {
+      return false;
+    }
+
+    const cloudMap = new Map<string, unknown>();
+    for (const row of storeRes.data) {
+      if (row?.store_key) {
+        cloudMap.set(String(row.store_key), row.payload);
+      }
+    }
+
+    const bindings = getStandardBindings(orgId);
+    const localKeyToStoreKey = new Map<string, string>();
+    for (const b of bindings) {
+      localKeyToStoreKey.set(b.localKey, b.storeKey);
+    }
+
+    // Include dynamic monthly budget and payroll deduction keys present locally
+    const dailyPrefix = `mc_daily_budget_${orgId}_`;
+    const deductPrefix = `mc_payroll_deductions_${orgId}_`;
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (!k) continue;
+      if (k.startsWith(dailyPrefix)) {
+        const suffix = k.slice(dailyPrefix.length);
+        const sk = `daily_budget:${suffix}`;
+        if (!localKeyToStoreKey.has(k)) {
+          bindings.push({ storeKey: sk, localKey: k });
+          localKeyToStoreKey.set(k, sk);
+        }
+      } else if (k.startsWith(deductPrefix)) {
+        const suffix = k.slice(deductPrefix.length);
+        const sk = `payroll_deductions:${suffix}`;
+        if (!localKeyToStoreKey.has(k)) {
+          bindings.push({ storeKey: sk, localKey: k });
+          localKeyToStoreKey.set(k, sk);
+        }
+      }
+    }
+
+    // Also hydrate any dynamic keys present in cloud that aren't in localStorage yet
+    for (const [sk] of cloudMap.entries()) {
+      const dynLocal = resolveDynamicLocalKey(orgId, sk);
+      if (dynLocal && !localKeyToStoreKey.has(dynLocal)) {
+        bindings.push({ storeKey: sk, localKey: dynLocal });
+        localKeyToStoreKey.set(dynLocal, sk);
+      }
+    }
+
+    const toUpload: { organisation_id: string; store_key: string; payload: unknown; updated_at: string }[] = [];
+
+    for (const { storeKey, localKey } of bindings) {
+      const hasCloud = cloudMap.has(storeKey);
+      const cloudVal = cloudMap.get(storeKey);
+
+      if (hasCloud && isNonEmptyPayload(cloudVal)) {
+        try {
+          localStorage.setItem(localKey, JSON.stringify(cloudVal));
+        } catch {
+          // ignore storage quota errors
+        }
+      } else {
+        // Cloud is missing/empty — if local browser already has real data, upload it to share with all members
+        try {
+          const rawLocal = localStorage.getItem(localKey);
+          if (rawLocal) {
+            const parsed = JSON.parse(rawLocal);
+            if (isNonEmptyPayload(parsed)) {
+              toUpload.push({
+                organisation_id: orgId,
+                store_key: storeKey,
+                payload: parsed,
+                updated_at: new Date().toISOString(),
+              });
+            }
+          }
+        } catch {
+          // ignore malformed local JSON
+        }
+      }
+    }
+
+    if (toUpload.length > 0) {
+      await (supabase as any)
+        .from("org_shared_store")
+        .upsert(toUpload, { onConflict: "organisation_id,store_key" });
+    }
+
+    // Notify listening pages to re-read synced data
+    try {
+      window.dispatchEvent(new CustomEvent("mc_org_data_synced", { detail: { orgId } }));
+      window.dispatchEvent(new CustomEvent("mc_hr_updated"));
+      window.dispatchEvent(new CustomEvent("mc_customers_updated"));
+    } catch {
+      // ignore event dispatch errors
+    }
+
+    return true;
+  } catch (err) {
+    console.warn("syncAllOrgDataFromCloud notice:", err);
+    return false;
+  }
+}

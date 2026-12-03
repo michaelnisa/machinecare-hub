@@ -14,11 +14,13 @@ import { TechnicianQrModal } from "@/components/TechnicianQrModal";
 import { PlatformAdminOrgSwitcher } from "@/components/admin/PlatformAdminOrgSwitcher";
 import { isEnterpriseFleet } from "@/lib/fleetTiers";
 import { isLogistixwareAccount, purgeLogistixwareMockData } from "@/services/customerService";
+import { syncAllOrgDataFromCloud } from "@/services/orgCloudSyncService";
+import { supabase } from "@/integrations/supabase/client";
 import { ForcePasswordChangeModal } from "@/components/auth/ForcePasswordChangeModal";
 import { CompanyBrandLogo } from "@/components/CompanyBrandLogo";
 
 export default function AppLayout() {
-  const { user, loading, organisation } = useAuth();
+  const { user, profile, loading, organisation, refresh } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -26,6 +28,7 @@ export default function AppLayout() {
   const [qrOpen, setQrOpen] = useState(false);
 
   const isAdmin = isPlatformAdmin(user?.email);
+  const activeOrgId = organisation?.id || profile?.organisation_id || "";
   const companyDisplayName =
     (organisation?.name && organisation.name !== "MachineCare" && organisation.name !== "My Company")
       ? organisation.name
@@ -40,6 +43,70 @@ export default function AppLayout() {
     }
   }, [organisation]);
 
+  // Unified full-account cloud sync: automatically syncs ALL org data (HR, payroll, budgets,
+  // approvals, customers, spares, complaints, settings) between GM and every invited account.
+  useEffect(() => {
+    if (!activeOrgId || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(activeOrgId)) {
+      return;
+    }
+    void syncAllOrgDataFromCloud(activeOrgId);
+
+    const handleFocus = () => {
+      void syncAllOrgDataFromCloud(activeOrgId);
+    };
+    window.addEventListener("focus", handleFocus);
+
+    let channel: any = null;
+    try {
+      channel = supabase
+        .channel(`org-shared-sync-${activeOrgId}`)
+        .on(
+          "postgres_changes",
+          {
+            event: "*",
+            schema: "public",
+            table: "org_shared_store",
+            filter: `organisation_id=eq.${activeOrgId}`,
+          },
+          () => {
+            void syncAllOrgDataFromCloud(activeOrgId);
+          },
+        )
+        .on(
+          "postgres_changes",
+          {
+            event: "*",
+            schema: "public",
+            table: "hr_records",
+            filter: `organisation_id=eq.${activeOrgId}`,
+          },
+          () => {
+            void syncAllOrgDataFromCloud(activeOrgId);
+          },
+        )
+        .subscribe();
+    } catch {
+      // non-fatal if realtime is unavailable
+    }
+
+    return () => {
+      window.removeEventListener("focus", handleFocus);
+      if (channel) {
+        supabase.removeChannel(channel);
+      }
+    };
+  }, [activeOrgId]);
+
+  // Safety retry if user is authenticated but profile hasn't hydrated yet
+  useEffect(() => {
+    if (!loading && user && !profile) {
+      const timer = setTimeout(() => {
+        void refresh();
+      }, 600);
+      return () => clearTimeout(timer);
+    }
+  }, [loading, user, profile, refresh]);
+
   useEffect(() => {
     if (!loading && !user) {
       navigate("/login", { replace: true });
@@ -48,7 +115,7 @@ export default function AppLayout() {
 
   useEffect(() => setMobileOpen(false), [location.pathname]);
 
-  if (loading || !user) return <PageLoader />;
+  if (loading || !user || !profile) return <PageLoader />;
 
   return (
     <div className="flex min-h-screen w-full bg-background">

@@ -22,7 +22,7 @@ const schema = z.object({
 type FormValues = z.infer<typeof schema>;
 
 export default function Login() {
-  const { user, refresh } = useAuth();
+  const { user, profile, loading: authLoading, refresh } = useAuth();
   const navigate = useNavigate();
   const [params] = useSearchParams();
   const next = params.get("next") || "/dashboard";
@@ -34,8 +34,10 @@ export default function Login() {
   const [resending, setResending] = useState(false);
 
   useEffect(() => {
-    if (user) navigate(next, { replace: true });
-  }, [user, navigate, next]);
+    if (!authLoading && user && profile) {
+      navigate(next, { replace: true });
+    }
+  }, [authLoading, user, profile, navigate, next]);
 
   const {
     register,

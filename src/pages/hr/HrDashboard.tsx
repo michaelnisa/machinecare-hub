@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useAuth } from "@/contexts/AuthContext";
 import { useUserRole } from "@/hooks/useUserRole";
@@ -45,6 +45,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { toast } from "sonner";
 import { formatMoney, formatDate, initials } from "@/lib/format";
 import { supabase } from "@/integrations/supabase/client";
+import { isDeletedDriverRecord } from "@/services/trakzeeService";
 import { CoverImage } from "@/components/CoverImage";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import {
@@ -136,6 +137,7 @@ export default function HrDashboard() {
 
   // Data states
   const [employees, setEmployees] = useState<HrEmployee[]>([]);
+  const liveDriversRef = useRef<HrEmployee[]>([]);
   const [leaveBalances, setLeaveBalances] = useState<LeaveBalanceRecord[]>([]);
   const [leaveApplications, setLeaveApplications] = useState<LeaveApplication[]>([]);
   const [probations, setProbations] = useState<ProbationEvaluation[]>([]);
@@ -282,9 +284,28 @@ export default function HrDashboard() {
     bank_or_mobile_account: "",
   });
 
-  // Load all HR data
-  const loadData = () => {
-    setEmployees(getHrEmployees(orgId));
+  // Load all HR data (merging HR register with live organisation drivers from Supabase)
+  const mergeWithLiveDrivers = (hrEmps: HrEmployee[], liveDrivers: HrEmployee[]): HrEmployee[] => {
+    if (liveDrivers.length === 0) return hrEmps;
+    const seenDriverIds = new Set(hrEmps.map((e) => e.driver_id).filter(Boolean));
+    const seenNames = new Set(hrEmps.map((e) => e.full_name.trim().toLowerCase()));
+    const merged = [...hrEmps];
+    for (const drv of liveDrivers) {
+      const normName = drv.full_name.trim().toLowerCase();
+      if ((drv.driver_id && seenDriverIds.has(drv.driver_id)) || seenNames.has(normName)) {
+        continue;
+      }
+      seenNames.add(normName);
+      if (drv.driver_id) seenDriverIds.add(drv.driver_id);
+      merged.push(drv);
+    }
+    return merged;
+  };
+
+  const loadData = (overrideDrivers?: HrEmployee[]) => {
+    const hrEmps = getHrEmployees(orgId);
+    const activeLiveDrivers = overrideDrivers ?? liveDriversRef.current;
+    setEmployees(mergeWithLiveDrivers(hrEmps, activeLiveDrivers));
     setLeaveBalances(getLeaveBalances(orgId));
     setLeaveApplications(getLeaveApplications(orgId));
     setProbations(getProbationEvaluations(orgId));
@@ -292,20 +313,104 @@ export default function HrDashboard() {
   };
 
   useEffect(() => {
+    let cancelled = false;
     if (isLogistixwareAccount(organisation) || (orgId && orgId.toLowerCase().includes("logistix"))) {
       purgeLogistixwareMockData(orgId);
     }
     loadData();
+
+    const fetchLiveDrivers = async () => {
+      if (!orgId || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(orgId)) {
+        return;
+      }
+      try {
+        const { data: driverRows, error } = await supabase
+          .from("drivers")
+          .select("id, full_name, phone, email, status, notes, created_at")
+          .eq("organisation_id", orgId)
+          .order("full_name");
+        if (error || !driverRows || cancelled) return;
+
+        const mappedDrivers: HrEmployee[] = [];
+        for (const raw of driverRows as any[]) {
+          if (isDeletedDriverRecord(raw)) continue;
+          let meta: Record<string, any> = {};
+          if (raw.notes && typeof raw.notes === "string" && raw.notes.trim().startsWith("{")) {
+            try {
+              meta = JSON.parse(raw.notes);
+            } catch {
+              // ignore non-JSON notes
+            }
+          }
+          const driverCode = String(meta.driver_code || `DRV-${String(raw.id).slice(0, 4).toUpperCase()}`);
+          mappedDrivers.push({
+            id: `drv-${raw.id}`,
+            organisation_id: orgId,
+            employee_id: driverCode,
+            full_name: String(raw.full_name || "Driver").trim(),
+            department: "Fleet Operations",
+            designation: meta.assigned_vehicle ? `Heavy Commercial Driver (${meta.assigned_vehicle})` : "Heavy Commercial Driver",
+            employment_type: "permanent",
+            location: "Dar-es-salaam",
+            phone: String(raw.phone || "—"),
+            email: raw.email || undefined,
+            nida_number: meta.nida_number || undefined,
+            residential_address: String(meta.residential_address || "Registered in Fleet Driver KYC"),
+            date_of_joining: String(raw.created_at || new Date().toISOString()).slice(0, 10),
+            base_salary_tzs: 0,
+            payment_method: "bank",
+            status: raw.status === "active" ? "active" : "suspended",
+            next_of_kin_1: {
+              name: String(meta.next_of_kin_name || ""),
+              relation: String(meta.next_of_kin_relation || "Next of Kin"),
+              phone: String(meta.next_of_kin_phone || ""),
+              address: String(meta.next_of_kin_address || ""),
+              nida: meta.next_of_kin_nida || undefined,
+              photo_url: meta.next_of_kin_photo_url || undefined,
+            },
+            ...(meta.next_of_kin_2_name
+              ? {
+                  next_of_kin_2: {
+                    name: String(meta.next_of_kin_2_name),
+                    relation: String(meta.next_of_kin_2_relation || "Next of Kin"),
+                    phone: String(meta.next_of_kin_2_phone || ""),
+                    address: String(meta.next_of_kin_2_address || ""),
+                    nida: meta.next_of_kin_2_nida || undefined,
+                    photo_url: meta.next_of_kin_2_photo_url || undefined,
+                  },
+                }
+              : {}),
+            is_driver: true,
+            driver_id: raw.id,
+            created_at: raw.created_at || new Date().toISOString(),
+          });
+        }
+        if (!cancelled) {
+          liveDriversRef.current = mappedDrivers;
+          loadData(mappedDrivers);
+        }
+      } catch {
+        // non-fatal
+      }
+    };
+
     if (orgId) {
-      void syncHrDataFromCloud(orgId).then(() => loadData());
+      void syncHrDataFromCloud(orgId).then(() => {
+        if (!cancelled) loadData();
+      });
+      void fetchLiveDrivers();
     }
     const handleHrSync = () => loadData();
     const handleWindowFocus = () => {
       if (orgId) {
-        void syncHrDataFromCloud(orgId).then(() => loadData());
+        void syncHrDataFromCloud(orgId).then(() => {
+          if (!cancelled) loadData();
+        });
+        void fetchLiveDrivers();
       }
     };
     window.addEventListener("mc_hr_updated", handleHrSync);
+    window.addEventListener("mc_org_data_synced", handleHrSync);
     window.addEventListener("storage", handleHrSync);
     window.addEventListener("focus", handleWindowFocus);
 
@@ -323,7 +428,21 @@ export default function HrDashboard() {
               filter: `organisation_id=eq.${orgId}`,
             },
             () => {
-              void syncHrDataFromCloud(orgId).then(() => loadData());
+              void syncHrDataFromCloud(orgId).then(() => {
+                if (!cancelled) loadData();
+              });
+            },
+          )
+          .on(
+            "postgres_changes",
+            {
+              event: "*",
+              schema: "public",
+              table: "drivers",
+              filter: `organisation_id=eq.${orgId}`,
+            },
+            () => {
+              void fetchLiveDrivers();
             },
           )
           .subscribe();
@@ -333,7 +452,9 @@ export default function HrDashboard() {
     }
 
     return () => {
+      cancelled = true;
       window.removeEventListener("mc_hr_updated", handleHrSync);
+      window.removeEventListener("mc_org_data_synced", handleHrSync);
       window.removeEventListener("storage", handleHrSync);
       window.removeEventListener("focus", handleWindowFocus);
       if (channel) {

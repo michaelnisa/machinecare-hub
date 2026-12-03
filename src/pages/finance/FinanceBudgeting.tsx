@@ -1,6 +1,7 @@
 import { useEffect, useState, useMemo, useRef } from "react";
 import { useAuth } from "@/contexts/AuthContext";
 import { isLogistixwareAccount } from "@/services/customerService";
+import { pushOrgSharedStoreKey } from "@/services/orgCloudSyncService";
 import { supabase } from "@/integrations/supabase/client";
 import { PageLoader } from "@/components/PageLoader";
 import { Button } from "@/components/ui/button";
@@ -406,7 +407,9 @@ export default function FinanceBudgeting() {
             updatedAt: d.updated_at,
           }));
         }
-      } catch (err) {}
+      } catch (_err) {
+        // ignore fallback budget fetch error
+      }
 
       setBudgets(loadedBudgets);
 
@@ -636,6 +639,7 @@ export default function FinanceBudgeting() {
 
     setBudgets(updated);
     localStorage.setItem(`company_budgets_${orgId}`, JSON.stringify(updated));
+    pushOrgSharedStoreKey(orgId, "company_budgets", updated);
 
     try {
       await supabase.from("finance_budgets").upsert({
@@ -652,7 +656,9 @@ export default function FinanceBudgeting() {
         notes: form.notes.trim(),
         created_by: user?.id,
       });
-    } catch (e) {}
+    } catch (_e) {
+      // ignore if finance_budgets schema differs
+    }
 
     setModalOpen(false);
     setEditingBudget(null);
@@ -663,6 +669,7 @@ export default function FinanceBudgeting() {
     const updated = budgets.filter((b) => b.id !== id);
     setBudgets(updated);
     localStorage.setItem(`company_budgets_${orgId}`, JSON.stringify(updated));
+    pushOrgSharedStoreKey(orgId, "company_budgets", updated);
     toast.success(`Budget line "${title}" removed`);
   };
 
@@ -819,6 +826,7 @@ export default function FinanceBudgeting() {
 
     setBudgets(updated);
     localStorage.setItem(`company_budgets_${orgId}`, JSON.stringify(updated));
+    pushOrgSharedStoreKey(orgId, "company_budgets", updated);
     toast.success(`Successfully transferred ${fmtMoney(amountInTzs)} from "${source.title}" to "${destination.title}"`);
     setTransferModalOpen(false);
   };

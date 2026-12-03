@@ -1,3 +1,5 @@
+import { pushOrgSharedStoreKey } from "@/services/orgCloudSyncService";
+
 /**
  * MachineCare Platform - Fleet Multi-Department Approval Service
  * Designed for Commercial Logistics & Workshop Governance (e.g. Mega Beverages RFP).
@@ -233,6 +235,7 @@ function saveLocalStore(orgId: string, requests: FleetApprovalRequest[]) {
       `${STORAGE_KEY_PREFIX}${orgId}`,
       JSON.stringify(requests)
     );
+    pushOrgSharedStoreKey(orgId, "fleet_approvals", requests);
   } catch (e) {
     console.warn("Failed to save local fleet approvals:", e);
   }

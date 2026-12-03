@@ -1,3 +1,5 @@
+import { pushOrgSharedStoreKey } from "@/services/orgCloudSyncService";
+
 export interface CorridorExpenseItem {
   id: string;
   title: string;
@@ -2560,8 +2562,11 @@ export function saveCustomCorridor(corridor: CrossBorderCorridor): CrossBorderCo
   }
   try {
     localStorage.setItem(CUSTOM_CORRIDORS_KEY, JSON.stringify(list));
+    pushOrgSharedStoreKey(null, "custom_corridors", list);
     window.dispatchEvent(new CustomEvent("mc_corridors_updated", { detail: corridor }));
-  } catch (_e) {}
+  } catch (_e) {
+    // ignore storage errors
+  }
   return corridor;
 }
 
@@ -2572,8 +2577,11 @@ export function deleteCustomCorridor(id: string): void {
   const list = getCustomCorridors().filter((c) => c.id !== id);
   try {
     localStorage.setItem(CUSTOM_CORRIDORS_KEY, JSON.stringify(list));
+    pushOrgSharedStoreKey(null, "custom_corridors", list);
     window.dispatchEvent(new CustomEvent("mc_corridors_updated"));
-  } catch (_e) {}
+  } catch (_e) {
+    // ignore storage errors
+  }
 }
 
 /**

@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useRef } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
 import { isLogistixwareAccount } from "@/services/customerService";
+import { pushOrgSharedStoreKey } from "@/services/orgCloudSyncService";
 import { toast } from "sonner";
 import {
   Users,
@@ -1211,6 +1212,7 @@ export function FinancePayroll() {
     };
     setPayrollDeductions(updated);
     localStorage.setItem(key, JSON.stringify(updated));
+    pushOrgSharedStoreKey(orgId, `payroll_deductions:${selectedYear}_${selectedMonth}`, updated);
     toast.success(`Deductions updated for ${selectedWorkerForDeduction.worker_name}`);
     setDeductionModalOpen(false);
   };

@@ -1,3 +1,5 @@
+import { pushOrgSharedStoreKey } from "@/services/orgCloudSyncService";
+
 /**
  * Driver Complaints, Inspection Findings & Subsystem Classification Service
  * Implements Mega Beverages Slide 10 (Inspection Management) & Slide 11 (Component-Based Maintenance Tracking).
@@ -234,6 +236,7 @@ function saveLocalStore(orgId: string, records: DriverComplaintRecord[]) {
       `${STORAGE_COMPLAINTS_KEY}${orgId}`,
       JSON.stringify(records)
     );
+    pushOrgSharedStoreKey(orgId, "driver_complaints", records);
   } catch (e) {
     console.warn("Could not save local driver complaints:", e);
   }
@@ -270,7 +273,9 @@ export async function getDriverComplaints(
             const start = fr.description.indexOf("{");
             meta = JSON.parse(fr.description.slice(start));
           }
-        } catch {}
+        } catch {
+          // ignore non-JSON complaint description
+        }
 
         return {
           id: fr.id,
@@ -400,7 +405,9 @@ export async function updateComplaintFindings(
       .from("fault_reports")
       .update({ status: "triaged" })
       .eq("id", complaintId);
-  } catch {}
+  } catch {
+    // ignore remote fault_reports fallback error
+  }
 
   return record;
 }
@@ -430,7 +437,9 @@ export async function convertComplaintToWorkOrder(
       .eq("year", year)
       .maybeSingle();
     if (counter?.next_number) nextWoNum = counter.next_number;
-  } catch {}
+  } catch {
+    // ignore remote fault_reports fallback error
+  }
 
   const formattedRemedy = `[COMPONENT: ${record.subsystem}] [LOCATION: ${record.complaint_type === "breakdown_report" ? "offsite" : "onsite"}]\n` +
     `Defect Analysis: ${record.findings?.defect_analysis || "Inspected upon arrival"}\n` +
@@ -474,7 +483,9 @@ export async function convertComplaintToWorkOrder(
       .from("fault_reports")
       .update({ status: "converted", work_order_id: wo.id })
       .eq("id", complaintId);
-  } catch {}
+  } catch {
+    // ignore remote fault_reports fallback error
+  }
 
   const woNumber = formatWoNumber(wo.wo_year, wo.wo_number);
   return { success: true, workOrderId: wo.id, woNumber };

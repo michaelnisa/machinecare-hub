@@ -25,6 +25,7 @@ import {
 } from "@/services/inviteService";
 import { createClient } from "@supabase/supabase-js";
 import { getHrEmployees, syncHrDataFromCloud } from "@/services/hrService";
+import { syncAllOrgDataFromCloud } from "@/services/orgCloudSyncService";
 
 vi.mock("@supabase/supabase-js", () => ({
   createClient: vi.fn(() => ({
@@ -734,6 +735,65 @@ describe("Direct Password Team Member Provisioning", () => {
       expect(loaded).toHaveLength(1);
       expect(loaded[0].full_name).toBe("Farida A. Mwaimu");
       expect(loaded[0].designation).toBe("HR Manager");
+    } finally {
+      (supabase as any).from = origFrom;
+    }
+  });
+
+  it("syncAllOrgDataFromCloud hydrates shared org datasets for invited accounts and uploads GM local data when cloud is empty", async () => {
+    localStorage.clear();
+    const orgId = "df6b0c4b-e56b-4694-838a-0381eb480043";
+    localStorage.setItem(
+      `company_budgets_${orgId}`,
+      JSON.stringify([{ id: "b-1", title: "Fuel Budget", allocatedAmountTzs: 5000000 }]),
+    );
+
+    const upsertedBatches: any[] = [];
+    const origFrom = (supabase as any).from;
+    (supabase as any).from = vi.fn((table: string) => {
+      if (table === "hr_records") {
+        return {
+          select: vi.fn(() => ({
+            eq: vi.fn(() => ({
+              order: vi.fn(async () => ({ data: [], error: null })),
+            })),
+          })),
+          upsert: vi.fn(async () => ({ data: null, error: null })),
+        };
+      }
+      if (table === "org_shared_store") {
+        return {
+          select: vi.fn(() => ({
+            eq: vi.fn(async () => ({
+              data: [
+                {
+                  store_key: "fleet_approvals",
+                  payload: [{ id: "app-live-1", title: "Tyre Purchase" }],
+                  updated_at: "2026-12-03T09:00:00Z",
+                },
+              ],
+              error: null,
+            })),
+          })),
+          upsert: vi.fn(async (rows: any) => {
+            upsertedBatches.push(rows);
+            return { data: null, error: null };
+          }),
+        };
+      }
+      return origFrom(table);
+    });
+
+    try {
+      const ok = await syncAllOrgDataFromCloud(orgId);
+      expect(ok).toBe(true);
+      // Invited account receives cloud fleet_approvals
+      const hydratedApprovals = JSON.parse(localStorage.getItem(`mc_fleet_approvals_${orgId}`) || "[]");
+      expect(hydratedApprovals).toHaveLength(1);
+      expect(hydratedApprovals[0].id).toBe("app-live-1");
+      // GM's pre-existing local company_budgets gets uploaded to cloud automatically
+      expect(upsertedBatches.length).toBeGreaterThan(0);
+      expect(upsertedBatches[0].some((r: any) => r.store_key === "company_budgets")).toBe(true);
     } finally {
       (supabase as any).from = origFrom;
     }

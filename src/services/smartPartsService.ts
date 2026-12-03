@@ -1,3 +1,5 @@
+import { pushOrgSharedStoreKey } from "@/services/orgCloudSyncService";
+
 /**
  * Smart Stores & Spare Parts Compatibility Service (Mega Beverages Slides 13, 14, 15)
  * 
@@ -376,7 +378,9 @@ export async function getSmartSpares(
       }));
       catalog = liveParts;
     }
-  } catch (_err) {}
+  } catch (_err) {
+    // ignore remote inventory lookup fallback error
+  }
 
   if (catalog.length === 0) {
     try {
@@ -384,7 +388,9 @@ export async function getSmartSpares(
       if (raw) {
         catalog = JSON.parse(raw);
       }
-    } catch (_e) {}
+    } catch (_e) {
+      // ignore malformed local spares cache
+    }
   }
 
   if (!vehicleModelOrMake || vehicleModelOrMake.trim() === "") {
@@ -429,6 +435,7 @@ export async function issuePartToJobCard(
     // Decrement stock
     targetPart.stock_quantity -= issuance.quantity;
     localStorage.setItem(`${STORAGE_SPARES_KEY}${orgId}`, JSON.stringify(catalog));
+    pushOrgSharedStoreKey(orgId, "smart_parts_catalog", catalog);
 
     // Record audit trail
     const record: PartIssuanceRecord = {
@@ -441,10 +448,13 @@ export async function issuePartToJobCard(
     try {
       const rawHist = localStorage.getItem(`${STORAGE_ISSUANCE_KEY}${orgId}`);
       if (rawHist) history = JSON.parse(rawHist);
-    } catch (_e) {}
+    } catch (_e) {
+      // ignore malformed issuance history
+    }
 
     history.unshift(record);
     localStorage.setItem(`${STORAGE_ISSUANCE_KEY}${orgId}`, JSON.stringify(history));
+    pushOrgSharedStoreKey(orgId, "smart_parts_issuance", history);
 
     return { success: true, newStock: targetPart.stock_quantity };
   } catch (err: any) {

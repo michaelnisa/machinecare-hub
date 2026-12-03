@@ -2,6 +2,7 @@ import {
   createContext,
   useContext,
   useEffect,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -9,6 +10,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { setSentryUser } from "@/lib/sentry";
 import { switchAdminOrganisation, isPlatformAdmin } from "@/lib/admin";
 import { LOGISTIXWARE_DEFAULT_LOGO } from "@/components/CompanyBrandLogo";
+import { setActiveCloudSyncOrgId } from "@/services/orgCloudSyncService";
 import type { Session, User } from "@supabase/supabase-js";
 
 export interface Profile {
@@ -68,6 +70,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [profile, setProfile] = useState<Profile | null>(null);
   const [organisation, setOrganisation] = useState<Organisation | null>(null);
   const [loading, setLoading] = useState(true);
+  const loadedUserIdRef = useRef<string | null>(null);
 
   const loadProfile = async (userId: string, authUser?: User | null) => {
     const activeUser = authUser ?? user;
@@ -76,6 +79,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       .select("*")
       .eq("id", userId)
       .maybeSingle();
+
+    // Brief single retry in case a freshly provisioned invite profile just committed
+    if (!prof && !userId.startsWith("usr_inv_")) {
+      await new Promise((r) => setTimeout(r, 300));
+      const retryProf = await supabase
+        .from("profiles")
+        .select("*")
+        .eq("id", userId)
+        .maybeSingle();
+      if (retryProf.data) {
+        prof = retryProf.data;
+      }
+    }
 
     // Self-heal invited users whose profile was not yet moved from default org by handle_new_user()
     const metaInviteToken = activeUser?.user_metadata?.invite_token as string | undefined;
@@ -200,11 +216,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const effectiveOrgId = pinnedOrgId || prof?.organisation_id;
 
     if (effectiveOrgId) {
-      const { data: org } = await supabase
+      setActiveCloudSyncOrgId(effectiveOrgId);
+      let { data: org } = await supabase
         .from("organisations")
         .select("*")
         .eq("id", effectiveOrgId)
         .maybeSingle();
+
+      if (!org) {
+        await new Promise((r) => setTimeout(r, 250));
+        const retryOrg = await supabase
+          .from("organisations")
+          .select("*")
+          .eq("id", effectiveOrgId)
+          .maybeSingle();
+        if (retryOrg.data) org = retryOrg.data;
+      }
 
       if (org) {
         const metaCompany =
@@ -302,16 +329,31 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (typeof window !== "undefined") {
           localStorage.removeItem("mc_fallback_auth_session");
         }
+        const isNewUser = loadedUserIdRef.current !== sess.user.id;
         setSession(sess);
         setUser(sess.user);
-        setTimeout(() => loadProfile(sess.user.id, sess.user), 0);
+        if (isNewUser) {
+          setLoading(true);
+        }
+        setTimeout(() => {
+          loadProfile(sess.user.id, sess.user)
+            .then(() => {
+              loadedUserIdRef.current = sess.user.id;
+            })
+            .finally(() => {
+              setLoading(false);
+            });
+        }, 0);
       } else {
+        loadedUserIdRef.current = null;
+        setActiveCloudSyncOrgId(null);
         const hasFb = applyFallbackSession();
         if (!hasFb) {
           setSession(null);
           setUser(null);
           setProfile(null);
           setOrganisation(null);
+          setLoading(false);
         }
       }
     });
@@ -323,8 +365,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
         setSession(sess);
         setUser(sess.user);
-        loadProfile(sess.user.id, sess.user).finally(() => setLoading(false));
+        loadProfile(sess.user.id, sess.user)
+          .then(() => {
+            loadedUserIdRef.current = sess.user.id;
+          })
+          .finally(() => setLoading(false));
       } else {
+        loadedUserIdRef.current = null;
+        setActiveCloudSyncOrgId(null);
         const hasFb = applyFallbackSession();
         if (!hasFb) {
           setSession(null);
@@ -361,6 +409,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   };
 
   const signOut = async () => {
+    loadedUserIdRef.current = null;
+    setActiveCloudSyncOrgId(null);
     if (typeof window !== "undefined") {
       localStorage.removeItem("mc_admin_active_org_id");
       localStorage.removeItem("mc_fallback_auth_session");

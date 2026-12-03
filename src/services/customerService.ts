@@ -1,3 +1,5 @@
+import { pushOrgSharedStoreKey } from "@/services/orgCloudSyncService";
+
 /**
  * MachineCare Hub - Registered Customer & Consignor Directory Service
  * 
@@ -127,6 +129,7 @@ export function saveCustomCustomer(
 
   try {
     localStorage.setItem(CUSTOM_CUSTOMERS_KEY, JSON.stringify(customList));
+    pushOrgSharedStoreKey(null, "custom_customers", customList);
     window.dispatchEvent(new CustomEvent("mc_customers_updated", { detail: newCustomer }));
   } catch (_e) {
     // ignore storage errors
@@ -142,6 +145,7 @@ export function deleteCustomCustomer(id: string): void {
   const customList = getCustomCustomers().filter((c) => c.id !== id);
   try {
     localStorage.setItem(CUSTOM_CUSTOMERS_KEY, JSON.stringify(customList));
+    pushOrgSharedStoreKey(null, "custom_customers", customList);
     window.dispatchEvent(new CustomEvent("mc_customers_updated"));
   } catch (_e) {
     // ignore storage errors
