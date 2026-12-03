@@ -1,24 +1,23 @@
-import { useEffect, useState } from "react";
-import { Link, useParams, useNavigate } from "react-router-dom";
+import { useEffect, useMemo, useState } from "react";
+import { Link, useParams, useNavigate, useSearchParams } from "react-router-dom";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
+import { getFriendlyInviteRoleTitle } from "@/core/permissions/usePermissions";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
-  Wrench,
   Loader2,
   CheckCircle2,
   ShieldCheck,
   UserCheck,
   AlertTriangle,
-  ArrowRight,
   LogOut,
-  Lock,
   Eye,
   EyeOff,
   KeyRound,
+  Building2,
 } from "lucide-react";
 import { LanguageSwitcher } from "@/components/LanguageSwitcher";
 import { CompanyBrandLogo } from "@/components/CompanyBrandLogo";
@@ -27,17 +26,21 @@ import {
   getInvitePreview,
   acceptOrgInvite,
   acceptOrgInviteWithPassword,
+  parseInviteLinkHints,
   type InvitePreviewData,
 } from "@/services/inviteService";
 
 export default function AcceptInvite() {
   const { token } = useParams<{ token: string }>();
+  const [searchParams] = useSearchParams();
   const { user, refresh } = useAuth();
   const navigate = useNavigate();
   const [loading, setLoading] = useState(true);
   const [accepting, setAccepting] = useState(false);
   const [preview, setPreview] = useState<InvitePreviewData | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  const urlHints = useMemo(() => parseInviteLinkHints(searchParams), [searchParams]);
 
   // In-page password creation states for logged out invited users
   const [fullName, setFullName] = useState("");
@@ -54,7 +57,7 @@ export default function AcceptInvite() {
         return;
       }
 
-      const { data, error: previewErr } = await getInvitePreview(token);
+      const { data, error: previewErr } = await getInvitePreview(token, urlHints);
       if (previewErr || !data) {
         setError("This invite link is no longer valid or has already been used.");
         setLoading(false);
@@ -64,15 +67,25 @@ export default function AcceptInvite() {
       setPreview(data);
       setLoading(false);
     })();
-  }, [token]);
+  }, [token, urlHints]);
+
+  const friendlyRoleLabel = preview
+    ? getFriendlyInviteRoleTitle(preview.role, preview.department, preview.position, true)
+    : "";
 
   const handleAcceptInvite = async () => {
     if (!token) return;
     setAccepting(true);
     try {
-      const result = await acceptOrgInvite(token);
+      const result = await acceptOrgInvite(token, urlHints);
+      const joinedLabel = getFriendlyInviteRoleTitle(
+        result.role,
+        result.department || preview?.department,
+        preview?.position,
+        true
+      );
       toast.success(
-        `Welcome to ${result.organisation_name}! You have joined as ${result.role}.`
+        `Welcome to ${result.organisation_name}! You have joined as ${joinedLabel}.`
       );
       if (typeof window !== "undefined") {
         localStorage.removeItem("mc_admin_active_org_id");
@@ -105,19 +118,32 @@ export default function AcceptInvite() {
         // Sign in first with existing account
         const { error: signInErr } = await supabase.auth.signInWithPassword({
           email: preview.email,
-          password,
+          password: password.trim(),
         });
         if (signInErr) throw signInErr;
-        const res = await acceptOrgInvite(token);
-        toast.success(`Welcome to ${res.organisation_name}! You have joined as ${res.role}.`);
+        const res = await acceptOrgInvite(token, urlHints);
+        const joinedLabel = getFriendlyInviteRoleTitle(
+          res.role,
+          res.department || preview.department,
+          preview.position,
+          true
+        );
+        toast.success(`Welcome to ${res.organisation_name}! You have joined as ${joinedLabel}.`);
       } else {
         const res = await acceptOrgInviteWithPassword(
           token,
           password,
           fullName || preview.email.split("@")[0],
-          preview.email
+          preview.email,
+          urlHints
         );
-        toast.success(`Welcome to ${res.organisation_name}! You have joined as ${res.role}.`);
+        const joinedLabel = getFriendlyInviteRoleTitle(
+          res.role,
+          res.department || preview.department,
+          preview.position,
+          true
+        );
+        toast.success(`Welcome to ${res.organisation_name}! You have joined as ${joinedLabel}.`);
       }
 
       if (typeof window !== "undefined") {
@@ -135,7 +161,8 @@ export default function AcceptInvite() {
 
   const handleSwitchAccount = async () => {
     await supabase.auth.signOut();
-    navigate(`/login?next=/accept-invite/${token}`);
+    const qs = searchParams.toString();
+    navigate(`/login?next=${encodeURIComponent(`/accept-invite/${token}${qs ? `?${qs}` : ""}`)}`);
   };
 
   if (loading) {
@@ -211,16 +238,22 @@ export default function AcceptInvite() {
                 </p>
               </div>
 
-              <div className="flex items-center gap-2 p-3.5 rounded-xl border border-primary/20 bg-primary/5">
-                <ShieldCheck className="h-5 w-5 text-primary shrink-0" />
-                <div className="flex-1">
-                  <div className="text-xs text-muted-foreground font-medium">Assigned Role</div>
-                  <div className="font-semibold text-sm capitalize text-foreground flex items-center gap-2">
-                    <span>{preview.role}</span>
+              <div className="flex items-start gap-2.5 p-3.5 rounded-xl border border-primary/20 bg-primary/5">
+                <ShieldCheck className="h-5 w-5 text-primary shrink-0 mt-0.5" />
+                <div className="flex-1 space-y-1">
+                  <div className="text-xs text-muted-foreground font-medium">Assigned Position &amp; Role</div>
+                  <div className="font-semibold text-sm text-foreground flex flex-wrap items-center gap-2">
+                    <span>{friendlyRoleLabel}</span>
                     <Badge variant="outline" className="bg-primary/10 text-primary border-primary/30 uppercase text-[10px]">
                       Verified Invite
                     </Badge>
                   </div>
+                  {preview.department && (
+                    <div className="flex items-center gap-1.5 text-xs text-muted-foreground pt-0.5">
+                      <Building2 className="h-3.5 w-3.5 text-primary/80 shrink-0" />
+                      <span>Department: <strong className="text-foreground">{preview.department}</strong></span>
+                    </div>
+                  )}
                 </div>
               </div>
 

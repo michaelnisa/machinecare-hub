@@ -2,18 +2,23 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import {
   FLEET_ROLE_TITLES,
   FLEET_ROLE_DESCRIPTIONS,
+  getFriendlyInviteRoleTitle,
   resolveDepartmentScope,
   resolveEffectiveMemberRole,
   resolveRoleFromDepartment,
 } from "@/core/permissions/usePermissions";
 import {
   acceptOrgInviteWithPassword,
+  buildInviteLink,
   deleteAllInvitedMembersAndAccounts,
   deleteTeamMemberAccount,
   extractEdgeFunctionError,
   formatSafeErrorMessage,
+  getInvitePreview,
   getLocalMemberPositions,
+  getRemovedTeamMembers,
   linkExistingMemberByEmail,
+  parseInviteLinkHints,
   provisionTeamMemberWithPassword,
   updateMemberAccessAndPosition,
   validateDirectPassword,
@@ -541,5 +546,87 @@ describe("Direct Password Team Member Provisioning", () => {
     expect(signUpMock.mock.calls[1][0].options.data.invite_token).toBeUndefined();
     expect(res.success).toBe(true);
     expect(res.directCreated).toBe(true);
+  });
+
+  it("never displays DB fallback 'technician' on invite links for HR, Finance, Stores, Procurement, Fleet Dispatch, or Safety", async () => {
+    localStorage.clear();
+    const link = buildInviteLink("https://www.machinecare.co.tz", "tok-hr-cross-device", {
+      role: "hr",
+      department: "Human Resources & Administration",
+      position: "HR Manager",
+    });
+    expect(link).toContain("/accept-invite/tok-hr-cross-device?");
+    const hints = parseInviteLinkHints(new URL(link).search);
+    expect(hints).toEqual({
+      role: "hr",
+      department: "Human Resources & Administration",
+      position: "HR Manager",
+    });
+
+    // Simulate legacy live Postgres get_invite_preview returning ONLY role='technician' without department/position
+    (supabase.rpc as any).mockReturnValueOnce({
+      maybeSingle: vi.fn(async () => ({
+        data: {
+          organisation_name: "LOGISTIXWARE",
+          email: "farida.mwaimu@logistixware.co.tz",
+          role: "technician",
+          expired: false,
+        },
+        error: null,
+      })),
+    });
+
+    const preview = await getInvitePreview("tok-hr-cross-device", hints);
+    expect(preview.error).toBeNull();
+    expect(preview.data?.role).toBe("hr");
+    expect(preview.data?.department).toBe("Human Resources & Administration");
+    expect(preview.data?.position).toBe("HR Manager");
+    expect(
+      getFriendlyInviteRoleTitle(preview.data?.role, preview.data?.department, preview.data?.position, true),
+    ).toBe("HR Manager");
+
+    // Friendly labels for every department never leak raw "technician"
+    expect(getFriendlyInviteRoleTitle("technician", "Stores & Spare Parts", null, true)).toBe("Stores & Spares Controller");
+    expect(getFriendlyInviteRoleTitle("technician", "Procurement & Sourcing", null, true)).toBe("Procurement Officer");
+    expect(getFriendlyInviteRoleTitle("technician", "Safety & Journey Management", null, true)).toBe("Safety & Journey Officer");
+    expect(getFriendlyInviteRoleTitle("viewer", "Fleet Operations & Dispatch", null, true)).toBe("Dispatcher / Route Controller");
+
+    // Security: URL hints must NEVER escalate a technician invite to owner or manager
+    (supabase.rpc as any).mockReturnValueOnce({
+      maybeSingle: vi.fn(async () => ({
+        data: {
+          organisation_name: "LOGISTIXWARE",
+          email: "mech@logistixware.co.tz",
+          role: "technician",
+          expired: false,
+        },
+        error: null,
+      })),
+    });
+    const escalatedCheck = await getInvitePreview("tok-no-escalate", { role: "owner", department: "Workshop & Maintenance" });
+    expect(escalatedCheck.data?.role).toBe("technician");
+  });
+
+  it("safely deletes synthetic inv_ member IDs without UUID syntax errors and remembers removed members", async () => {
+    localStorage.clear();
+    const mockInvoke = supabase.functions.invoke as any;
+    mockInvoke.mockResolvedValue({
+      data: null,
+      error: { name: "FunctionsFetchError", message: "Failed to send a request to the Edge Function" },
+    });
+    (supabase.rpc as any).mockResolvedValueOnce({
+      data: null,
+      error: { code: "PGRST202", message: "Could not find the function remove_org_member_and_account" },
+    });
+
+    const res = await deleteTeamMemberAccount(
+      "df6b0c4b-e56b-4694-838a-0381eb480043",
+      "inv_11111111-1111-1111-1111-111111111111",
+      "farida.mwaimu@logistixware.co.tz",
+    );
+    expect(res.success).toBe(true);
+    const removed = getRemovedTeamMembers("df6b0c4b-e56b-4694-838a-0381eb480043");
+    expect(removed.emails).toContain("farida.mwaimu@logistixware.co.tz");
+    expect(removed.ids).toContain("inv_11111111-1111-1111-1111-111111111111");
   });
 });

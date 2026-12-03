@@ -1,7 +1,13 @@
 import { createClient } from "@supabase/supabase-js";
 import { supabase } from "@/integrations/supabase/client";
 import { LOGISTIXWARE_DEFAULT_LOGO } from "@/components/CompanyBrandLogo";
-import { resolveEffectiveMemberRole, type Role } from "@/core/permissions/usePermissions";
+import { resolveEffectiveMemberRole, resolveRoleFromDepartment, type Role } from "@/core/permissions/usePermissions";
+
+export interface InvitePreviewHints {
+  role?: string | null;
+  department?: string | null;
+  position?: string | null;
+}
 
 export interface InvitePreviewData {
   organisation_name: string;
@@ -12,6 +18,100 @@ export interface InvitePreviewData {
   expired: boolean;
   organisation_id?: string;
   logo_url?: string | null;
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+function isValidUuid(val?: string | null): boolean {
+  return Boolean(val && UUID_RE.test(val.trim()));
+}
+
+/**
+ * Builds an /accept-invite/<token> URL that also carries readable role/department/position hints
+ * so invite previews never display DB-fallback "technician" on another browser/device before DB RPCs are upgraded.
+ */
+export function buildInviteLink(origin: string, token: string, hints?: InvitePreviewHints): string {
+  const cleanOrigin = origin.replace(/\/+$/, "");
+  const base = `${cleanOrigin}/accept-invite/${encodeURIComponent(token)}`;
+  if (!hints) return base;
+  const qs = new URLSearchParams();
+  if (hints.role && hints.role.trim()) qs.set("r", hints.role.trim());
+  if (hints.department && hints.department.trim()) qs.set("d", hints.department.trim());
+  if (hints.position && hints.position.trim()) qs.set("p", hints.position.trim());
+  const qStr = qs.toString();
+  return qStr ? `${base}?${qStr}` : base;
+}
+
+export function parseInviteLinkHints(search?: string | URLSearchParams): InvitePreviewHints {
+  try {
+    const params =
+      search instanceof URLSearchParams
+        ? search
+        : new URLSearchParams(
+            typeof search === "string"
+              ? search
+              : typeof window !== "undefined"
+                ? window.location.search
+                : "",
+          );
+    return {
+      role: params.get("r") || params.get("role") || undefined,
+      department: params.get("d") || params.get("dept") || params.get("department") || undefined,
+      position: params.get("p") || params.get("pos") || params.get("position") || undefined,
+    };
+  } catch {
+    return {};
+  }
+}
+
+export const REMOVED_MEMBERS_KEY_PREFIX = "mc_removed_team_members_";
+
+export function getRemovedTeamMembers(orgId: string): { ids: string[]; emails: string[] } {
+  if (typeof window === "undefined" || !orgId) return { ids: [], emails: [] };
+  try {
+    const raw = localStorage.getItem(`${REMOVED_MEMBERS_KEY_PREFIX}${orgId}`);
+    if (!raw) return { ids: [], emails: [] };
+    const parsed = JSON.parse(raw);
+    return {
+      ids: Array.isArray(parsed?.ids) ? parsed.ids.map(String) : [],
+      emails: Array.isArray(parsed?.emails) ? parsed.emails.map((e: any) => String(e).toLowerCase()) : [],
+    };
+  } catch {
+    return { ids: [], emails: [] };
+  }
+}
+
+export function markRemovedTeamMembers(orgId: string, ids: string[], emails: string[]): void {
+  if (typeof window === "undefined" || !orgId) return;
+  try {
+    const current = getRemovedTeamMembers(orgId);
+    const idSet = new Set([...current.ids, ...ids.filter(Boolean)]);
+    const emailSet = new Set([
+      ...current.emails,
+      ...emails.map((e) => e.trim().toLowerCase()).filter(Boolean),
+    ]);
+    localStorage.setItem(
+      `${REMOVED_MEMBERS_KEY_PREFIX}${orgId}`,
+      JSON.stringify({ ids: Array.from(idSet), emails: Array.from(emailSet) }),
+    );
+  } catch {
+    // ignore storage failures
+  }
+}
+
+export function unmarkRemovedTeamMember(orgId: string, userId?: string | null, email?: string | null): void {
+  if (typeof window === "undefined" || !orgId) return;
+  try {
+    const current = getRemovedTeamMembers(orgId);
+    const cleanEmail = email?.trim().toLowerCase();
+    const nextIds = userId ? current.ids.filter((id) => id !== userId) : current.ids;
+    const nextEmails = cleanEmail ? current.emails.filter((e) => e !== cleanEmail) : current.emails;
+    localStorage.setItem(
+      `${REMOVED_MEMBERS_KEY_PREFIX}${orgId}`,
+      JSON.stringify({ ids: nextIds, emails: nextEmails }),
+    );
+  } catch {
+    // ignore storage failures
+  }
 }
 
 export interface AcceptInviteResult {
@@ -392,7 +492,12 @@ export async function linkExistingMemberByEmail(params: {
   }
 
   const appOrigin = typeof window !== "undefined" ? window.location.origin : "https://www.machinecare.co.tz";
-  const inviteLink = `${appOrigin}/accept-invite/${invData.token}`;
+  const inviteLink = buildInviteLink(appOrigin, invData.token, {
+    role: params.role,
+    department: params.department,
+    position: cleanPos || undefined,
+  });
+  unmarkRemovedTeamMember(params.organisationId, null, cleanEmail);
 
   if (typeof window !== "undefined") {
     try {
@@ -547,7 +652,12 @@ async function fallbackDirectCreateViaSignUp(
   }
 
   const token = invData.token;
-  const inviteLink = `${appOrigin}/accept-invite/${token}`;
+  const inviteLink = buildInviteLink(appOrigin, token, {
+    role: params.role,
+    department: params.department,
+    position: effectivePosition || undefined,
+  });
+  unmarkRemovedTeamMember(orgId, null, normalizedEmail);
 
   if (effectivePosition) {
     saveLocalMemberPosition(orgId, normalizedEmail, effectivePosition);
@@ -1292,56 +1402,98 @@ export async function deleteTeamMemberAccount(
   organisationId: string,
   userId: string,
   email?: string | null,
+  inviteRowId?: string | null,
 ): Promise<{ success: boolean; error?: string }> {
-  try {
-    const { data, error: fnError } = await supabase.functions.invoke("invite-team-member", {
-      body: {
-        action: "delete_member",
-        user_id: userId,
-      },
-    });
-    if (!fnError && data?.success) {
-      clearLocalInviteAndCredentialCaches(
-        [data.deleted_email || email || ""].filter(Boolean),
-        organisationId,
-      );
-      return { success: true };
+  const realUuid = isValidUuid(userId) ? userId.trim() : null;
+  const derivedInviteId =
+    inviteRowId || (userId.startsWith("inv_") ? userId.slice(4) : null);
+  const cleanEmail = email?.trim().toLowerCase() || null;
+
+  // 1. Edge Function (deletes org_invites, user_roles, profiles, and auth.users)
+  if (realUuid) {
+    try {
+      const { data, error: fnError } = await supabase.functions.invoke("invite-team-member", {
+        body: {
+          action: "delete_member",
+          user_id: realUuid,
+        },
+      });
+      if (!fnError && data?.success) {
+        clearLocalInviteAndCredentialCaches(
+          [data.deleted_email || cleanEmail || ""].filter(Boolean),
+          organisationId,
+        );
+        markRemovedTeamMembers(organisationId, [userId], [data.deleted_email || cleanEmail || ""].filter(Boolean));
+        return { success: true };
+      }
+      const errMsg = await extractEdgeFunctionError(fnError, data);
+      if (!isEdgeFunctionUnavailableError(errMsg, fnError)) {
+        return { success: false, error: errMsg };
+      }
+    } catch {
+      // proceed to RPC / client DB cleanup fallback
     }
-    const errMsg = await extractEdgeFunctionError(fnError, data);
-    if (!isEdgeFunctionUnavailableError(errMsg, fnError)) {
-      return { success: false, error: errMsg };
-    }
-  } catch {
-    // proceed to client DB cleanup fallback
   }
 
-  // Fallback when edge function is unreachable: delete membership role & invites via manager RLS
+  // 2. Postgres SECURITY DEFINER RPC (deletes org_invites, user_roles, profiles, and auth.users once migrated)
   try {
-    await supabase
-      .from("org_invites")
-      .delete()
-      .eq("organisation_id", organisationId)
-      .eq("accepted_by", userId);
+    const { data: rpcData, error: rpcErr } = await (supabase as any).rpc("remove_org_member_and_account", {
+      _org_id: organisationId,
+      _user_id: realUuid,
+      _email: cleanEmail,
+    });
+    if (!rpcErr && rpcData?.success) {
+      clearLocalInviteAndCredentialCaches(
+        [rpcData.deleted_email || cleanEmail || ""].filter(Boolean),
+        organisationId,
+      );
+      markRemovedTeamMembers(organisationId, [userId], [rpcData.deleted_email || cleanEmail || ""].filter(Boolean));
+      return { success: true };
+    }
+  } catch {
+    // RPC not yet pushed; continue with manager-RLS cleanup below
+  }
 
-    if (email) {
+  // 3. Fallback when Edge Function & RPC are unavailable: delete membership role & invites via manager RLS
+  try {
+    if (derivedInviteId && isValidUuid(derivedInviteId)) {
       await supabase
         .from("org_invites")
         .delete()
         .eq("organisation_id", organisationId)
-        .ilike("email", email.trim().toLowerCase());
+        .eq("id", derivedInviteId);
     }
 
-    const { error: roleDelErr } = await supabase
-      .from("user_roles")
-      .delete()
-      .eq("organisation_id", organisationId)
-      .eq("user_id", userId);
-
-    if (roleDelErr) {
-      return { success: false, error: formatSafeErrorMessage(roleDelErr, "Failed to remove member role.") };
+    if (realUuid) {
+      await supabase
+        .from("org_invites")
+        .delete()
+        .eq("organisation_id", organisationId)
+        .eq("accepted_by", realUuid);
     }
 
-    clearLocalInviteAndCredentialCaches(email ? [email] : [], organisationId);
+    if (cleanEmail) {
+      await supabase
+        .from("org_invites")
+        .delete()
+        .eq("organisation_id", organisationId)
+        .ilike("email", cleanEmail);
+    }
+
+    if (realUuid) {
+      const { error: roleDelErr } = await supabase
+        .from("user_roles")
+        .delete()
+        .eq("organisation_id", organisationId)
+        .eq("user_id", realUuid);
+
+      if (roleDelErr) {
+        return { success: false, error: formatSafeErrorMessage(roleDelErr, "Failed to remove member role.") };
+      }
+    }
+
+    clearLocalInviteAndCredentialCaches(cleanEmail ? [cleanEmail] : [], organisationId);
+    markRemovedTeamMembers(organisationId, [userId], cleanEmail ? [cleanEmail] : []);
     return { success: true };
   } catch (err: any) {
     return { success: false, error: formatSafeErrorMessage(err, "Failed to remove team member.") };
@@ -1352,7 +1504,9 @@ export async function deleteAllInvitedMembersAndAccounts(
   organisationId: string,
   currentUserId: string,
   memberIdsToRemove: string[],
+  memberEmailsToRemove?: string[],
 ): Promise<{ success: boolean; deletedCount: number; error?: string }> {
+  // 1. Edge Function
   try {
     const { data, error: fnError } = await supabase.functions.invoke("invite-team-member", {
       body: {
@@ -1361,6 +1515,11 @@ export async function deleteAllInvitedMembersAndAccounts(
     });
     if (!fnError && data?.success) {
       clearLocalInviteAndCredentialCaches(undefined, organisationId);
+      markRemovedTeamMembers(
+        organisationId,
+        memberIdsToRemove.filter((id) => id && id !== currentUserId),
+        [...(memberEmailsToRemove || []), ...(Array.isArray(data.deleted_emails) ? data.deleted_emails : [])],
+      );
       return {
         success: true,
         deletedCount: Number(data.deleted_members || 0) + Number(data.deleted_invites || 0),
@@ -1371,9 +1530,31 @@ export async function deleteAllInvitedMembersAndAccounts(
       return { success: false, deletedCount: 0, error: errMsg };
     }
   } catch {
-    // proceed to client DB cleanup fallback
+    // proceed to RPC / client DB cleanup fallback
   }
 
+  // 2. Postgres SECURITY DEFINER RPC
+  try {
+    const { data: rpcData, error: rpcErr } = await (supabase as any).rpc("remove_all_invited_org_members", {
+      _org_id: organisationId,
+    });
+    if (!rpcErr && rpcData?.success) {
+      clearLocalInviteAndCredentialCaches(undefined, organisationId);
+      markRemovedTeamMembers(
+        organisationId,
+        memberIdsToRemove.filter((id) => id && id !== currentUserId),
+        memberEmailsToRemove || [],
+      );
+      return {
+        success: true,
+        deletedCount: Number(rpcData.deleted_members || 0) + Number(rpcData.deleted_invites || 0),
+      };
+    }
+  } catch {
+    // RPC not yet pushed; proceed with client DB cleanup
+  }
+
+  // 3. Manager-RLS fallback
   try {
     await supabase
       .from("org_invites")
@@ -1381,12 +1562,13 @@ export async function deleteAllInvitedMembersAndAccounts(
       .eq("organisation_id", organisationId);
 
     const targets = memberIdsToRemove.filter((id) => id && id !== currentUserId);
-    if (targets.length > 0) {
+    const uuidTargets = targets.filter((id) => isValidUuid(id));
+    if (uuidTargets.length > 0) {
       const { error: rErr } = await supabase
         .from("user_roles")
         .delete()
         .eq("organisation_id", organisationId)
-        .in("user_id", targets);
+        .in("user_id", uuidTargets);
       if (rErr) {
         return {
           success: false,
@@ -1397,6 +1579,7 @@ export async function deleteAllInvitedMembersAndAccounts(
     }
 
     clearLocalInviteAndCredentialCaches(undefined, organisationId);
+    markRemovedTeamMembers(organisationId, targets, memberEmailsToRemove || []);
     return { success: true, deletedCount: targets.length };
   } catch (err: any) {
     return {
@@ -1407,7 +1590,15 @@ export async function deleteAllInvitedMembersAndAccounts(
   }
 }
 
-export async function getInvitePreview(token: string): Promise<{ data: InvitePreviewData | null; error: any }> {
+export async function getInvitePreview(
+  token: string,
+  urlHints?: InvitePreviewHints,
+): Promise<{ data: InvitePreviewData | null; error: any }> {
+  const hints: InvitePreviewHints = {
+    ...parseInviteLinkHints(),
+    ...(urlHints || {}),
+  };
+
   try {
     let rawData: any = null;
     let rawError: any = null;
@@ -1429,14 +1620,15 @@ export async function getInvitePreview(token: string): Promise<{ data: InvitePre
         organisation_name: rawData.organisation_name ?? "Logistixware",
         email: rawData.email,
         role: rawData.role,
-        department: rawData.department,
-        organisation_id: rawData.organisation_id,
+        department: rawData.department || undefined,
+        position: rawData.position || undefined,
+        organisation_id: rawData.organisation_id || undefined,
         expired: Boolean(rawData.expired),
       };
     }
 
-    // Enrich missing department / organisation_id from table or cached local invites
-    if (!preview || !preview.department || !preview.organisation_id) {
+    // Enrich missing department / position / organisation_id from table or cached local invites
+    if (!preview || !preview.department || !preview.position || !preview.organisation_id) {
       try {
         const { data: tblData } = await supabase
           .from("org_invites")
@@ -1466,7 +1658,7 @@ export async function getInvitePreview(token: string): Promise<{ data: InvitePre
         // ignore RLS restrictions for anonymous preview
       }
 
-      if ((!preview || !preview.department || !preview.organisation_id) && typeof window !== "undefined") {
+      if ((!preview || !preview.department || !preview.position || !preview.organisation_id) && typeof window !== "undefined") {
         try {
           const cachedRaw = localStorage.getItem("mc_cached_org_invites");
           if (cachedRaw) {
@@ -1479,12 +1671,14 @@ export async function getInvitePreview(token: string): Promise<{ data: InvitePre
                   email: cached.email,
                   role: cached.role,
                   department: cached.department,
+                  position: cached.position,
                   expired: cached.expires_at ? new Date(cached.expires_at) < new Date() : false,
                   organisation_id: cached.organisation_id,
                   logo_url: LOGISTIXWARE_DEFAULT_LOGO,
                 };
               } else {
                 preview.department = preview.department || cached.department;
+                preview.position = preview.position || cached.position;
                 preview.organisation_id = preview.organisation_id || cached.organisation_id;
                 preview.role = cached.role || preview.role;
               }
@@ -1497,9 +1691,34 @@ export async function getInvitePreview(token: string): Promise<{ data: InvitePre
     }
 
     if (preview) {
-      const elevated = resolveEffectiveMemberRole(preview.role as Role, preview.department);
-      if (elevated) {
-        preview.role = elevated;
+      // Apply safe URL hints (from ?r=...&d=...&p=...) when legacy live get_invite_preview()
+      // omitted department/position or stored DB fallback 'technician' for HR/Accountant/Stores/Procurement/Safety.
+      // Security: URL hints can NEVER escalate an invite to 'owner' or 'manager'.
+      if (!preview.department && hints.department) {
+        preview.department = String(hints.department).trim();
+      }
+      if (!preview.position && hints.position) {
+        preview.position = String(hints.position).trim();
+      }
+      const safeHintRole = String(hints.role || "").toLowerCase().trim() as Role;
+      const isAllowedHintRole =
+        safeHintRole === "hr" ||
+        safeHintRole === "accountant" ||
+        safeHintRole === "engineer" ||
+        safeHintRole === "technician" ||
+        safeHintRole === "viewer";
+
+      const deptOrPosRole = resolveRoleFromDepartment(preview.department, preview.position);
+      const effectiveRole =
+        resolveEffectiveMemberRole(
+          preview.role as Role,
+          preview.department,
+          deptOrPosRole || (isAllowedHintRole ? safeHintRole : null),
+        ) ||
+        (preview.role === "technician" && isAllowedHintRole ? safeHintRole : preview.role);
+
+      if (effectiveRole) {
+        preview.role = effectiveRole;
       }
     }
 
@@ -1545,30 +1764,61 @@ export async function getInvitePreview(token: string): Promise<{ data: InvitePre
   }
 }
 
-export async function acceptOrgInvite(token: string): Promise<AcceptInviteResult> {
+export async function acceptOrgInvite(
+  token: string,
+  urlHints?: InvitePreviewHints,
+): Promise<AcceptInviteResult> {
+  const hints: InvitePreviewHints = {
+    ...parseInviteLinkHints(),
+    ...(urlHints || {}),
+  };
+
   // Strategy 1: Call Postgres SECURITY DEFINER RPC
   try {
     const { data: rpcData, error: rpcError } = await (supabase as any)
       .rpc("accept_org_invite", { _token: token });
 
     if (!rpcError && rpcData?.success) {
+      const effectiveDept = rpcData.department || hints.department || null;
+      const effectivePos = hints.position || null;
+      const safeHintRole = String(hints.role || "").toLowerCase().trim() as Role;
+      const allowedHint =
+        safeHintRole === "hr" || safeHintRole === "accountant" || safeHintRole === "engineer" || safeHintRole === "viewer"
+          ? safeHintRole
+          : null;
       const effectiveRole =
-        resolveEffectiveMemberRole(rpcData.role as Role, rpcData.department) || rpcData.role;
+        resolveEffectiveMemberRole(
+          rpcData.role as Role,
+          effectiveDept,
+          resolveRoleFromDepartment(effectiveDept, effectivePos) || allowedHint,
+        ) || rpcData.role;
+
       try {
         await supabase.auth.updateUser({
           data: {
             organisation_id: rpcData.organisation_id,
             organisation_name: rpcData.organisation_name,
             role: effectiveRole,
-            department: rpcData.department || null,
+            department: effectiveDept,
+            ...(effectivePos ? { position: effectivePos } : {}),
           },
         });
+        if (effectiveDept) {
+          const { data: { user: currUser } } = await supabase.auth.getUser();
+          if (currUser?.id) {
+            await supabase
+              .from("profiles")
+              .update({ department: effectiveDept })
+              .eq("id", currUser.id);
+          }
+        }
       } catch {
         // non-fatal metadata sync
       }
       return {
         ...rpcData,
         role: effectiveRole,
+        department: effectiveDept || undefined,
       } as AcceptInviteResult;
     }
     if (rpcError && !rpcError.message?.includes("function") && !rpcError.message?.includes("not found")) {
@@ -1601,7 +1851,7 @@ export async function acceptOrgInvite(token: string): Promise<AcceptInviteResult
   try {
     const { data: { user } } = await supabase.auth.getUser();
     if (user) {
-      const previewRes = await getInvitePreview(token);
+      const previewRes = await getInvitePreview(token, hints);
       const orgName = previewRes.data?.organisation_name || "the organisation";
       const role =
         resolveEffectiveMemberRole((previewRes.data?.role || "mechanic") as Role, previewRes.data?.department) ||
@@ -1681,10 +1931,11 @@ export async function acceptOrgInviteWithPassword(
   token: string,
   password: string,
   fullName?: string,
-  emailHint?: string
+  emailHint?: string,
+  urlHints?: InvitePreviewHints,
 ): Promise<AcceptInviteResult> {
-  // 1. Get preview to know the email, role, and organisation name
-  const previewRes = await getInvitePreview(token);
+  // 1. Get preview to know the email, role, department, position, and organisation name
+  const previewRes = await getInvitePreview(token, urlHints);
   if (previewRes.data?.expired) {
     throw new Error("This invite has expired.");
   }

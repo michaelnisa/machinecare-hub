@@ -10,6 +10,7 @@ Deno.serve(async (req) => {
     return new Response(null, { headers: corsHeaders })
   }
 
+  try {
   let body: any = {}
   try {
     body = await req.json()
@@ -79,15 +80,21 @@ Deno.serve(async (req) => {
         )
       }
 
-      await adminClient.from('profiles').upsert(
-        {
-          id: user.id,
-          organisation_id: orgId,
-          department: invite.department || null,
-          full_name: user.user_metadata?.full_name || user.email?.split('@')[0] || 'User',
-        },
-        { onConflict: 'id' }
-      )
+      const invitePosition = (invite as any).position || body.position || null
+      const profilePayloadA: Record<string, any> = {
+        id: user.id,
+        organisation_id: orgId,
+        department: invite.department || body.department || null,
+        full_name: user.user_metadata?.full_name || user.email?.split('@')[0] || 'User',
+      }
+      if (invitePosition) profilePayloadA.position = invitePosition
+      const { error: profErrA } = await adminClient
+        .from('profiles')
+        .upsert(profilePayloadA, { onConflict: 'id' })
+      if (profErrA && /position/i.test(profErrA.message || '')) {
+        delete profilePayloadA.position
+        await adminClient.from('profiles').upsert(profilePayloadA, { onConflict: 'id' })
+      }
 
       const { error: rErrA } = await adminClient.from('user_roles').upsert(
         {
@@ -142,6 +149,8 @@ Deno.serve(async (req) => {
   }
 
   const fullName = body.full_name ? String(body.full_name).trim() : invite.email.split('@')[0]
+  const inviteDepartment = invite.department || body.department || null
+  const invitePosition = (invite as any).position || body.position || null
   let userId: string | null = null
 
   // Create user directly with auto-confirmed email
@@ -154,7 +163,8 @@ Deno.serve(async (req) => {
       organisation_id: orgId,
       organisation_name: orgName,
       role: assignedRole,
-      department: invite.department,
+      department: inviteDepartment,
+      ...(invitePosition ? { position: invitePosition } : {}),
     },
   })
 
@@ -184,7 +194,8 @@ Deno.serve(async (req) => {
           organisation_id: orgId,
           organisation_name: orgName,
           role: assignedRole,
-          department: invite.department,
+          department: inviteDepartment,
+          ...(invitePosition ? { position: invitePosition } : {}),
         },
       })
     }
@@ -197,15 +208,20 @@ Deno.serve(async (req) => {
     )
   }
 
-  await adminClient.from('profiles').upsert(
-    {
-      id: userId,
-      organisation_id: orgId,
-      full_name: fullName,
-      department: invite.department || null,
-    },
-    { onConflict: 'id' }
-  )
+  const profilePayloadB: Record<string, any> = {
+    id: userId,
+    organisation_id: orgId,
+    full_name: fullName,
+    department: inviteDepartment,
+  }
+  if (invitePosition) profilePayloadB.position = invitePosition
+  const { error: profErrB } = await adminClient
+    .from('profiles')
+    .upsert(profilePayloadB, { onConflict: 'id' })
+  if (profErrB && /position/i.test(profErrB.message || '')) {
+    delete profilePayloadB.position
+    await adminClient.from('profiles').upsert(profilePayloadB, { onConflict: 'id' })
+  }
 
   const { error: rErrB } = await adminClient.from('user_roles').upsert(
     {

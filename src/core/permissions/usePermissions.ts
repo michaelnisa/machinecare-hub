@@ -181,6 +181,51 @@ export function resolveEffectiveMemberRole(
   return deptRole;
 }
 
+/**
+ * Returns a clear, human-readable Role / Position label for invite previews and Team tables
+ * so HR, Finance, Stores, Procurement, Fleet Dispatch, and Safety invites never display raw "technician".
+ */
+export function getFriendlyInviteRoleTitle(
+  role?: string | null,
+  department?: string | null,
+  position?: string | null,
+  isFleetMode = true
+): string {
+  const cleanPos = String(position || "").trim();
+  if (cleanPos) return cleanPos;
+
+  const dept = String(department || "").toLowerCase().trim();
+  const r = String(role || "").toLowerCase().trim() as Role;
+
+  if (r === "owner") return isFleetMode ? FLEET_ROLE_TITLES.owner : "Owner";
+  if (r === "manager") return isFleetMode ? FLEET_ROLE_TITLES.manager : "Manager";
+  if (r === "hr" || dept === "hr" || dept.includes("human resource")) {
+    return isFleetMode ? FLEET_ROLE_TITLES.hr : "Human Resources Manager";
+  }
+  if (r === "accountant" || dept === "finance" || dept === "accounting" || dept.includes("account")) {
+    return isFleetMode ? FLEET_ROLE_TITLES.accountant : "Financial Accountant";
+  }
+  if (dept === "stores" || dept === "inventory" || dept.includes("spare part") || dept.includes("store")) {
+    return "Stores & Spares Controller";
+  }
+  if (dept.includes("procurement") || dept.includes("sourcing") || dept.includes("purchas")) {
+    return "Procurement Officer";
+  }
+  if (dept === "safety" || dept.includes("safety") || dept.includes("journey") || dept.includes("ehs")) {
+    return isFleetMode ? "Safety & Journey Officer" : "Safety / HSE Officer";
+  }
+  if (dept.includes("dispatch") || dept.includes("fleet operation") || r === "viewer") {
+    return isFleetMode ? FLEET_ROLE_TITLES.viewer : "Operations Coordinator";
+  }
+  if (r === "engineer") {
+    return isFleetMode ? FLEET_ROLE_TITLES.engineer : "Lead Engineer";
+  }
+  if (r === "technician" || dept.includes("workshop") || dept.includes("mechanic") || dept.includes("maintenance")) {
+    return isFleetMode ? FLEET_ROLE_TITLES.technician : "Maintenance Technician";
+  }
+  return r ? r.charAt(0).toUpperCase() + r.slice(1) : "Team Member";
+}
+
 export function usePermissions() {
   const { user, profile } = useAuth();
   const [role, setRole] = useState<Role | null>(null);

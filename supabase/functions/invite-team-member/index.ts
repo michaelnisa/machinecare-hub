@@ -541,9 +541,14 @@ Deno.serve(async (req) => {
       .single()
     const orgName = org?.name || 'your organisation'
 
-    // 4. Generate unique invite token
+    // 4. Generate unique invite token & self-describing invite URL
     const token = crypto.randomUUID().replace(/-/g, '') + crypto.randomUUID().replace(/-/g, '').slice(0, 8)
-    const inviteLink = `${appOrigin}/accept-invite/${token}`
+    const linkParams = new URLSearchParams()
+    if (requestedRole) linkParams.set('r', String(requestedRole))
+    if (department) linkParams.set('d', String(department))
+    if (position) linkParams.set('p', String(position))
+    const qs = linkParams.toString()
+    const inviteLink = `${appOrigin.replace(/\/+$/, '')}/accept-invite/${token}${qs ? `?${qs}` : ''}`
 
     // 5. Upsert into org_invites table
     // Delete any previous pending invite for this email in this org

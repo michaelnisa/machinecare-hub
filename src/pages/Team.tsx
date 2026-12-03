@@ -3,7 +3,11 @@ import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
 import { useUserRole, type Role } from "@/hooks/useUserRole";
 import { useIndustry } from "@/hooks/useIndustry";
-import { FLEET_ROLE_TITLES, FLEET_ROLE_DESCRIPTIONS } from "@/core/permissions/usePermissions";
+import {
+  FLEET_ROLE_TITLES,
+  FLEET_ROLE_DESCRIPTIONS,
+  getFriendlyInviteRoleTitle,
+} from "@/core/permissions/usePermissions";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -51,6 +55,9 @@ import {
   saveLocalMemberPosition,
   updateMemberAccessAndPosition,
   linkExistingMemberByEmail,
+  buildInviteLink,
+  getRemovedTeamMembers,
+  unmarkRemovedTeamMember,
 } from "@/services/inviteService";
 
 const getDefaultPositionForRole = (r: Role, isFleetMode = false): string => {
@@ -155,6 +162,9 @@ export default function Team() {
 
     const allInvites = inv ?? [];
     const localPositions = getLocalMemberPositions(profile.organisation_id);
+    const removedCache = getRemovedTeamMembers(profile.organisation_id);
+    const removedIdSet = new Set(removedCache.ids);
+    const removedEmailSet = new Set(removedCache.emails);
     const deptByAcceptedUser: Record<string, string> = {};
     const emailByAcceptedUser: Record<string, string> = {};
     const posByAcceptedUser: Record<string, string> = {};
@@ -179,25 +189,37 @@ export default function Team() {
 
     const profileIds = new Set<string>();
     const knownEmails = new Set<string>();
-    const activeMembers = (m ?? []).map((member: any) => {
-      profileIds.add(member.id);
-      const emailLower = (emailByAcceptedUser[member.id] || "").toLowerCase();
-      if (emailLower) knownEmails.add(emailLower);
-      const resolvedDept = member.department || deptByAcceptedUser[member.id] || null;
-      const resolvedPos =
-        member.position ||
-        localPositions[member.id] ||
-        (emailLower ? localPositions[emailLower] : "") ||
-        posByAcceptedUser[member.id] ||
-        null;
-      return {
-        ...member,
-        department: resolvedDept,
-        position: resolvedPos,
-        email: emailByAcceptedUser[member.id] || null,
-        hasRoleRecord: Boolean(byUser[member.id]?.length),
-      };
-    });
+    const activeMembers = (m ?? [])
+      .filter((member: any) => {
+        if (member.id === profile.id) return true;
+        const hasRole = Boolean(byUser[member.id]?.length);
+        if (hasRole) return true;
+        const emailLower = (emailByAcceptedUser[member.id] || "").toLowerCase();
+        // Hide stale profiles whose user_roles & org_invites were removed by GM
+        if (removedIdSet.has(member.id) || (emailLower && removedEmailSet.has(emailLower))) {
+          return false;
+        }
+        return true;
+      })
+      .map((member: any) => {
+        profileIds.add(member.id);
+        const emailLower = (emailByAcceptedUser[member.id] || "").toLowerCase();
+        if (emailLower) knownEmails.add(emailLower);
+        const resolvedDept = member.department || deptByAcceptedUser[member.id] || null;
+        const resolvedPos =
+          member.position ||
+          localPositions[member.id] ||
+          (emailLower ? localPositions[emailLower] : "") ||
+          posByAcceptedUser[member.id] ||
+          null;
+        return {
+          ...member,
+          department: resolvedDept,
+          position: resolvedPos,
+          email: emailByAcceptedUser[member.id] || null,
+          hasRoleRecord: Boolean(byUser[member.id]?.length),
+        };
+      });
 
     // Ensure accepted invites (and direct-created invites that already have accepted_by set
     // while awaiting first login) appear cleanly in Members so GM never sees only 1 member
@@ -331,6 +353,7 @@ export default function Team() {
       profile.organisation_id,
       deleteMemberTarget.id,
       deleteMemberTarget.email,
+      (deleteMemberTarget as any).inviteRowId,
     );
     setDeletingMembers(false);
     if (!res.success) {
@@ -343,19 +366,23 @@ export default function Team() {
 
   const handleDeleteAllInvitedMembers = async () => {
     if (!profile?.organisation_id) return;
-    const deletableIds = members
-      .filter((m) => {
-        const userRoles = roles[m.id] ?? [];
-        const primary = resolveDisplayRole((userRoles[0] ?? "viewer") as Role, m.department);
-        return m.id !== profile.id && primary !== "owner";
-      })
-      .map((m) => m.id);
+    const deletableMembers = members.filter((m) => {
+      const userRoles = roles[m.id] ?? [];
+      const primary = resolveDisplayRole((userRoles[0] ?? "viewer") as Role, m.department);
+      return m.id !== profile.id && primary !== "owner";
+    });
+    const deletableIds = deletableMembers.map((m) => m.id);
+    const deletableEmails = [
+      ...deletableMembers.map((m) => m.email).filter(Boolean),
+      ...invites.map((inv) => inv.email).filter(Boolean),
+    ] as string[];
 
     setDeletingMembers(true);
     const res = await deleteAllInvitedMembersAndAccounts(
       profile.organisation_id,
       profile.id,
       deletableIds,
+      deletableEmails,
     );
     setDeletingMembers(false);
     if (!res.success) {
@@ -509,12 +536,22 @@ export default function Team() {
             </thead>
             <tbody>
               {invites.map((inv) => {
-                const link = `${window.location.origin}/accept-invite/${inv.token}`;
                 const expired = new Date(inv.expires_at) < new Date();
                 const isResending = resendingEmailId === inv.id;
                 const localPositions = profile?.organisation_id ? getLocalMemberPositions(profile.organisation_id) : {};
                 const invPos = inv.position || localPositions[String(inv.email || "").toLowerCase()] || "";
                 const displayInvRole = resolveDisplayRole(inv.role as Role, inv.department);
+                const friendlyLabel = getFriendlyInviteRoleTitle(
+                  displayInvRole,
+                  inv.department,
+                  invPos,
+                  isFleetMode,
+                );
+                const link = buildInviteLink(window.location.origin, inv.token, {
+                  role: displayInvRole,
+                  department: inv.department || getDepartmentForRole(displayInvRole),
+                  position: invPos || friendlyLabel,
+                });
                 return (
                   <tr key={inv.id} className="border-t border-border">
                     <td className="px-5 py-3">
@@ -523,8 +560,10 @@ export default function Team() {
                     </td>
                     <td className="px-5 py-3">
                       <div className="flex flex-col">
-                        {invPos && <span className="font-semibold text-xs text-foreground">{invPos}</span>}
-                        <span className="capitalize text-xs text-muted-foreground">{getRoleTitle(displayInvRole)}</span>
+                        <span className="font-semibold text-xs text-foreground">{friendlyLabel}</span>
+                        {inv.department && (
+                          <span className="text-[11px] text-muted-foreground">{inv.department}</span>
+                        )}
                       </div>
                     </td>
                     <td className="px-5 py-3 text-muted-foreground">
@@ -997,13 +1036,19 @@ function InviteDialog({
       }
 
       if (!fnError && data?.success) {
+        if (profile.organisation_id) {
+          unmarkRemovedTeamMember(profile.organisation_id, null, normalizedEmail);
+        }
+        const enrichedInviteLink = data.token
+          ? buildInviteLink(appOrigin, data.token, { role, department, position: effectivePosition })
+          : data.inviteLink;
         setCreatedResult({
           directCreated: false,
           email: normalizedEmail,
           role,
           department,
           position: effectivePosition,
-          inviteLink: data.inviteLink || `${appOrigin}/accept-invite/${data.token}`,
+          inviteLink: enrichedInviteLink,
           organisationName: data.organisationName || orgName,
         });
         if (data.token) {
@@ -1016,6 +1061,7 @@ function InviteDialog({
               email: normalizedEmail,
               role,
               department,
+              position: effectivePosition,
               status: "pending",
               expires_at: new Date(Date.now() + 7 * 86400000).toISOString(),
             };
@@ -1088,7 +1134,14 @@ function InviteDialog({
         return toast.error(formatSafeErrorMessage(error, "Could not create team invite. Please check your permissions and try again."));
       }
 
-      const fallbackLink = `${appOrigin}/accept-invite/${data.token}`;
+      if (profile.organisation_id) {
+        unmarkRemovedTeamMember(profile.organisation_id, null, normalizedEmail);
+      }
+      const fallbackLink = buildInviteLink(appOrigin, data.token, {
+        role,
+        department,
+        position: effectivePosition,
+      });
       try {
         const cachedRaw = localStorage.getItem("mc_cached_org_invites") || "{}";
         const cachedMap = JSON.parse(cachedRaw);
@@ -1098,6 +1151,7 @@ function InviteDialog({
           email: normalizedEmail,
           role,
           department,
+          position: effectivePosition,
           status: "pending",
           expires_at: new Date(Date.now() + 7 * 86400000).toISOString(),
         };

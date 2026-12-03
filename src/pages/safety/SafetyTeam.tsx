@@ -31,6 +31,7 @@ import {
 import { toast } from "sonner";
 import { formatDate, initials } from "@/lib/format";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { buildInviteLink } from "@/services/inviteService";
 
 export type SafetyRole = "manager" | "officer" | "auditor" | "first_aid";
 
@@ -258,7 +259,13 @@ export default function SafetyTeam() {
             </thead>
             <tbody>
               {invites.map((inv) => {
-                const inviteLink = `${window.location.origin}/accept-invite/${inv.token}`;
+                const safetyTitle =
+                  SAFETY_ROLES.find((r) => r.id === inv.safety_role)?.label || "Safety Officer";
+                const inviteLink = buildInviteLink(window.location.origin, inv.token, {
+                  role: inv.role || "technician",
+                  department: inv.department || "Safety & Journey Management",
+                  position: safetyTitle,
+                });
                 const isResending = resendingEmailId === inv.id;
                 return (
                   <tr key={inv.id} className="border-t border-border/50">
@@ -452,19 +459,27 @@ function InviteSafetyMemberDialog({ open, onOpenChange, orgId, invitedBy, onInvi
     const targetRole = SAFETY_ROLES.find((r) => r.id === safetyRole)?.appRole || "technician";
 
     try {
+      const safetyTitle = SAFETY_ROLES.find((r) => r.id === safetyRole)?.label || "Safety Officer";
       const { data, error: fnError } = await supabase.functions.invoke("invite-team-member", {
         body: {
           email: normalizedEmail,
           full_name: fullName.trim() || undefined,
           role: targetRole,
           department: "safety",
+          position: safetyTitle,
           safety_role: safetyRole,
           origin: appOrigin,
         },
       });
 
       if (!fnError && data?.success) {
-        const link = data.inviteLink || `${appOrigin}/accept-invite/${data.token}`;
+        const link =
+          data.inviteLink ||
+          buildInviteLink(appOrigin, data.token, {
+            role: targetRole,
+            department: "Safety & Journey Management",
+            position: safetyTitle,
+          });
         setCreatedLink(link);
         setEmailDispatched(Boolean(data.emailSent));
         setStatusMessage(data.message);
@@ -495,7 +510,12 @@ function InviteSafetyMemberDialog({ open, onOpenChange, orgId, invitedBy, onInvi
         return toast.error(insErr.message);
       }
 
-      const fallbackLink = `${appOrigin}/accept-invite/${token}`;
+      const safetyTitle = SAFETY_ROLES.find((r) => r.id === safetyRole)?.label || "Safety Officer";
+      const fallbackLink = buildInviteLink(appOrigin, token, {
+        role: targetRole,
+        department: "Safety & Journey Management",
+        position: safetyTitle,
+      });
       setCreatedLink(fallbackLink);
       setEmailDispatched(false);
       setStatusMessage("Invite link created! Share it directly with your safety team member.");
