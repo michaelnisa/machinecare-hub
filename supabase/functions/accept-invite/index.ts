@@ -86,13 +86,15 @@ Deno.serve(async (req) => {
         organisation_id: orgId,
         department: invite.department || body.department || null,
         full_name: user.user_metadata?.full_name || user.email?.split('@')[0] || 'User',
+        role: assignedRole,
       }
       if (invitePosition) profilePayloadA.position = invitePosition
       const { error: profErrA } = await adminClient
         .from('profiles')
         .upsert(profilePayloadA, { onConflict: 'id' })
-      if (profErrA && /position/i.test(profErrA.message || '')) {
+      if (profErrA && /position|role/i.test(profErrA.message || '')) {
         delete profilePayloadA.position
+        delete profilePayloadA.role
         await adminClient.from('profiles').upsert(profilePayloadA, { onConflict: 'id' })
       }
 
@@ -213,13 +215,15 @@ Deno.serve(async (req) => {
     organisation_id: orgId,
     full_name: fullName,
     department: inviteDepartment,
+    role: assignedRole,
   }
   if (invitePosition) profilePayloadB.position = invitePosition
   const { error: profErrB } = await adminClient
     .from('profiles')
     .upsert(profilePayloadB, { onConflict: 'id' })
-  if (profErrB && /position/i.test(profErrB.message || '')) {
+  if (profErrB && /position|role/i.test(profErrB.message || '')) {
     delete profilePayloadB.position
+    delete profilePayloadB.role
     await adminClient.from('profiles').upsert(profilePayloadB, { onConflict: 'id' })
   }
 

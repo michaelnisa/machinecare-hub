@@ -92,8 +92,8 @@ Deno.serve(async (req) => {
         .eq('id', profile.organisation_id)
         .maybeSingle()
 
-      // 1. Update profiles.department & optional profiles.position (graceful fallback if position column not yet added)
-      const profileUpdate: Record<string, any> = { department: targetDept }
+      // 1. Update profiles.department, profiles.role & optional profiles.position
+      const profileUpdate: Record<string, any> = { department: targetDept, role: requestedRole }
       if (targetPosition !== undefined) {
         profileUpdate.position = targetPosition || null
       }
@@ -103,7 +103,7 @@ Deno.serve(async (req) => {
         .eq('id', targetUserId)
         .eq('organisation_id', profile.organisation_id)
 
-      if (profUpdateErr && targetPosition !== undefined && /position/i.test(profUpdateErr.message || '')) {
+      if (profUpdateErr && /position|role/i.test(profUpdateErr.message || '')) {
         await adminClient
           .from('profiles')
           .update({ department: targetDept })
@@ -265,14 +265,16 @@ Deno.serve(async (req) => {
         organisation_id: profile.organisation_id,
         full_name: effectiveName,
         department: targetDept,
+        role: requestedRole,
       }
       if (targetPosition) profileRow.position = targetPosition
 
       const { error: upsertProfErr } = await adminClient
         .from('profiles')
         .upsert(profileRow, { onConflict: 'id' })
-      if (upsertProfErr && targetPosition && /position/i.test(upsertProfErr.message || '')) {
+      if (upsertProfErr && /position|role/i.test(upsertProfErr.message || '')) {
         delete profileRow.position
+        delete profileRow.role
         await adminClient.from('profiles').upsert(profileRow, { onConflict: 'id' })
       }
 
@@ -764,17 +766,19 @@ Deno.serve(async (req) => {
         )
       }
 
-      // Link profile (with fallback if position column isn't added yet)
+      // Link profile (with fallback if position/role column isn't added yet)
       const profPayload: Record<string, any> = {
         id: userId,
         organisation_id: profile.organisation_id,
         full_name: fullName || normalizedEmail.split('@')[0],
         department: department || null,
+        role: requestedRole,
       }
       if (position) profPayload.position = position
       const { error: profErr } = await adminClient.from('profiles').upsert(profPayload, { onConflict: 'id' })
-      if (profErr && position && /position/i.test(profErr.message || '')) {
+      if (profErr && /position|role/i.test(profErr.message || '')) {
         delete profPayload.position
+        delete profPayload.role
         await adminClient.from('profiles').upsert(profPayload, { onConflict: 'id' })
       }
 
