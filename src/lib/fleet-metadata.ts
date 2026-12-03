@@ -277,7 +277,7 @@ export function parseMachine(raw: any, index?: number): FleetVehicle {
   let user_notes: string | null = raw.notes ?? null;
   let vehicle_code: string | null = null;
 
-  let current_hours: number | null = raw.current_hours ?? null;
+  const current_hours: number | null = raw.current_hours ?? null;
   let auto_pm_enabled: boolean = false;
   let auto_pm_hours_interval: number | null = null;
   let auto_pm_km_interval: number | null = null;
@@ -839,7 +839,9 @@ export function parseDriver(raw: any, index?: number): FleetDriver {
     try {
       const cached = localStorage.getItem(`fleet_driver_pin_${raw.id}`);
       if (cached) login_pin = cached;
-    } catch {}
+    } catch {
+      // ignore storage errors
+    }
   }
 
   if (raw.notes && typeof raw.notes === "string" && raw.notes.startsWith("{") && raw.notes.endsWith("}")) {
@@ -874,7 +876,9 @@ export function parseDriver(raw: any, index?: number): FleetDriver {
       if (typeof parsed.manually_edited === "boolean") manually_edited = parsed.manually_edited;
       if (parsed.login_pin || parsed.pin) login_pin = String(parsed.login_pin || parsed.pin).trim();
       user_notes = parsed.text ?? null;
-    } catch {}
+    } catch {
+      // ignore malformed notes JSON
+    }
   } else if (raw.notes && typeof raw.notes === "string" && !raw.notes.startsWith("{")) {
     user_notes = raw.notes;
   }
@@ -938,8 +942,44 @@ export function parseDriver(raw: any, index?: number): FleetDriver {
 }
 
 /**
- * Saves or updates a driver's portal login PIN in database metadata.
- * Also caches in localStorage for instant access on personal mobile devices.
+ * Hashes a driver portal PIN with SHA-256 salted by driverId so plaintext PINs are
+ * never stored in drivers.notes or localStorage.
+ */
+export async function hashDriverPin(driverId: string, rawPin: string): Promise<string> {
+  const clean = rawPin.trim();
+  if (!clean) return "";
+  if (clean.startsWith("sha256:")) return clean;
+  if (typeof crypto !== "undefined" && crypto.subtle) {
+    const data = new TextEncoder().encode(`mc-driver-pin-v1:${driverId}:${clean}`);
+    const digest = await crypto.subtle.digest("SHA-256", data);
+    const hex = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+    return `sha256:${hex}`;
+  }
+  return clean;
+}
+
+/**
+ * Verifies a driver's entered PIN against either a hashed ("sha256:...") or legacy plaintext PIN.
+ */
+export async function verifyDriverPin(
+  driverId: string,
+  enteredPin: string,
+  storedPin: string | null | undefined
+): Promise<{ valid: boolean; needsUpgrade: boolean }> {
+  const cleanEntered = (enteredPin || "").trim();
+  const cleanStored = (storedPin || "").trim();
+  if (!cleanEntered || !cleanStored) return { valid: false, needsUpgrade: false };
+  if (cleanStored.startsWith("sha256:")) {
+    const computed = await hashDriverPin(driverId, cleanEntered);
+    return { valid: computed === cleanStored, needsUpgrade: false };
+  }
+  const match = cleanEntered === cleanStored;
+  return { valid: match, needsUpgrade: match };
+}
+
+/**
+ * Saves or updates a driver's portal login PIN in database metadata (hashed).
+ * Also caches the hashed PIN in localStorage for offline access on mobile devices.
  */
 export async function saveDriverPin(
   driverId: string,
@@ -947,15 +987,18 @@ export async function saveDriverPin(
 ): Promise<{ success: boolean; error?: string }> {
   try {
     const cleanPin = newPin ? newPin.trim() : null;
+    const storedPin = cleanPin ? await hashDriverPin(driverId, cleanPin) : null;
 
     if (typeof window !== "undefined") {
       try {
-        if (cleanPin) {
-          localStorage.setItem(`fleet_driver_pin_${driverId}`, cleanPin);
+        if (storedPin) {
+          localStorage.setItem(`fleet_driver_pin_${driverId}`, storedPin);
         } else {
           localStorage.removeItem(`fleet_driver_pin_${driverId}`);
         }
-      } catch {}
+      } catch {
+        // ignore storage access errors
+      }
     }
 
     const { data: rawDriver } = await supabase
@@ -975,8 +1018,9 @@ export async function saveDriverPin(
       meta = { text: rawDriver.notes };
     }
 
-    if (cleanPin) {
-      meta.login_pin = cleanPin;
+    if (storedPin) {
+      meta.login_pin = storedPin;
+      delete meta.pin;
     } else {
       delete meta.login_pin;
       delete meta.pin;
@@ -995,7 +1039,9 @@ export async function saveDriverPin(
       if (typeof window !== "undefined") {
         localStorage.removeItem(`fleet_pin_lock_${driverId}`);
       }
-    } catch {}
+    } catch {
+      // ignore storage errors
+    }
 
     return { success: true };
   } catch (err: any) {
@@ -1020,7 +1066,9 @@ export function checkPinLockout(driverId: string): { isLocked: boolean; remainin
     if (lockedUntil && now >= lockedUntil) {
       localStorage.removeItem(`fleet_pin_lock_${driverId}`);
     }
-  } catch {}
+  } catch {
+    // ignore storage errors
+  }
   return { isLocked: false };
 }
 
@@ -1031,7 +1079,11 @@ export function recordFailedPinAttempt(driverId: string): { isLocked: boolean; r
     const raw = localStorage.getItem(key);
     let attempts = 0;
     if (raw) {
-      try { attempts = JSON.parse(raw).attempts || 0; } catch {}
+      try {
+        attempts = JSON.parse(raw).attempts || 0;
+      } catch {
+        attempts = 0;
+      }
     }
     attempts += 1;
     if (attempts >= MAX_FAILED_PIN_ATTEMPTS) {
@@ -1052,7 +1104,9 @@ export function clearPinLockout(driverId: string): void {
     if (typeof window !== "undefined") {
       localStorage.removeItem(`fleet_pin_lock_${driverId}`);
     }
-  } catch {}
+  } catch {
+    // ignore storage errors
+  }
 }
 
 export function verifyDriverIdentitySecret(
@@ -1067,12 +1121,11 @@ export function verifyDriverIdentitySecret(
   const clean = secretInput.trim().toUpperCase().replace(/[\s-]/g, "");
   const code = (driver.driver_code || "").trim().toUpperCase().replace(/[\s-]/g, "");
   const lic = (driver.licence_number || "").trim().toUpperCase().replace(/[\s-]/g, "");
-  const phoneDigits = (driver.phone || "").replace(/\D/g, "");
-  const last4 = phoneDigits.slice(-4);
 
+  // SECURITY: Require Driver ID code or Driving Licence number — never accept
+  // the last 4 digits of the phone number (which is the public login identifier).
   if (code && clean === code) return true;
   if (lic && clean === lic) return true;
-  if (last4 && clean === last4) return true;
   return false;
 }
 

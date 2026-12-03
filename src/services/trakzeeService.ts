@@ -430,7 +430,7 @@ async function extractEdgeFunctionError(error: any): Promise<string> {
     try {
       const errJson = await error.context.json();
       if (errJson?.error) return errJson.error;
-    } catch (_) {}
+    } catch { /* non-fatal */ }
   }
   const msg = error.message || String(error);
   if (msg.includes("Failed to send a request") || msg.includes("Relay Error")) {
@@ -445,23 +445,28 @@ async function extractEdgeFunctionError(error: any): Promise<string> {
  */
 export async function getTrakzeeSettings(organisationId: string): Promise<TrakzeeConfig> {
   try {
-    const { data, error } = await (supabase as any)
-      .from("organisations")
-      .select("trakzee_enabled, trakzee_server_url, trakzee_username, trakzee_password, trakzee_company_name, trakzee_project_id, trakzee_last_synced_at")
-      .eq("id", organisationId)
-      .maybeSingle();
+    const [{ data, error }, { data: secretStatus }] = await Promise.all([
+      (supabase as any)
+        .from("organisations")
+        .select("trakzee_enabled, trakzee_server_url, trakzee_username, trakzee_company_name, trakzee_project_id, trakzee_last_synced_at")
+        .eq("id", organisationId)
+        .maybeSingle(),
+      (supabase as any)
+        .rpc("get_organisation_secret_status", { _org_id: organisationId })
+        .catch(() => ({ data: null })),
+    ]);
 
     if (error || !data) {
       return DEFAULT_TRAKZEE_CONFIG;
     }
 
-    const hasStoredPassword = !!data.trakzee_password && data.trakzee_password.length > 0;
+    const hasStoredPassword = Boolean(secretStatus?.has_trakzee_password);
 
     return {
       trakzee_enabled: data.trakzee_enabled ?? false,
       trakzee_server_url: data.trakzee_server_url || DEFAULT_TRAKZEE_CONFIG.trakzee_server_url,
-      trakzee_username: data.trakzee_username || "",
-      trakzee_password: "", // Kept empty in client state for credential protection
+      trakzee_username: secretStatus?.trakzee_username || data.trakzee_username || "",
+      trakzee_password: "", // Never returned to client state
       has_password: hasStoredPassword,
       trakzee_company_name: data.trakzee_company_name || DEFAULT_TRAKZEE_CONFIG.trakzee_company_name,
       trakzee_project_id: data.trakzee_project_id || DEFAULT_TRAKZEE_CONFIG.trakzee_project_id,
@@ -474,7 +479,8 @@ export async function getTrakzeeSettings(organisationId: string): Promise<Trakze
 
 /**
  * Persists Trakzee configuration for the organisation.
- * SECURITY: Only updates password if the user explicitly provided a new non-empty string.
+ * SECURITY: Passwords are stored strictly in server-only `organisation_secrets` via RPC,
+ * never in member-readable `public.organisations`.
  */
 export async function saveTrakzeeSettings(
   organisationId: string,
@@ -488,11 +494,6 @@ export async function saveTrakzeeSettings(
       trakzee_company_name: cfg.trakzee_company_name.trim() || null,
       trakzee_project_id: cfg.trakzee_project_id.trim() || null,
     };
-
-    // Only update password if a new one was explicitly provided
-    if (cfg.trakzee_password && cfg.trakzee_password.trim().length > 0) {
-      updatePayload.trakzee_password = cfg.trakzee_password.trim();
-    }
 
     const { error } = await (supabase as any)
       .from("organisations")
@@ -508,6 +509,17 @@ export async function saveTrakzeeSettings(
       }
       return { success: false, error: error.message };
     }
+
+    const { data: secRes, error: secErr } = await (supabase as any).rpc("upsert_organisation_secret", {
+      _org_id: organisationId,
+      _trakzee_username: cfg.trakzee_username.trim() || null,
+      _trakzee_password: cfg.trakzee_password && cfg.trakzee_password.trim().length > 0 ? cfg.trakzee_password.trim() : null,
+    });
+
+    if (secErr || secRes?.success === false) {
+      return { success: false, error: secRes?.error || secErr?.message || "Failed to save Trakzee credentials securely" };
+    }
+
     return { success: true };
   } catch (err: any) {
     return { success: false, error: err?.message || "Failed to save settings" };
@@ -596,7 +608,7 @@ export async function directClientSyncTrakzeeFleet(
       if (orgData?.id) {
         targetOrgId = orgData.id;
       }
-    } catch (_) {}
+    } catch { /* non-fatal */ }
 
     const isLogistixwareOrg =
       targetOrgId === "df6b0c4b-e56b-4694-838a-0381eb480043" ||
@@ -614,15 +626,17 @@ export async function directClientSyncTrakzeeFleet(
     }
 
     const serverUrl = (orgData?.trakzee_server_url || DEFAULT_TRAKZEE_CONFIG.trakzee_server_url).replace(/\/+$/, "");
-    const username = orgData?.trakzee_username || (isLogistixwareOrg ? "mdhfrancis@gmail.com" : "");
-    const password = orgData?.trakzee_password || (isLogistixwareOrg ? "Mdh@2023" : "");
+    // SECURITY: Credentials live exclusively in server-side organisation_secrets / Edge Function secrets,
+    // never hardcoded in client bundles.
+    const username = orgData?.trakzee_username || "";
+    const password = "";
     const companyName = orgData?.trakzee_company_name || (isLogistixwareOrg ? "LOGISTIXWARE" : DEFAULT_TRAKZEE_CONFIG.trakzee_company_name);
     const projectId = orgData?.trakzee_project_id || DEFAULT_TRAKZEE_CONFIG.trakzee_project_id;
 
     if (!username || !password) {
       return {
         success: false,
-        error: "Trakzee credentials (username/password) are missing for this organisation.",
+        error: "Live telematics sync must run through the authenticated trakzee-telematics Edge Function.",
         vehicles_returned: 0,
         vehicles_updated: 0,
       };
@@ -685,7 +699,7 @@ export async function directClientSyncTrakzeeFleet(
         try {
           notesObj = JSON.parse(m.notes);
           imei = notesObj.telematics_imei || notesObj.telematics?.imei || null;
-        } catch (_) {}
+        } catch { /* non-fatal */ }
       }
       return {
         ...m,
@@ -906,7 +920,7 @@ export async function directClientSyncTrakzeeFleet(
         .from("organisations")
         .update({ trakzee_last_synced_at: nowIso })
         .eq("id", organisationId);
-    } catch (_) {}
+    } catch { /* non-fatal */ }
 
     return {
       success: true,
@@ -948,7 +962,7 @@ export async function syncTrakzeeDrivers(organisationId: string): Promise<{
 
       orgData = data;
       if (orgData?.id) targetOrgId = orgData.id;
-    } catch (_) {}
+    } catch { /* non-fatal */ }
 
     const isLogistixwareOrg = isLogistixwareOrganisation(targetOrgId, orgData?.name);
 
@@ -994,11 +1008,12 @@ export async function syncTrakzeeDrivers(organisationId: string): Promise<{
       console.warn("[Trakzee] Error reading machines for driver extraction:", mErr);
     }
 
-    // 3. Fallback / Direct API check if telematics is actively enabled with credentials
+    // 3. Direct browser credential login removed for security; live Trakzee API sync
+    // runs strictly server-side via the authenticated `trakzee-telematics` Edge Function.
     try {
       const serverUrl = (orgData?.trakzee_server_url || DEFAULT_TRAKZEE_CONFIG.trakzee_server_url).replace(/\/+$/, "");
-      const username = orgData?.trakzee_username || (isLogistixwareOrg ? "mdhfrancis@gmail.com" : "");
-      const password = orgData?.trakzee_password || (isLogistixwareOrg ? "Mdh@2023" : "");
+      const username = "";
+      const password = "";
       const companyName = orgData?.trakzee_company_name || (isLogistixwareOrg ? "LOGISTIXWARE" : "");
       const projectId = orgData?.trakzee_project_id || (isLogistixwareOrg ? "37" : "");
 
@@ -1319,7 +1334,7 @@ export async function directClientSyncTrakzeeAlerts(
 
       orgData = data;
       if (orgData?.id) targetOrgId = orgData.id;
-    } catch (_) {}
+    } catch { /* non-fatal */ }
 
     const isLogistixwareOrg =
       targetOrgId === "df6b0c4b-e56b-4694-838a-0381eb480043" ||
@@ -1336,8 +1351,9 @@ export async function directClientSyncTrakzeeAlerts(
     }
 
     const serverUrl = (orgData?.trakzee_server_url || DEFAULT_TRAKZEE_CONFIG.trakzee_server_url).replace(/\/+$/, "");
-    const username = orgData?.trakzee_username || (isLogistixwareOrg ? "mdhfrancis@gmail.com" : "");
-    const password = orgData?.trakzee_password || (isLogistixwareOrg ? "Mdh@2023" : "");
+    // SECURITY: Never embed or fetch plaintext Trakzee passwords in browser code.
+    const username = "";
+    const password = "";
     const companyName = orgData?.trakzee_company_name || (isLogistixwareOrg ? "LOGISTIXWARE" : DEFAULT_TRAKZEE_CONFIG.trakzee_company_name);
     const projectId = orgData?.trakzee_project_id || DEFAULT_TRAKZEE_CONFIG.trakzee_project_id;
 
@@ -1346,7 +1362,7 @@ export async function directClientSyncTrakzeeAlerts(
         success: false,
         alerts: [],
         alerts_inserted: 0,
-        error: "Trakzee credentials (username/password) are missing for this organisation.",
+        error: "Live telematics alerts sync runs strictly via the authenticated trakzee-telematics Edge Function.",
       };
     }
 
@@ -1378,7 +1394,7 @@ export async function directClientSyncTrakzeeAlerts(
       if (!mErr && data) {
         rawMachines = data;
       }
-    } catch (_) {}
+    } catch { /* non-fatal */ }
 
     const machines = rawMachines.map((m: any) => {
       let imei: string | null = null;
@@ -1387,7 +1403,7 @@ export async function directClientSyncTrakzeeAlerts(
         try {
           notesObj = JSON.parse(m.notes);
           imei = notesObj.telematics_imei || notesObj.telematics?.imei || null;
-        } catch (_) {}
+        } catch { /* non-fatal */ }
       }
       return { ...m, telematics_imei: imei, _parsedNotes: notesObj };
     });
@@ -1652,7 +1668,7 @@ export async function directClientSyncTrakzeeAlerts(
         );
       }
       localStorage.setItem(cacheKey, JSON.stringify(combined.slice(0, 300)));
-    } catch (_) {}
+    } catch { /* non-fatal */ }
 
     return {
       success: true,
@@ -1736,7 +1752,7 @@ export async function getTrakzeeTruckAlerts(organisationId: string): Promise<Tra
         if (d.notes && typeof d.notes === "string" && d.notes.startsWith("{")) {
           try {
             parsedNotes = JSON.parse(d.notes);
-          } catch (_) {}
+          } catch { /* non-fatal */ }
         }
         return {
           id: d.id,
@@ -1764,13 +1780,13 @@ export async function getTrakzeeTruckAlerts(organisationId: string): Promise<Tra
       localStorage.setItem(cacheKey, JSON.stringify(mapped));
       return mapped;
     }
-  } catch (_) {}
+  } catch { /* non-fatal */ }
 
   // Local storage fallback
   try {
     const cached = localStorage.getItem(cacheKey);
     if (cached) return JSON.parse(cached);
-  } catch (_) {}
+  } catch { /* non-fatal */ }
 
   return [];
 }

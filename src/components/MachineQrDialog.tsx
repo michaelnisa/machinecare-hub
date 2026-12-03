@@ -567,9 +567,13 @@ export function MachineQrDialog({
     const safePlate = plateNumber ? escapeHtml(plateNumber) : "";
     const safeReg = registrationNumber ? escapeHtml(registrationNumber) : "";
     const safeDriver = assignedDriverName ? escapeHtml(assignedDriverName) : "";
-    const safeMakeModel = [make, model].filter(Boolean).join(" ");
+    const safeMakeModel = escapeHtml([make, model].filter(Boolean).join(" "));
     const safeCat = escapeHtml(category || "Vehicle");
-    const logoSrc = effectiveOrgLogo ? escapeHtml(effectiveOrgLogo) : "";
+    const isSafeLogoUrl =
+      typeof effectiveOrgLogo === "string" &&
+      (/^https:\/\//i.test(effectiveOrgLogo.trim()) ||
+        /^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(effectiveOrgLogo.trim()));
+    const logoSrc = isSafeLogoUrl ? escapeHtml(effectiveOrgLogo.trim()) : "";
 
     w.document.write(`<!DOCTYPE html>
 <html>

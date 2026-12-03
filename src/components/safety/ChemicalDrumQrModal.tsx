@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Printer, Copy, Check, ExternalLink, ShieldAlert, AlertTriangle } from "lucide-react";
 import { toast } from "sonner";
 import { GHS_MAP, PPE_ITEMS } from "@/pages/safety/ChemicalDetailPublic";
+import { escapeHtml } from "@/lib/escapeHtml";
 
 interface Props {
   open: boolean;
@@ -57,11 +58,25 @@ export function ChemicalDrumQrModal({ open, onOpenChange, chemical }: Props) {
       return;
     }
 
+    const safeChemName = escapeHtml(chemical.name || "Chemical");
+    const safeSignalWord = escapeHtml((chemical.signal_word || "WARNING").toUpperCase());
+    const safeTradeName = escapeHtml(chemical.trade_name || "N/A");
+    const safeCas = escapeHtml(chemical.cas_number || "N/A");
+    const safeUn = escapeHtml(chemical.un_number || "N/A");
+    const safeLocation = escapeHtml(chemical.storage_location || "N/A");
+    const safeEmergency = escapeHtml(chemical.emergency_phone || "Contact Safety Office");
+    const safeHazards = chemical.hazard_statements ? escapeHtml(chemical.hazard_statements) : "";
+    const safeEyes = escapeHtml(chemical.first_aid_eyes || "Flush with clean water for 15 mins.");
+    const safeSkin = escapeHtml(chemical.first_aid_skin || "Wash with soap and copious water.");
+    const safeInhalation = escapeHtml(chemical.first_aid_inhalation || "Move to fresh air.");
+    const safeContainer = escapeHtml(chemical.container_type || "Drum");
+    const safePrintedDate = escapeHtml(new Date().toLocaleDateString());
+
     printWindow.document.write(`
       <!DOCTYPE html>
       <html>
         <head>
-          <title>GHS Drum Label - ${chemical.name}</title>
+          <title>GHS Drum Label - ${safeChemName}</title>
           <style>
             @page {
               size: A4 portrait;
@@ -166,15 +181,15 @@ export function ChemicalDrumQrModal({ open, onOpenChange, chemical }: Props) {
         <body>
           <div class="label-border">
             <div class="header-banner">
-              SIGNAL WORD: ${chemical.signal_word?.toUpperCase() || "WARNING"}
+              SIGNAL WORD: ${safeSignalWord}
             </div>
             <div class="title-area">
-              <div class="chem-name">${chemical.name}</div>
+              <div class="chem-name">${safeChemName}</div>
               <div class="sub-info">
-                <strong>Trade Name:</strong> ${chemical.trade_name || "N/A"} &nbsp;|&nbsp;
-                <strong>CAS#:</strong> ${chemical.cas_number || "N/A"} &nbsp;|&nbsp;
-                <strong>UN#:</strong> ${chemical.un_number || "N/A"} &nbsp;|&nbsp;
-                <strong>Location:</strong> ${chemical.storage_location}
+                <strong>Trade Name:</strong> ${safeTradeName} &nbsp;|&nbsp;
+                <strong>CAS#:</strong> ${safeCas} &nbsp;|&nbsp;
+                <strong>UN#:</strong> ${safeUn} &nbsp;|&nbsp;
+                <strong>Location:</strong> ${safeLocation}
               </div>
             </div>
             <div class="main-grid">
@@ -187,7 +202,7 @@ export function ChemicalDrumQrModal({ open, onOpenChange, chemical }: Props) {
                   OSHA HazCom / GHS Compliant
                 </div>
                 <div style="font-size:11px; font-weight:bold; margin-top:6px;">
-                  Emergency: ${chemical.emergency_phone || "Contact Safety Office"}
+                  Emergency: ${safeEmergency}
                 </div>
               </div>
               <div class="content-column">
@@ -195,27 +210,27 @@ export function ChemicalDrumQrModal({ open, onOpenChange, chemical }: Props) {
                   ${pictograms
                     .map(
                       (p: string) =>
-                        `<div class="ghs-box">⚠️ ${GHS_MAP[p]?.label || p}</div>`
+                        `<div class="ghs-box">⚠️ ${escapeHtml(GHS_MAP[p]?.label || p)}</div>`
                     )
                     .join("")}
                 </div>
                 ${
-                  chemical.hazard_statements
-                    ? `<div class="hazard-box"><strong>HAZARDS:</strong> ${chemical.hazard_statements}</div>`
+                  safeHazards
+                    ? `<div class="hazard-box"><strong>HAZARDS:</strong> ${safeHazards}</div>`
                     : ""
                 }
                 <div class="first-aid-box">
                   <strong>QUICK FIRST AID:</strong><br/>
-                  • <strong>Eyes:</strong> ${chemical.first_aid_eyes || "Flush with clean water for 15 mins."}<br/>
-                  • <strong>Skin:</strong> ${chemical.first_aid_skin || "Wash with soap and copious water."}<br/>
-                  • <strong>Inhalation:</strong> ${chemical.first_aid_inhalation || "Move to fresh air."}
+                  • <strong>Eyes:</strong> ${safeEyes}<br/>
+                  • <strong>Skin:</strong> ${safeSkin}<br/>
+                  • <strong>Inhalation:</strong> ${safeInhalation}
                 </div>
               </div>
             </div>
             <div class="footer">
               <span>MachineCare Hub • GHS Drum Safety Label</span>
-              <span>Storage Type: ${chemical.container_type || "Drum"}</span>
-              <span>Printed: ${new Date().toLocaleDateString()}</span>
+              <span>Storage Type: ${safeContainer}</span>
+              <span>Printed: ${safePrintedDate}</span>
             </div>
           </div>
           <script>

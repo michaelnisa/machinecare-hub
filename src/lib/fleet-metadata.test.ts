@@ -1,5 +1,12 @@
 import { describe, it, expect } from "vitest";
-import { parseCargoMeta, extractCleanCargo, parseTrip } from "./fleet-metadata";
+import {
+  parseCargoMeta,
+  extractCleanCargo,
+  parseTrip,
+  hashDriverPin,
+  verifyDriverPin,
+  verifyDriverIdentitySecret,
+} from "./fleet-metadata";
 
 describe("fleet-metadata cargo and corridor parser", () => {
   it("should extract fields from intact JSON cargo description", () => {
@@ -63,5 +70,34 @@ describe("fleet-metadata cargo and corridor parser", () => {
     expect(trip.client_order_number).toBe("BOL-55");
     expect(trip.raw_cargo).toBe("Loose Timber");
     expect(trip.raw_cargo?.startsWith("{")).toBe(false);
+  });
+});
+
+describe("driver portal PIN & recovery security", () => {
+  it("hashes driver PINs with SHA-256 and verifies both hashed and legacy plaintext PINs", async () => {
+    const hashed = await hashDriverPin("drv-123", "4829");
+    expect(hashed.startsWith("sha256:")).toBe(true);
+    expect(hashed).not.toContain("4829");
+
+    const okHashed = await verifyDriverPin("drv-123", "4829", hashed);
+    expect(okHashed).toEqual({ valid: true, needsUpgrade: false });
+
+    const wrongHashed = await verifyDriverPin("drv-123", "1111", hashed);
+    expect(wrongHashed).toEqual({ valid: false, needsUpgrade: false });
+
+    const legacy = await verifyDriverPin("drv-123", "4829", "4829");
+    expect(legacy).toEqual({ valid: true, needsUpgrade: true });
+  });
+
+  it("rejects phone number last-4 digits for PIN recovery and requires Driver ID or Licence", () => {
+    const driver = {
+      driver_code: "DRV-042",
+      licence_number: "TZ-LIC-9981",
+      phone: "+255754123456",
+    };
+
+    expect(verifyDriverIdentitySecret(driver, "3456")).toBe(false);
+    expect(verifyDriverIdentitySecret(driver, "DRV-042")).toBe(true);
+    expect(verifyDriverIdentitySecret(driver, "TZ-LIC-9981")).toBe(true);
   });
 });

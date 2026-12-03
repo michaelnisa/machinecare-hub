@@ -374,25 +374,27 @@ describe("Trakzee Live Driver Sync — Deletions & Manual Edits (Logistixware)",
     const excludedAfterRelogin = await getExcludedTrakzeeDrivers(LOGISTIX_ORG_ID);
     expect(excludedAfterRelogin.has("former driver one")).toBe(true);
 
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (url: string) => {
-        if (String(url).includes("generateAccessToken")) {
-          return new Response(JSON.stringify({ data: { token: "mock-token" } }), { status: 200 });
-        }
-        return new Response(
-          JSON.stringify({
-            root: {
-              VehicleData: [
-                { Vehicle_No: "T 901 DDD", Driver_Name: "Former Driver One" },
-                { Vehicle_No: "T 902 EEE", Driver_Name: "Active New Driver" },
-              ],
-            },
-          }),
-          { status: 200 },
-        );
-      }),
-    );
+    // Simulate server-side Trakzee sync updating machines with both the deleted driver and an active new driver
+    dbState.machines = [
+      {
+        id: "m-relogin-1",
+        organisation_id: LOGISTIX_ORG_ID,
+        name: "T 901 DDD",
+        plate_number: "T 901 DDD",
+        category: "Vehicle",
+        status: "running",
+        notes: JSON.stringify({ telematics: { driver_name: "Former Driver One" } }),
+      },
+      {
+        id: "m-relogin-2",
+        organisation_id: LOGISTIX_ORG_ID,
+        name: "T 902 EEE",
+        plate_number: "T 902 EEE",
+        category: "Vehicle",
+        status: "running",
+        notes: JSON.stringify({ telematics: { driver_name: "Active New Driver" } }),
+      },
+    ];
 
     const syncRes = await syncTrakzeeDrivers(LOGISTIX_ORG_ID);
     expect(syncRes.success).toBe(true);

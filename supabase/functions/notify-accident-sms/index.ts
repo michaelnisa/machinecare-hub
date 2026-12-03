@@ -144,7 +144,8 @@ Deno.serve(async (req) => {
     })
     .eq('id', incidentId)
 
-  return new Response(JSON.stringify({ ok: true, recipients: phones.size, smsSent, details }), {
+  // Never leak manager/safety phone numbers or raw SMS gateway diagnostics to anonymous callers
+  return new Response(JSON.stringify({ ok: true, recipients: phones.size, smsSent }), {
     status: 200,
     headers: { ...corsHeaders, 'Content-Type': 'application/json' },
   })

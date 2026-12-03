@@ -45,3 +45,18 @@ verify_jwt = false
 [functions.accept-invite]
 verify_jwt = false
 
+[functions.trakzee-telematics]
+verify_jwt = false
+
+[functions.selcom-payment]
+verify_jwt = false
+
+[functions.erp-sync]
+verify_jwt = false
+
+[functions.erp-webhook-receiver]
+verify_jwt = false
+
+[functions.telemetry-ingest]
+verify_jwt = false
+

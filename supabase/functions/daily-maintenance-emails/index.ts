@@ -529,22 +529,23 @@ async function processOrg(org: Org) {
 // token self-triggering their own org only (the "Send now" button in
 // Settings -> Notifications).
 const CRON_SECRET = Deno.env.get('CRON_SECRET')
+const ANON_KEY = Deno.env.get('SUPABASE_ANON_KEY')!
 
-function parseJwtClaims(token: string): Record<string, unknown> | null {
-  const parts = token.split('.')
-  if (parts.length < 2) return null
-  try {
-    const payload = parts[1].replaceAll('-', '+').replaceAll('_', '/').padEnd(Math.ceil(parts[1].length / 4) * 4, '=')
-    return JSON.parse(atob(payload)) as Record<string, unknown>
-  } catch {
-    return null
-  }
+function timingSafeEqual(a: string, b: string): boolean {
+  const enc = new TextEncoder()
+  const ab = enc.encode(a)
+  const bb = enc.encode(b)
+  if (ab.length !== bb.length) return false
+  let diff = 0
+  for (let i = 0; i < ab.length; i++) diff |= ab[i] ^ bb[i]
+  return diff === 0
 }
 
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response(null, { headers: corsHeaders })
 
-  const isCron = !!CRON_SECRET && req.headers.get('x-cron-secret') === CRON_SECRET
+  const providedCron = req.headers.get('x-cron-secret') ?? ''
+  const isCron = Boolean(CRON_SECRET && providedCron && timingSafeEqual(providedCron, CRON_SECRET))
 
   // Optionally allow targeting a single org for manual triggers
   let onlyOrgId: string | undefined
@@ -559,11 +560,20 @@ Deno.serve(async (req) => {
 
   if (!isCron) {
     const authHeader = req.headers.get('Authorization')
-    const token = authHeader?.startsWith('Bearer ') ? authHeader.slice('Bearer '.length).trim() : null
-    const claims = token ? parseJwtClaims(token) : null
-    const userId = claims?.sub as string | undefined
+    if (!authHeader || !onlyOrgId) {
+      return new Response(JSON.stringify({ error: 'Forbidden' }), {
+        status: 403,
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      })
+    }
+    // Cryptographically validate the caller's JWT via Supabase Auth (never trust raw base64 claims)
+    const userClient = createClient(SUPABASE_URL, ANON_KEY, {
+      global: { headers: { Authorization: authHeader } },
+    })
+    const { data: { user }, error: authErr } = await userClient.auth.getUser()
+    const userId = user?.id
 
-    if (!userId || !onlyOrgId) {
+    if (authErr || !userId) {
       return new Response(JSON.stringify({ error: 'Forbidden' }), {
         status: 403,
         headers: { ...corsHeaders, 'Content-Type': 'application/json' },

@@ -36,6 +36,7 @@ import {
   parseDriver,
   normalizePhone,
   saveDriverPin,
+  verifyDriverPin,
   checkPinLockout,
   recordFailedPinAttempt,
   clearPinLockout,
@@ -85,7 +86,9 @@ export function saveActiveDriverSession(driver: FleetDriver): ActiveDriverSessio
     localStorage.setItem(STORAGE_KEY, JSON.stringify(session));
     localStorage.setItem("mc_last_driver_id", driver.id);
     localStorage.setItem("mc_last_driver_name", driver.full_name);
-  } catch {}
+  } catch {
+    // ignore storage errors
+  }
   return session;
 }
 
@@ -95,7 +98,9 @@ export function clearActiveDriverSession() {
     localStorage.removeItem(STORAGE_KEY);
     localStorage.removeItem("mc_last_driver_id");
     localStorage.removeItem("mc_last_driver_name");
-  } catch {}
+  } catch {
+    // ignore storage errors
+  }
 }
 
 /**
@@ -128,12 +133,12 @@ export function findDriverByIdentifier(
  * - 5-attempt rate-limiting lockout protection
  * - Identity verification on initial setup
  */
-export function validateDriverLogin(
+export async function validateDriverLogin(
   drivers: FleetDriver[],
   identifier: string,
   pin: string,
   lang: "en" | "sw" = "en"
-): { success: boolean; driver?: FleetDriver; error?: string; needsSetup?: boolean; isLocked?: boolean } {
+): Promise<{ success: boolean; driver?: FleetDriver; error?: string; needsSetup?: boolean; isLocked?: boolean }> {
   const isSwahili = lang === "sw";
   const cleanId = identifier.trim();
   const cleanPin = pin.trim();
@@ -196,7 +201,8 @@ export function validateDriverLogin(
     };
   }
 
-  if (cleanPin !== matched.login_pin.trim()) {
+  const pinCheck = await verifyDriverPin(matched.id, cleanPin, matched.login_pin);
+  if (!pinCheck.valid) {
     const failed = recordFailedPinAttempt(matched.id);
     if (failed.isLocked) {
       return {
@@ -215,6 +221,11 @@ export function validateDriverLogin(
         ? `PIN siyo sahihi. Majaribio yaliyobaki: ${failed.remainingAttempts}. Bonyeza 'Umesahau PIN?' ukisahau.`
         : `Incorrect PIN. Attempts remaining: ${failed.remainingAttempts}. Click 'Forgot PIN?' if forgotten.`,
     };
+  }
+
+  // Transparently upgrade any legacy plaintext PIN to SHA-256 hash on successful sign-in
+  if (pinCheck.needsUpgrade) {
+    void saveDriverPin(matched.id, cleanPin);
   }
 
   clearPinLockout(matched.id);
@@ -383,14 +394,14 @@ export function DriverSignInModal({
     );
   };
 
-  const handlePhonePinSubmit = (e: React.FormEvent) => {
+  const handlePhonePinSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleanId = phoneInput.trim();
     if (!cleanId) {
       toast.error(isSwahili ? "Tafadhali weka namba ya simu au Driver ID." : "Please enter your phone number or Driver ID.");
       return;
     }
-    const res = validateDriverLogin(drivers, cleanId, pinInput, lang);
+    const res = await validateDriverLogin(drivers, cleanId, pinInput, lang);
     if (res.needsSetup && res.driver) {
       setSetupDriver(res.driver);
       setSetupStep("verify");
@@ -406,10 +417,10 @@ export function DriverSignInModal({
     handleSelect(res.driver);
   };
 
-  const handleDirectoryPinSubmit = (e: React.FormEvent) => {
+  const handleDirectoryPinSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!pinModalDriver) return;
-    const res = validateDriverLogin(drivers, pinModalDriver.id, directoryPin, lang);
+    const res = await validateDriverLogin(drivers, pinModalDriver.id, directoryPin, lang);
     if (res.needsSetup && res.driver) {
       setSetupDriver(res.driver);
       setSetupStep("verify");

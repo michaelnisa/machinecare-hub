@@ -182,40 +182,7 @@ export async function simulateSelcomApproval(orderId: string): Promise<boolean> 
     console.error("complete_selcom_payment RPC error:", e);
   }
 
-  // Final fallback: direct table updates
-  const { data: txn } = await (supabase as any)
-    .from("garage_payment_transactions")
-    .select("*")
-    .eq("order_id", orderId)
-    .single();
-
-  if (!txn) return false;
-
-  await (supabase as any)
-    .from("garage_payment_transactions")
-    .update({
-      status: "completed",
-      trans_id: mockTransId,
-      reference: mockRef,
-      result_code: "000",
-      result_message: "Payment completed successfully",
-    })
-    .eq("id", txn.id);
-
-  if (txn.invoice_id) {
-    await (supabase as any).from("garage_payments").insert({
-      organisation_id: txn.organisation_id,
-      invoice_id: txn.invoice_id,
-      type: "payment",
-      amount: txn.amount,
-      method: "mobile_money",
-      reference: mockRef,
-      notes: `Selcom Pay: Mobile payment verified (${txn.phone_number})`,
-      received_by: txn.initiated_by,
-    });
-  }
-
-  return true;
+  return false;
 }
 
 /**

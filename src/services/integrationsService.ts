@@ -858,7 +858,11 @@ export const integrationsService = {
       direction: wh.direction || "outbound",
       target_url: wh.target_url,
       endpoint_path: wh.direction === "inbound" ? `/api/v1/integrations/webhooks/${Date.now()}` : undefined,
-      secret_key: `whsec_${Math.random().toString(36).substring(2, 14)}`,
+      secret_key: (() => {
+        const bytes = new Uint8Array(24);
+        crypto.getRandomValues(bytes);
+        return `whsec_${Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("")}`;
+      })(),
       subscribed_events: wh.subscribed_events || ["asset.updated"],
       is_active: true,
       success_rate_percent: 100.0,

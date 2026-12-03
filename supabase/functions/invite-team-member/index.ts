@@ -5,6 +5,57 @@ const SUPABASE_URL = Deno.env.get('SUPABASE_URL')!
 const ANON_KEY = Deno.env.get('SUPABASE_ANON_KEY')!
 const SERVICE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!
 
+function sanitizeAppOrigin(rawOrigin?: unknown): string {
+  const fallback = 'https://www.machinecare.co.tz'
+  if (typeof rawOrigin !== 'string' || !rawOrigin.trim()) return fallback
+  try {
+    const parsed = new URL(rawOrigin.trim())
+    const host = parsed.hostname.toLowerCase()
+    const isAllowed =
+      host === 'machinecare.co.tz' ||
+      host.endsWith('.machinecare.co.tz') ||
+      host === 'machinecarehub.com' ||
+      host.endsWith('.machinecarehub.com') ||
+      host.endsWith('.vercel.app') ||
+      host === 'localhost' ||
+      host === '127.0.0.1'
+    if (!isAllowed || (parsed.protocol !== 'https:' && host !== 'localhost' && host !== '127.0.0.1')) {
+      return fallback
+    }
+    return parsed.origin
+  } catch {
+    return fallback
+  }
+}
+
+async function isPlatformAdminUser(adminClient: any, userId: string): Promise<boolean> {
+  const { data } = await adminClient
+    .from('platform_admins')
+    .select('user_id')
+    .eq('user_id', userId)
+    .maybeSingle()
+  return Boolean(data)
+}
+
+async function belongsToOtherOrganisation(adminClient: any, targetUserId: string, callerOrgId: string): Promise<boolean> {
+  const [{ data: otherProf }, { data: otherRole }] = await Promise.all([
+    adminClient
+      .from('profiles')
+      .select('organisation_id')
+      .eq('id', targetUserId)
+      .not('organisation_id', 'is', null)
+      .neq('organisation_id', callerOrgId)
+      .limit(1),
+    adminClient
+      .from('user_roles')
+      .select('organisation_id')
+      .eq('user_id', targetUserId)
+      .neq('organisation_id', callerOrgId)
+      .limit(1),
+  ])
+  return Boolean((otherProf && otherProf.length > 0) || (otherRole && otherRole.length > 0))
+}
+
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') {
     return new Response(null, { headers: corsHeaders })
@@ -78,10 +129,38 @@ Deno.serve(async (req) => {
         .eq('user_id', user.id)
         .eq('organisation_id', profile.organisation_id)
 
-      const isAuthorized = (callerRoles || []).some((r) => r.role === 'owner' || r.role === 'manager')
+      const callerIsOwner = (callerRoles || []).some((r) => r.role === 'owner')
+      const isAuthorized = callerIsOwner || (callerRoles || []).some((r) => r.role === 'manager')
       if (!isAuthorized) {
         return new Response(
           JSON.stringify({ error: 'Only organisation owners or managers can update member access.' }),
+          { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        )
+      }
+
+      // SECURITY: Verify target belongs to caller's organisation and is not a platform admin
+      if (await isPlatformAdminUser(adminClient, targetUserId)) {
+        return new Response(
+          JSON.stringify({ error: 'Cannot modify a platform administrator account.' }),
+          { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        )
+      }
+
+      const [{ data: targetProf }, { data: targetOrgRoles }] = await Promise.all([
+        adminClient.from('profiles').select('id').eq('id', targetUserId).eq('organisation_id', profile.organisation_id).maybeSingle(),
+        adminClient.from('user_roles').select('role').eq('user_id', targetUserId).eq('organisation_id', profile.organisation_id),
+      ])
+      if (!targetProf && (!targetOrgRoles || targetOrgRoles.length === 0)) {
+        return new Response(
+          JSON.stringify({ error: 'Target user does not belong to your organisation.' }),
+          { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        )
+      }
+
+      const targetIsOwner = (targetOrgRoles || []).some((r) => r.role === 'owner')
+      if ((targetIsOwner || requestedRole === 'owner' || dbRole === 'owner') && !callerIsOwner) {
+        return new Response(
+          JSON.stringify({ error: 'Only an organisation owner can assign or modify owner privileges.' }),
           { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
         )
       }
@@ -249,6 +328,29 @@ Deno.serve(async (req) => {
         return new Response(
           JSON.stringify({ error: `No registered account found for ${targetEmail}` }),
           { status: 404, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        )
+      }
+
+      // SECURITY: Prevent cross-tenant account hijacking
+      const callerIsOwnerLink = (callerRoles || []).some((r) => r.role === 'owner')
+      if ((requestedRole === 'owner' || dbRole === 'owner') && !callerIsOwnerLink) {
+        return new Response(
+          JSON.stringify({ error: 'Only an organisation owner can assign owner privileges.' }),
+          { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        )
+      }
+      if (await isPlatformAdminUser(adminClient, foundUser.id)) {
+        return new Response(
+          JSON.stringify({ error: 'Cannot link or reassign a platform administrator account.' }),
+          { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        )
+      }
+      if (await belongsToOtherOrganisation(adminClient, foundUser.id, profile.organisation_id)) {
+        return new Response(
+          JSON.stringify({
+            error: 'This user already belongs to another organisation. Send them an invite link so they can sign in and accept voluntarily.',
+          }),
+          { status: 409, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
         )
       }
 
@@ -579,7 +681,8 @@ Deno.serve(async (req) => {
       .eq('user_id', user.id)
       .eq('organisation_id', profile.organisation_id)
 
-    const canCreateInvites = (inviteCallerRoles || []).some((r) => r.role === 'owner' || r.role === 'manager')
+    const callerIsOwnerInvite = (inviteCallerRoles || []).some((r) => r.role === 'owner')
+    const canCreateInvites = callerIsOwnerInvite || (inviteCallerRoles || []).some((r) => r.role === 'manager')
     if (!canCreateInvites) {
       return new Response(
         JSON.stringify({ error: 'Only organisation owners or managers can invite team members.' }),
@@ -590,11 +693,17 @@ Deno.serve(async (req) => {
     const rawEmail = body.email
     const requestedRole = body.effective_role || body.role || 'technician'
     let dbRole = body.role || 'technician'
+    if ((requestedRole === 'owner' || dbRole === 'owner') && !callerIsOwnerInvite) {
+      return new Response(
+        JSON.stringify({ error: 'Only an organisation owner can invite another owner.' }),
+        { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      )
+    }
     const department = body.department || defaultDeptForRole(requestedRole) || null
     const position = body.position ? String(body.position).trim() : null
     const safetyRole = body.safety_role || body.safetyRole || (department === 'safety' ? 'officer' : null)
     const fullName = body.full_name || body.fullName || ''
-    const appOrigin = body.origin || 'https://machinecarehub.com'
+    const appOrigin = sanitizeAppOrigin(body.origin)
 
     if (!rawEmail || typeof rawEmail !== 'string' || !rawEmail.includes('@')) {
       return new Response(
@@ -729,6 +838,35 @@ Deno.serve(async (req) => {
               error: createError.message || 'Could not create user account with that initial password.',
             }),
             { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+          )
+        }
+
+        // SECURITY: Never overwrite the password or org of a platform admin or a member of another organisation
+        if (await isPlatformAdminUser(adminClient, existingUser.id)) {
+          return new Response(
+            JSON.stringify({ error: 'Cannot overwrite credentials for a platform administrator account.' }),
+            { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+          )
+        }
+        if (await belongsToOtherOrganisation(adminClient, existingUser.id, profile.organisation_id)) {
+          return new Response(
+            JSON.stringify({
+              error: 'This email already belongs to an active account in another organisation. Send an Invite Link instead so they can sign in with their own password.',
+            }),
+            { status: 409, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+          )
+        }
+
+        // Even within the same org, never allow a non-owner manager to reset an owner's password
+        const { data: existingOrgRoles } = await adminClient
+          .from('user_roles')
+          .select('role')
+          .eq('user_id', existingUser.id)
+          .eq('organisation_id', profile.organisation_id)
+        if ((existingOrgRoles || []).some((r) => r.role === 'owner') && !callerIsOwnerInvite) {
+          return new Response(
+            JSON.stringify({ error: 'Only an organisation owner can reset an owner account password.' }),
+            { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
           )
         }
 

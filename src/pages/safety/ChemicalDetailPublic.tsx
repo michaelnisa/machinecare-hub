@@ -95,14 +95,14 @@ export default function ChemicalDetailPublic() {
     async function fetchChem() {
       if (!id) return;
       try {
-        const { data, error } = await (supabase as any)
-          .from("safety_chemicals")
-          .select("*")
-          .eq("id", id)
-          .maybeSingle();
+        // Use narrow exact-UUID SECURITY DEFINER RPC (prevents broad anonymous table enumeration)
+        const { data: rpcRows, error } = await (supabase as any).rpc("get_safety_chemical_public", {
+          _id: id,
+        });
 
         if (error) throw error;
-        setChemical(data);
+        const row = Array.isArray(rpcRows) ? rpcRows[0] ?? null : rpcRows ?? null;
+        setChemical(row);
       } catch (e) {
         console.error("Failed to load chemical:", e);
       } finally {

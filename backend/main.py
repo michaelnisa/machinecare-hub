@@ -4,6 +4,7 @@ Hosts the REST API service, Domain Modules, Platform Capabilities, and ERP Integ
 """
 
 import os
+import hmac
 from fastapi import FastAPI, HTTPException, Header, Depends
 from fastapi.middleware.cors import CORSMiddleware
 from typing import Dict, Any, Optional, List
@@ -29,13 +30,13 @@ app = FastAPI(
     description="Operational intelligence platform for machines, maintenance, production, inventory, fleet, safety, and enterprise integrations.",
 )
 
-# Enable secure CORS for MachineCare frontend & client origins
+# Enable secure CORS for MachineCare HTTPS origins (and local dev)
 app.add_middleware(
     CORSMiddleware,
-    allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1|.*\.machinecare\.co\.tz)(:\d+)?$",
+    allow_origin_regex=r"^(https://(www\.)?machinecare\.co\.tz|https://[a-z0-9-]+\.machinecare\.co\.tz|http://(localhost|127\.0\.0\.1)(:\d+)?)$",
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-Organisation-ID", "X-Internal-Secret"],
 )
 
 auth_service = AuthService(jwt_secret=os.getenv("SUPABASE_JWT_SECRET"))
@@ -46,8 +47,8 @@ def get_tenant_id(
     x_internal_secret: Optional[str] = Header(None, alias="X-Internal-Secret"),
 ) -> str:
     """
-    Extracts and cryptographically validates the tenant organization ID.
-    Supports Supabase Bearer JWT tokens or authorized internal service delegation headers.
+    Extracts and cryptographically validates the tenant organization ID (fail-closed).
+    Supports verified Supabase Bearer JWT tokens or authenticated internal service delegation.
     """
     if authorization and authorization.startswith("Bearer "):
         try:
@@ -56,16 +57,15 @@ def get_tenant_id(
             if org_id:
                 return str(org_id)
         except Exception:
-            pass
+            raise HTTPException(status_code=401, detail="Invalid or expired authorization token")
+
     internal_key = os.getenv("INTERNAL_API_SECRET")
-    is_production = os.getenv("ENVIRONMENT") == "production"
-    if x_organisation_id:
-        if is_production and internal_key:
-            if x_internal_secret == internal_key:
-                return x_organisation_id
-            raise HTTPException(status_code=403, detail="Unauthorized internal tenant delegation")
-        return x_organisation_id
-    raise HTTPException(status_code=401, detail="Valid authorization token or tenant header required")
+    if x_organisation_id and internal_key and x_internal_secret:
+        if hmac.compare_digest(x_internal_secret, internal_key):
+            return x_organisation_id
+        raise HTTPException(status_code=403, detail="Unauthorized internal tenant delegation")
+
+    raise HTTPException(status_code=401, detail="Valid authorization token required")
 
 service = IntegrationAPIService()
 feature_flags = FeatureFlagService()
@@ -239,14 +239,14 @@ def create_integration(payload: Dict[str, Any], x_organisation_id: str = Depends
         raise HTTPException(status_code=400, detail=str(e))
 
 @app.post("/api/v1/integrations/{integration_id}/test")
-async def test_integration(integration_id: str):
+async def test_integration(integration_id: str, x_organisation_id: str = Depends(get_tenant_id)):
     try:
         return await service.test_integration(integration_id)
     except IntegrationError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
 @app.post("/api/v1/integrations/{integration_id}/sync")
-async def trigger_sync(integration_id: str, payload: Dict[str, Any]):
+async def trigger_sync(integration_id: str, payload: Dict[str, Any], x_organisation_id: str = Depends(get_tenant_id)):
     entity_type = payload.get("entity_type", "parts")
     limit = payload.get("limit", 100)
     try:
@@ -255,21 +255,21 @@ async def trigger_sync(integration_id: str, payload: Dict[str, Any]):
         raise HTTPException(status_code=400, detail=str(e))
 
 @app.get("/api/v1/integrations/{integration_id}/sync-history")
-def get_sync_history(integration_id: str):
+def get_sync_history(integration_id: str, x_organisation_id: str = Depends(get_tenant_id)):
     return service.get_sync_history(integration_id)
 
 @app.get("/api/v1/integrations/{integration_id}/mappings")
-def get_mappings(integration_id: str):
+def get_mappings(integration_id: str, x_organisation_id: str = Depends(get_tenant_id)):
     return service.get_mappings(integration_id)
 
 @app.put("/api/v1/integrations/{integration_id}/mappings")
-def update_mappings(integration_id: str, payload: Dict[str, Any]):
+def update_mappings(integration_id: str, payload: Dict[str, Any], x_organisation_id: str = Depends(get_tenant_id)):
     entity_type = payload.get("entity_type", "part")
     rules = payload.get("rules", [])
     return service.update_mappings(integration_id, entity_type, rules)
 
 @app.post("/api/v1/integrations/test-mapping")
-def test_mapping(payload: Dict[str, Any]):
+def test_mapping(payload: Dict[str, Any], x_organisation_id: str = Depends(get_tenant_id)):
     source = payload.get("source", {})
     rules = payload.get("rules", [])
     return service.test_mapping(source, rules)
@@ -277,4 +277,4 @@ def test_mapping(payload: Dict[str, Any]):
 if __name__ == "__main__":
     import uvicorn
     port = int(os.getenv("PORT", 8000))
-    uvicorn.run("backend.main:app", host="0.0.0.0", port=port, reload=True)
+    uvicorn.run("backend.main:app", host="0.0.0.0", port=port, reload=os.getenv("ENVIRONMENT") == "development")

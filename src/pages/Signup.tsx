@@ -193,13 +193,16 @@ export default function Signup() {
         enabled_modules: selectedSuite.modules,
       };
 
-      const { error: insertError } = await (supabase as any)
+      let insertedRequestId: string | null = null;
+      const { data: insertedRow, error: insertError } = await (supabase as any)
         .from("onboarding_requests")
-        .insert(corePayload);
+        .insert(corePayload)
+        .select("id")
+        .maybeSingle();
 
       if (insertError) {
         console.warn("Primary insert failed, retrying with raw industry:", insertError.message);
-        const { error: retryError } = await (supabase as any)
+        const { data: retryRow, error: retryError } = await (supabase as any)
           .from("onboarding_requests")
           .insert({
             name: values.name.trim(),
@@ -207,18 +210,21 @@ export default function Signup() {
             company: values.company.trim(),
             industry: selectedSuite.recommendedIndustry,
             status: "pending",
-          });
+          })
+          .select("id")
+          .maybeSingle();
         if (retryError) throw retryError;
+        insertedRequestId = retryRow?.id ?? null;
+      } else {
+        insertedRequestId = insertedRow?.id ?? null;
       }
 
-      // Dispatch optional SMS non-blocking
+      // Dispatch optional SMS non-blocking (verified server-side against inserted onboarding_requests row)
       try {
         await supabase.functions.invoke("notify-onboarding-request-sms", {
           body: {
-            name: values.name,
-            contact: values.contact,
-            company: values.company,
-            industry: `${selectedSuite.name} (${accountTier.toUpperCase()})`,
+            request_id: insertedRequestId,
+            contact: values.contact.trim(),
           },
         });
       } catch (smsErr) {

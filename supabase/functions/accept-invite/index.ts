@@ -173,34 +173,22 @@ Deno.serve(async (req) => {
   if (!createError && createData?.user) {
     userId = createData.user.id
   } else if (createError) {
-    // If already registered, find user and update password and link org
-    let existing: any = null
-    for (let page = 1; page <= 10; page++) {
-      const { data: listData, error: listErr } = await adminClient.auth.admin.listUsers({
-        page,
-        perPage: 1000,
-      })
-      if (listErr) break
-      const users = listData?.users || []
-      existing = users.find((u) => u.email?.toLowerCase() === invite.email.toLowerCase()) || null
-      if (existing || users.length < 1000) break
+    // SECURITY: Never overwrite an existing user's password via an unauthenticated invite token.
+    // Existing users must sign in with their real password (Flow A) to prove account ownership.
+    const msg = String(createError.message || '').toLowerCase()
+    if (msg.includes('already') || msg.includes('registered') || msg.includes('exists') || createError.status === 422) {
+      return new Response(
+        JSON.stringify({
+          error: 'An account with this email already exists. Please sign in with your existing password to accept this invitation.',
+          code: 'EXISTING_ACCOUNT_SIGN_IN_REQUIRED',
+        }),
+        { status: 409, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      )
     }
-    if (existing) {
-      userId = existing.id
-      await adminClient.auth.admin.updateUserById(existing.id, {
-        password,
-        email_confirm: true,
-        user_metadata: {
-          ...(existing.user_metadata || {}),
-          full_name: fullName,
-          organisation_id: orgId,
-          organisation_name: orgName,
-          role: assignedRole,
-          department: inviteDepartment,
-          ...(invitePosition ? { position: invitePosition } : {}),
-        },
-      })
-    }
+    return new Response(
+      JSON.stringify({ error: createError.message || 'Failed to initialize account credentials.' }),
+      { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+    )
   }
 
   if (!userId) {

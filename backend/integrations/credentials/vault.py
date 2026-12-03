@@ -20,7 +20,11 @@ class CredentialVault:
 
     def __init__(self, master_key: str | bytes | None = None):
         if master_key is None:
-            raw_key = os.getenv(self.DEFAULT_ENV_KEY_NAME, "default-dev-sec-key-mc-erp-2026-secure-32b")
+            raw_key = os.getenv(self.DEFAULT_ENV_KEY_NAME)
+            if not raw_key:
+                raise AuthenticationError(
+                    f"Missing required encryption master key environment variable: {self.DEFAULT_ENV_KEY_NAME}"
+                )
             self._key = hashlib.sha256(raw_key.encode("utf-8") if isinstance(raw_key, str) else raw_key).digest()
         elif isinstance(master_key, str):
             self._key = hashlib.sha256(master_key.encode("utf-8")).digest()

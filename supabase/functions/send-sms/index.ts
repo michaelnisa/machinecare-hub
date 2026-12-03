@@ -10,15 +10,14 @@ const AT_USERNAME = Deno.env.get('AFRICASTALKING_USERNAME')
 const AT_API_KEY = Deno.env.get('AFRICASTALKING_API_KEY')
 const AT_SENDER_ID = Deno.env.get('AFRICASTALKING_SENDER_ID')
 
-function parseJwtClaims(token: string): Record<string, unknown> | null {
-  const parts = token.split('.')
-  if (parts.length < 2) return null
-  try {
-    const payload = parts[1].replaceAll('-', '+').replaceAll('_', '/').padEnd(Math.ceil(parts[1].length / 4) * 4, '=')
-    return JSON.parse(atob(payload)) as Record<string, unknown>
-  } catch {
-    return null
-  }
+function timingSafeEqual(a: string, b: string): boolean {
+  const enc = new TextEncoder()
+  const ab = enc.encode(a)
+  const bb = enc.encode(b)
+  if (ab.length !== bb.length) return false
+  let diff = 0
+  for (let i = 0; i < ab.length; i++) diff |= ab[i] ^ bb[i]
+  return diff === 0
 }
 
 function toTanzaniaE164(raw: string): string {
@@ -34,7 +33,7 @@ Deno.serve(async (req) => {
 
   const authHeader = req.headers.get('Authorization')
   const token = authHeader?.startsWith('Bearer ') ? authHeader.slice('Bearer '.length).trim() : null
-  const isServiceRole = token === SERVICE_KEY || parseJwtClaims(token ?? '')?.role === 'service_role'
+  const isServiceRole = Boolean(token && SERVICE_KEY && timingSafeEqual(token, SERVICE_KEY))
   if (!isServiceRole) {
     return new Response(JSON.stringify({ error: 'Forbidden' }), {
       status: 403,

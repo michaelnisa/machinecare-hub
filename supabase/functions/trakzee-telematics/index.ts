@@ -101,30 +101,83 @@ async function safeParseJson(res: Response): Promise<{ ok: boolean; data?: any; 
   }
 }
 
-// Attempt HTTPS upgrade if URL is HTTP
-async function resolveBestServerUrl(rawUrl: string): Promise<{ url: string; isHttps: boolean }> {
-  let url = rawUrl.replace(/\/+$/, "");
-  if (url.startsWith("https://")) {
-    return { url, isHttps: true };
+// Strict SSRF validator: allow only public HTTPS URLs (reject loopback, link-local, RFC1918, metadata IPs)
+function assertSafeExternalUrl(rawUrl: string): string {
+  const cleaned = rawUrl.trim().replace(/\/+$/, "");
+  let parsed: URL;
+  try {
+    parsed = new URL(cleaned);
+  } catch {
+    throw new Error("Invalid Trakzee server URL format");
   }
-
-  // If HTTP, probe HTTPS first
-  if (url.startsWith("http://")) {
-    const httpsCandidate = url.replace("http://", "https://");
-    try {
-      const probe = await fetch(`${httpsCandidate}?token=probe`, {
-        method: "HEAD",
-        signal: AbortSignal.timeout(3000),
-      });
-      if (probe.status < 500) {
-        return { url: httpsCandidate, isHttps: true };
-      }
-    } catch (_) {
-      // Fallback to plain HTTP if HTTPS is not running
-    }
+  if (parsed.protocol !== "https:") {
+    throw new Error("Trakzee server URL must use HTTPS");
   }
+  const host = parsed.hostname.toLowerCase();
+  if (
+    !host ||
+    host === "localhost" ||
+    host.endsWith(".local") ||
+    host.endsWith(".internal") ||
+    host === "metadata.google.internal" ||
+    /^127\./.test(host) ||
+    /^10\./.test(host) ||
+    /^192\.168\./.test(host) ||
+    /^169\.254\./.test(host) ||
+    /^172\.(1[6-9]|2\d|3[0-1])\./.test(host) ||
+    /^0\./.test(host) ||
+    host === "::1" ||
+    host.startsWith("[::") ||
+    host.startsWith("[fe80:") ||
+    host.startsWith("[fc") ||
+    host.startsWith("[fd")
+  ) {
+    throw new Error("Refused unsafe or private Trakzee server URL");
+  }
+  return cleaned;
+}
 
-  return { url, isHttps: url.startsWith("https://") };
+// Resolve Trakzee credentials strictly from server-side organisation_secrets or Supabase Function Secrets
+async function resolveTrakzeeCredentials(
+  supabase: any,
+  orgId: string,
+  orgRow: any,
+  bodyOverride?: { server_url?: string; username?: string; password?: string; company_name?: string; project_id?: string },
+  allowBodyCreds = false,
+): Promise<{ serverUrl: string; username: string; password: string; companyName: string; projectId: string }> {
+  const { data: sec } = await supabase
+    .from("organisation_secrets")
+    .select("trakzee_username, trakzee_password")
+    .eq("organisation_id", orgId)
+    .maybeSingle();
+
+  const isLogistix =
+    orgId === "df6b0c4b-e56b-4694-838a-0381eb480043" ||
+    String(orgRow?.name || "").toLowerCase().includes("logistix");
+
+  const envUser = isLogistix ? (Deno.env.get("TRAKZEE_LOGISTIX_USERNAME") ?? "") : "";
+  const envPass = isLogistix ? (Deno.env.get("TRAKZEE_LOGISTIX_PASSWORD") ?? "") : "";
+
+  const rawServerUrl = sanitizeString(
+    (allowBodyCreds && bodyOverride?.server_url) || orgRow?.trakzee_server_url || "https://trakzee.uffizio.com/webservice",
+    200,
+  );
+  const serverUrl = assertSafeExternalUrl(rawServerUrl);
+  const username = sanitizeString(
+    (allowBodyCreds && bodyOverride?.username) || sec?.trakzee_username || orgRow?.trakzee_username || envUser,
+  );
+  const password = String(
+    (allowBodyCreds && bodyOverride?.password) || sec?.trakzee_password || envPass || "",
+  ).trim();
+  const companyName = sanitizeString(
+    (allowBodyCreds && bodyOverride?.company_name) || orgRow?.trakzee_company_name || (isLogistix ? "LOGISTIXWARE" : ""),
+  );
+  const projectId = sanitizeString(
+    (allowBodyCreds && bodyOverride?.project_id) || orgRow?.trakzee_project_id || "37",
+    20,
+  );
+
+  return { serverUrl, username, password, companyName, projectId };
 }
 
 serve(async (req) => {
@@ -134,8 +187,45 @@ serve(async (req) => {
 
   try {
     const supabaseUrl = Deno.env.get("SUPABASE_URL") ?? "";
+    const supabaseAnonKey = Deno.env.get("SUPABASE_ANON_KEY") ?? "";
     const supabaseServiceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
+
+    // SECURITY: Require authenticated Supabase user JWT on every request
+    const authHeader = req.headers.get("Authorization");
+    if (!authHeader || !authHeader.startsWith("Bearer ")) {
+      return new Response(
+        JSON.stringify({ success: false, error: "Unauthorized: valid session required" }),
+        { status: 401, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
+
+    const userClient = createClient(supabaseUrl, supabaseAnonKey, {
+      global: { headers: { Authorization: authHeader } },
+    });
+    const { data: { user }, error: authErr } = await userClient.auth.getUser();
+    if (authErr || !user) {
+      return new Response(
+        JSON.stringify({ success: false, error: "Unauthorized: invalid or expired session" }),
+        { status: 401, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
+
     const supabase = createClient(supabaseUrl, supabaseServiceKey);
+
+    // Resolve caller's authoritative organisation from profiles (never trust body.organisation_id blindly)
+    const [{ data: callerProfile }, { data: platformAdminRow }] = await Promise.all([
+      supabase.from("profiles").select("organisation_id").eq("id", user.id).maybeSingle(),
+      supabase.from("platform_admins").select("user_id").eq("user_id", user.id).maybeSingle(),
+    ]);
+
+    const isPlatformAdmin = Boolean(platformAdminRow);
+    const callerOrgId = callerProfile?.organisation_id ?? null;
+    if (!callerOrgId && !isPlatformAdmin) {
+      return new Response(
+        JSON.stringify({ success: false, error: "Forbidden: no organisation membership found" }),
+        { status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
 
     let body: any = {};
     try {
@@ -143,24 +233,55 @@ serve(async (req) => {
     } catch {
       return new Response(
         JSON.stringify({ success: false, error: "Invalid JSON request body" }),
-        { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
       );
     }
 
     const action = body.action || "sync_fleet";
+    const resolvedOrgId =
+      isPlatformAdmin && typeof body.organisation_id === "string" && body.organisation_id.trim()
+        ? sanitizeString(body.organisation_id, 64)
+        : String(callerOrgId || "");
+
+    const { data: callerRoles } = await supabase
+      .from("user_roles")
+      .select("role")
+      .eq("user_id", user.id)
+      .eq("organisation_id", resolvedOrgId);
+
+    const callerIsManager = isPlatformAdmin || (callerRoles || []).some((r: any) => r.role === "owner" || r.role === "manager");
+    const { data: canWriteRpc } = await userClient.rpc("can_write", { _org_id: resolvedOrgId });
+    const callerCanWrite = isPlatformAdmin || callerIsManager || Boolean(canWriteRpc);
 
     if (action === "purge_manual_vehicles") {
-      const orgId = sanitizeString(body.organisation_id || "df6b0c4b-e56b-4694-838a-0381eb480043");
-      const targetOrgId = orgId;
+      if (!callerIsManager) {
+        return new Response(
+          JSON.stringify({ success: false, error: "Forbidden: only organisation owners or managers may purge vehicles" }),
+          { status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
 
-      // 1. Fetch live vehicles from Trakzee to build whitelist
-      const rawServerUrl = sanitizeString(body.server_url || "https://trakzee.uffizio.com/webservice", 200);
-      const username = sanitizeString(body.username || "mdhfrancis@gmail.com");
-      const password = body.password ? String(body.password).trim() : "Mdh@2023";
-      const companyName = sanitizeString(body.company_name || "LOGISTIXWARE");
-      const projectId = sanitizeString(body.project_id || "37", 20);
+      const targetOrgId = resolvedOrgId;
+      const { data: orgRow } = await supabase
+        .from("organisations")
+        .select("id, name, trakzee_server_url, trakzee_username, trakzee_company_name, trakzee_project_id")
+        .eq("id", targetOrgId)
+        .maybeSingle();
 
-      const { url: serverUrl } = await resolveBestServerUrl(rawServerUrl);
+      // 1. Fetch live vehicles from Trakzee using server-stored secrets
+      const { serverUrl, username, password, companyName, projectId } = await resolveTrakzeeCredentials(
+        supabase,
+        targetOrgId,
+        orgRow,
+        undefined,
+        false,
+      );
+      if (!username || !password) {
+        return new Response(
+          JSON.stringify({ success: false, error: "Trakzee credentials are not configured for this organisation." }),
+          { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
       const loginRes = await fetch(`${serverUrl}?token=generateAccessToken`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -269,18 +390,35 @@ serve(async (req) => {
     // ACTION 1: Test Connection
     // ─────────────────────────────────────────────────────────────
     if (action === "test_connection") {
-      const rawServerUrl = sanitizeString(body.server_url || "https://trakzee.uffizio.com/webservice", 200);
-      const username = sanitizeString(body.username || "mdhfrancis@gmail.com");
-      const password = body.password ? String(body.password).trim() : "";
+      if (!callerIsManager) {
+        return new Response(
+          JSON.stringify({ success: false, error: "Forbidden: only owners or managers can test telematics credentials" }),
+          { status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+
+      const { data: orgRow } = await supabase
+        .from("organisations")
+        .select("id, name, trakzee_server_url, trakzee_username, trakzee_company_name, trakzee_project_id")
+        .eq("id", resolvedOrgId)
+        .maybeSingle();
+
+      const { serverUrl, username, password } = await resolveTrakzeeCredentials(
+        supabase,
+        resolvedOrgId,
+        orgRow,
+        { server_url: body.server_url, username: body.username, password: body.password },
+        true,
+      );
+      const isHttps = serverUrl.startsWith("https://");
 
       if (!username || !password) {
         return new Response(
           JSON.stringify({ success: false, error: "Username and password are required" }),
-          { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+          { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
         );
       }
 
-      const { url: serverUrl, isHttps } = await resolveBestServerUrl(rawServerUrl);
       const loginUrl = `${serverUrl}?token=generateAccessToken`;
 
       let loginRes: Response;
@@ -306,8 +444,7 @@ serve(async (req) => {
         return new Response(
           JSON.stringify({
             success: false,
-            error: `Server at ${serverUrl} returned non-JSON response (HTTP ${loginRes.status}). Verify URL endpoint.`,
-            preview: parsed.rawText,
+            error: `Trakzee server returned a non-JSON response (HTTP ${loginRes.status}). Verify URL endpoint.`,
           }),
           { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
         );
@@ -342,55 +479,28 @@ serve(async (req) => {
     // ACTION 2: Sync Fleet Telematics (with 30s Cooldown Protection)
     // ─────────────────────────────────────────────────────────────
     if (action === "sync_fleet") {
-      const orgId = body.organisation_id;
-      if (!orgId) {
+      if (!callerCanWrite) {
         return new Response(
-          JSON.stringify({ success: false, error: "organisation_id is required" }),
-          { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+          JSON.stringify({ success: false, error: "Forbidden: write access required to sync fleet telematics" }),
+          { status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" } }
         );
       }
 
-      // 1. Fetch organization settings safely
-      let org: any = null;
-      try {
-        const { data: fullOrg, error: fullErr } = await supabase
-          .from("organisations")
-          .select("id, name, trakzee_enabled, trakzee_server_url, trakzee_username, trakzee_password, trakzee_company_name, trakzee_project_id, trakzee_last_synced_at")
-          .eq("id", orgId)
-          .maybeSingle();
+      const targetOrgId = resolvedOrgId;
 
-        if (!fullErr && fullOrg) {
-          org = fullOrg;
-        }
-      } catch (_) {}
+      // 1. Fetch caller's organisation settings strictly
+      const { data: org } = await supabase
+        .from("organisations")
+        .select("id, name, trakzee_enabled, trakzee_server_url, trakzee_username, trakzee_company_name, trakzee_project_id, trakzee_last_synced_at")
+        .eq("id", targetOrgId)
+        .maybeSingle();
 
       if (!org) {
-        // Fallback: query basic confirmed columns (id, name)
-        const { data: basicOrg } = await supabase
-          .from("organisations")
-          .select("id, name")
-          .eq("id", orgId)
-          .maybeSingle();
-
-        if (basicOrg) {
-          org = basicOrg;
-        } else {
-          // If orgId wasn't found, prioritize LOGISTIXWARE organisation
-          const { data: logistixOrg } = await supabase
-            .from("organisations")
-            .select("id, name")
-            .ilike("name", "%LOGISTIX%")
-            .maybeSingle();
-
-          const { data: anyOrg } = !logistixOrg
-            ? await supabase.from("organisations").select("id, name").limit(1).maybeSingle()
-            : { data: logistixOrg };
-
-          org = logistixOrg || anyOrg || { id: orgId, name: "LOGISTIXWARE" };
-        }
+        return new Response(
+          JSON.stringify({ success: false, error: "Organisation not found" }),
+          { status: 404, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
       }
-
-      const targetOrgId = org.id || orgId;
 
       // Rate limit: only check if trakzee_last_synced_at exists on org object and not auto_import
       if (org.trakzee_last_synced_at && !body.auto_import) {
@@ -410,13 +520,19 @@ serve(async (req) => {
         }
       }
 
-      const rawServerUrl = sanitizeString(body.server_url || org.trakzee_server_url || "https://trakzee.uffizio.com/webservice", 200);
-      const username = sanitizeString(body.username || org.trakzee_username || "mdhfrancis@gmail.com");
-      const password = body.password ? String(body.password).trim() : (org.trakzee_password?.trim() || "Mdh@2023");
-      const companyName = sanitizeString(body.company_name || org.trakzee_company_name || "LOGISTIXWARE");
-      const projectId = sanitizeString(body.project_id || org.trakzee_project_id || "37", 20);
-
-      const { url: serverUrl } = await resolveBestServerUrl(rawServerUrl);
+      const { serverUrl, username, password, companyName, projectId } = await resolveTrakzeeCredentials(
+        supabase,
+        targetOrgId,
+        org,
+        undefined,
+        false,
+      );
+      if (!username || !password) {
+        return new Response(
+          JSON.stringify({ success: false, error: "Trakzee credentials are not configured for this organisation." }),
+          { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
 
       // 2. Fetch active vehicles for this organisation in MachineCare
       const { data: rawMachines, error: mErr } = await supabase
@@ -880,11 +996,27 @@ serve(async (req) => {
     }
 
     if (action === "evaluate_pm") {
-      const targetOrgId = body.organisation_id || "df6b0c4b-e56b-4694-838a-0381eb480043";
-      const { data: activeSchedules } = await supabase
-        .from("service_schedules")
-        .select("id, machine_id, name, service_type, interval_hours, last_service_hours, next_due_hours, instructions, status")
-        .in("status", ["ok", "due_soon", "overdue"]);
+      if (!callerCanWrite) {
+        return new Response(
+          JSON.stringify({ success: false, error: "Forbidden: write access required" }),
+          { status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+      const targetOrgId = resolvedOrgId;
+      // Scope strictly to machines belonging to targetOrgId
+      const { data: orgMachines } = await supabase
+        .from("machines")
+        .select("id")
+        .eq("organisation_id", targetOrgId);
+      const orgMachineIds = (orgMachines || []).map((m: any) => m.id);
+
+      const { data: activeSchedules } = orgMachineIds.length > 0
+        ? await supabase
+            .from("service_schedules")
+            .select("id, machine_id, name, service_type, interval_hours, last_service_hours, next_due_hours, instructions, status")
+            .in("machine_id", orgMachineIds)
+            .in("status", ["ok", "due_soon", "overdue"])
+        : { data: [] };
 
       let pmCreated = 0;
       const details: string[] = [];
@@ -966,26 +1098,34 @@ serve(async (req) => {
     }
 
     if (action === "sync_alerts") {
-      const targetOrgId = sanitizeString(body.organisation_id || "df6b0c4b-e56b-4694-838a-0381eb480043");
+      if (!callerCanWrite) {
+        return new Response(
+          JSON.stringify({ success: false, error: "Forbidden: write access required" }),
+          { status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+      const targetOrgId = resolvedOrgId;
 
-      // 1. Fetch organization settings
-      let org: any = null;
-      try {
-        const { data: fullOrg } = await supabase
-          .from("organisations")
-          .select("id, name, trakzee_enabled, trakzee_server_url, trakzee_username, trakzee_password, trakzee_company_name, trakzee_project_id")
-          .eq("id", targetOrgId)
-          .maybeSingle();
-        if (fullOrg) org = fullOrg;
-      } catch (_) {}
+      // 1. Fetch caller's organisation settings
+      const { data: org } = await supabase
+        .from("organisations")
+        .select("id, name, trakzee_enabled, trakzee_server_url, trakzee_username, trakzee_company_name, trakzee_project_id")
+        .eq("id", targetOrgId)
+        .maybeSingle();
 
-      const rawServerUrl = sanitizeString(body.server_url || org?.trakzee_server_url || "https://trakzee.uffizio.com/webservice", 200);
-      const username = sanitizeString(body.username || org?.trakzee_username || "mdhfrancis@gmail.com");
-      const password = body.password ? String(body.password).trim() : (org?.trakzee_password?.trim() || "Mdh@2023");
-      const companyName = sanitizeString(body.company_name || org?.trakzee_company_name || "LOGISTIXWARE");
-      const projectId = sanitizeString(body.project_id || org?.trakzee_project_id || "37", 20);
-
-      const { url: serverUrl } = await resolveBestServerUrl(rawServerUrl);
+      const { serverUrl, username, password, companyName } = await resolveTrakzeeCredentials(
+        supabase,
+        targetOrgId,
+        org,
+        undefined,
+        false,
+      );
+      if (!username || !password) {
+        return new Response(
+          JSON.stringify({ success: false, error: "Trakzee credentials are not configured for this organisation." }),
+          { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
 
       // 2. Login to Trakzee
       const loginRes = await fetch(`${serverUrl}?token=generateAccessToken`, {

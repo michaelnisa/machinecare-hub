@@ -26,6 +26,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Badge } from "@/components/ui/badge";
 import { PageLoader } from "@/components/PageLoader";
 import { toast } from "sonner";
+import { escapeHtml } from "@/lib/escapeHtml";
 
 export default function SafetyLeaderboard() {
   const { profile } = useAuth();
@@ -206,11 +207,16 @@ export default function SafetyLeaderboard() {
     const printWin = window.open("", "_blank");
     if (!printWin) return;
 
+    const safeWinner = escapeHtml(winnerName);
+    const safeCategory = escapeHtml(category);
+    const safeScore = escapeHtml(String(score));
+    const safeMonth = escapeHtml(monthLabel);
+
     printWin.document.write(`
       <!DOCTYPE html>
       <html>
         <head>
-          <title>Safety Champion Certificate - ${winnerName}</title>
+          <title>Safety Champion Certificate - ${safeWinner}</title>
           <style>
             @page { size: landscape; margin: 15mm; }
             body {
@@ -292,12 +298,12 @@ export default function SafetyLeaderboard() {
             <div class="title">Certificate of Safety Excellence</div>
             <div class="subtitle">ISO 45001 Proactive EHS Recognition Award</div>
             <div class="presented">This official distinction is proudly conferred upon</div>
-            <div class="winner">${winnerName}</div>
+            <div class="winner">${safeWinner}</div>
             <div class="reason">
-              For demonstrating outstanding commitment to site safety, conducting daily Toolbox Talks, zero incident compliance, and championing the culture of harm prevention for <strong>${monthLabel}</strong>.
+              For demonstrating outstanding commitment to site safety, conducting daily Toolbox Talks, zero incident compliance, and championing the culture of harm prevention for <strong>${safeMonth}</strong>.
             </div>
             <div class="stats">
-              Category: ${category} &nbsp;•&nbsp; Safety Score: ${score} Points &nbsp;•&nbsp; Period: ${monthLabel}
+              Category: ${safeCategory} &nbsp;•&nbsp; Safety Score: ${safeScore} Points &nbsp;•&nbsp; Period: ${safeMonth}
             </div>
             <div class="signatures">
               <div class="sig-line">EHS Department Manager</div>

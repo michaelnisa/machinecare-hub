@@ -66,6 +66,7 @@ import {
   parseCargoMeta,
   extractCleanCargo,
   saveDriverPin,
+  verifyDriverPin,
   verifyDriverIdentitySecret,
   type FleetVehicle,
   type FleetDriver,
@@ -131,7 +132,7 @@ export default function DriverPortal() {
       const { data, error } = await q;
       if (error) throw error;
       const parsedDrivers = (data || []).map((raw, idx) => parseDriver(raw, idx));
-      const res = validateDriverLogin(parsedDrivers, inlinePhone, inlinePin, isSwahili ? "sw" : "en");
+      const res = await validateDriverLogin(parsedDrivers, inlinePhone, inlinePin, isSwahili ? "sw" : "en");
 
       if (res.needsSetup && res.driver) {
         setSetupDriver(res.driver);
@@ -228,11 +229,14 @@ export default function DriverPortal() {
     e.preventDefault();
     if (!activeDriver) return;
 
-    // Security check: if driver has an existing PIN in localStorage, verify current PIN
+    // Security check: verify current PIN against hashed or legacy stored PIN
     const savedPin = typeof window !== "undefined" ? localStorage.getItem(`fleet_driver_pin_${activeDriver.id}`) : null;
-    if (savedPin && currentPin.trim() !== savedPin.trim()) {
-      toast.error(isSwahili ? "PIN ya sasa uliyoweka siyo sahihi." : "Current PIN is incorrect.");
-      return;
+    if (savedPin) {
+      const check = await verifyDriverPin(activeDriver.id, currentPin, savedPin);
+      if (!check.valid) {
+        toast.error(isSwahili ? "PIN ya sasa uliyoweka siyo sahihi." : "Current PIN is incorrect.");
+        return;
+      }
     }
 
     const p = changeNewPin.trim();

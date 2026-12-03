@@ -134,8 +134,9 @@ export default function Settings() {
       setSelcomEnabled((organisation as any).selcom_enabled ?? false);
       setSelcomSandbox((organisation as any).selcom_is_sandbox ?? true);
       setSelcomVendorId((organisation as any).selcom_vendor_id ?? "");
-      setSelcomApiKey((organisation as any).selcom_api_key ?? "");
-      setSelcomApiSecret((organisation as any).selcom_api_secret ?? "");
+      // Never pre-populate raw secrets from public.organisations; stored write-only in organisation_secrets
+      setSelcomApiKey("");
+      setSelcomApiSecret("");
     }
     if (profile) {
       setFullName(profile.full_name ?? "");
@@ -324,14 +325,28 @@ export default function Settings() {
         selcom_enabled: selcomEnabled,
         selcom_is_sandbox: selcomSandbox,
         selcom_vendor_id: selcomVendorId.trim() || null,
-        selcom_api_key: selcomApiKey.trim() || null,
-        selcom_api_secret: selcomApiSecret.trim() || null,
       })
       .eq("id", organisation.id);
+
+    let secretErr: string | null = null;
+    if (!error) {
+      const { data: secRes, error: secRpcErr } = await (supabase as any).rpc("upsert_organisation_secret", {
+        _org_id: organisation.id,
+        _selcom_vendor_id: selcomVendorId.trim() || null,
+        _selcom_api_key: selcomApiKey.trim() || null,
+        _selcom_api_secret: selcomApiSecret.trim() || null,
+      });
+      if (secRpcErr || secRes?.success === false) {
+        secretErr = secRes?.error || secRpcErr?.message || "Failed to save Selcom API secrets";
+      }
+    }
+
     setSavingSelcom(false);
-    if (error) toast.error(error.message);
+    if (error || secretErr) toast.error(error?.message || secretErr || "Failed to save Selcom settings");
     else {
-      toast.success("Selcom Gateway configuration saved");
+      setSelcomApiKey("");
+      setSelcomApiSecret("");
+      toast.success("Selcom Gateway configuration saved securely");
       refresh();
     }
   };
@@ -1709,7 +1724,7 @@ function TrakzeeTelematicsSection({ orgId }: { orgId?: string }) {
             <Input
               value={cfg.trakzee_username}
               onChange={(e) => setCfg({ ...cfg, trakzee_username: e.target.value })}
-              placeholder="mdhfrancis@gmail.com"
+              placeholder="telematics@yourcompany.com"
               className="mt-1 text-xs"
             />
           </div>
