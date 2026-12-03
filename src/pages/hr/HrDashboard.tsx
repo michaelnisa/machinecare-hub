@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef } from "react";
+import React, { useState, useEffect, useMemo } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useAuth } from "@/contexts/AuthContext";
 import { useUserRole } from "@/hooks/useUserRole";
@@ -16,6 +16,8 @@ import {
   saveProbationEvaluation,
   getStaffLoans,
   saveStaffLoan,
+  formatEmploymentType,
+  type EmploymentType,
   type HrEmployee,
   type LeaveBalanceRecord,
   type LeaveApplication,
@@ -45,7 +47,6 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { toast } from "sonner";
 import { formatMoney, formatDate, initials } from "@/lib/format";
 import { supabase } from "@/integrations/supabase/client";
-import { isDeletedDriverRecord } from "@/services/trakzeeService";
 import { CoverImage } from "@/components/CoverImage";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import {
@@ -135,9 +136,8 @@ export default function HrDashboard() {
   const { isManager } = useUserRole();
   const orgId = organisation?.id || profile?.organisation_id || "";
 
-  // Data states
+  // Data states (Staff & Employees register excludes fleet drivers, who have dedicated Driver Management)
   const [employees, setEmployees] = useState<HrEmployee[]>([]);
-  const liveDriversRef = useRef<HrEmployee[]>([]);
   const [leaveBalances, setLeaveBalances] = useState<LeaveBalanceRecord[]>([]);
   const [leaveApplications, setLeaveApplications] = useState<LeaveApplication[]>([]);
   const [probations, setProbations] = useState<ProbationEvaluation[]>([]);
@@ -147,7 +147,7 @@ export default function HrDashboard() {
   const [search, setSearch] = useState("");
   const [deptFilter, setDeptFilter] = useState("all");
   const [statusFilter, setStatusFilter] = useState("all");
-  const [driverOnlyFilter, setDriverOnlyFilter] = useState(false);
+  const [employmentTypeFilter, setEmploymentTypeFilter] = useState("all");
   const [leaveSearch, setLeaveSearch] = useState("");
 
   // Modals
@@ -195,9 +195,9 @@ export default function HrDashboard() {
   const [employeeForm, setEmployeeForm] = useState({
     employee_id: "",
     full_name: "",
-    department: "Fleet Operations",
-    designation: "Heavy Commercial Driver",
-    employment_type: "permanent" as "permanent" | "probation" | "contract" | "casual",
+    department: "Administration & Management",
+    designation: "",
+    employment_type: "permanent" as EmploymentType,
     location: "Dar-es-salaam",
     phone: "",
     email: "",
@@ -284,30 +284,16 @@ export default function HrDashboard() {
     bank_or_mobile_account: "",
   });
 
-  // Load all HR data (merging HR register with live organisation drivers from Supabase)
-  const mergeWithLiveDrivers = (hrEmps: HrEmployee[], liveDrivers: HrEmployee[]): HrEmployee[] => {
-    if (liveDrivers.length === 0) return hrEmps;
-    const seenDriverIds = new Set(hrEmps.map((e) => e?.driver_id).filter(Boolean));
-    const seenNames = new Set(
-      hrEmps.map((e) => String(e?.full_name || "").trim().toLowerCase()).filter(Boolean),
+  // Load HR Staff & Employee Register (excludes commercial fleet drivers — managed separately in Driver Management)
+  const loadData = () => {
+    const hrEmps = getHrEmployees(orgId).filter(
+      (e) =>
+        Boolean(e) &&
+        !e.is_driver &&
+        !e.driver_id &&
+        !String(e.id || "").startsWith("drv-"),
     );
-    const merged = [...hrEmps];
-    for (const drv of liveDrivers) {
-      const normName = String(drv?.full_name || "").trim().toLowerCase();
-      if ((drv?.driver_id && seenDriverIds.has(drv.driver_id)) || (normName && seenNames.has(normName))) {
-        continue;
-      }
-      if (normName) seenNames.add(normName);
-      if (drv?.driver_id) seenDriverIds.add(drv.driver_id);
-      merged.push(drv);
-    }
-    return merged;
-  };
-
-  const loadData = (overrideDrivers?: HrEmployee[]) => {
-    const hrEmps = getHrEmployees(orgId);
-    const activeLiveDrivers = overrideDrivers ?? liveDriversRef.current;
-    setEmployees(mergeWithLiveDrivers(hrEmps, activeLiveDrivers));
+    setEmployees(hrEmps);
     setLeaveBalances(getLeaveBalances(orgId));
     setLeaveApplications(getLeaveApplications(orgId));
     setProbations(getProbationEvaluations(orgId));
@@ -321,86 +307,10 @@ export default function HrDashboard() {
     }
     loadData();
 
-    const fetchLiveDrivers = async () => {
-      if (!orgId || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(orgId)) {
-        return;
-      }
-      try {
-        const { data: driverRows, error } = await supabase
-          .from("drivers")
-          .select("id, full_name, phone, email, status, notes, created_at")
-          .eq("organisation_id", orgId)
-          .order("full_name");
-        if (error || !driverRows || cancelled) return;
-
-        const mappedDrivers: HrEmployee[] = [];
-        for (const raw of driverRows as any[]) {
-          if (isDeletedDriverRecord(raw)) continue;
-          let meta: Record<string, any> = {};
-          if (raw.notes && typeof raw.notes === "string" && raw.notes.trim().startsWith("{")) {
-            try {
-              meta = JSON.parse(raw.notes);
-            } catch {
-              // ignore non-JSON notes
-            }
-          }
-          const driverCode = String(meta.driver_code || `DRV-${String(raw.id).slice(0, 4).toUpperCase()}`);
-          mappedDrivers.push({
-            id: `drv-${raw.id}`,
-            organisation_id: orgId,
-            employee_id: driverCode,
-            full_name: String(raw.full_name || "Driver").trim(),
-            department: "Fleet Operations",
-            designation: meta.assigned_vehicle ? `Heavy Commercial Driver (${meta.assigned_vehicle})` : "Heavy Commercial Driver",
-            employment_type: "permanent",
-            location: "Dar-es-salaam",
-            phone: String(raw.phone || "—"),
-            email: raw.email || undefined,
-            nida_number: meta.nida_number || undefined,
-            residential_address: String(meta.residential_address || "Registered in Fleet Driver KYC"),
-            date_of_joining: String(raw.created_at || new Date().toISOString()).slice(0, 10),
-            base_salary_tzs: 0,
-            payment_method: "bank",
-            status: raw.status === "active" ? "active" : "suspended",
-            next_of_kin_1: {
-              name: String(meta.next_of_kin_name || ""),
-              relation: String(meta.next_of_kin_relation || "Next of Kin"),
-              phone: String(meta.next_of_kin_phone || ""),
-              address: String(meta.next_of_kin_address || ""),
-              nida: meta.next_of_kin_nida || undefined,
-              photo_url: meta.next_of_kin_photo_url || undefined,
-            },
-            ...(meta.next_of_kin_2_name
-              ? {
-                  next_of_kin_2: {
-                    name: String(meta.next_of_kin_2_name),
-                    relation: String(meta.next_of_kin_2_relation || "Next of Kin"),
-                    phone: String(meta.next_of_kin_2_phone || ""),
-                    address: String(meta.next_of_kin_2_address || ""),
-                    nida: meta.next_of_kin_2_nida || undefined,
-                    photo_url: meta.next_of_kin_2_photo_url || undefined,
-                  },
-                }
-              : {}),
-            is_driver: true,
-            driver_id: raw.id,
-            created_at: raw.created_at || new Date().toISOString(),
-          });
-        }
-        if (!cancelled) {
-          liveDriversRef.current = mappedDrivers;
-          loadData(mappedDrivers);
-        }
-      } catch {
-        // non-fatal
-      }
-    };
-
     if (orgId) {
       void syncHrDataFromCloud(orgId).then(() => {
         if (!cancelled) loadData();
       });
-      void fetchLiveDrivers();
     }
     const handleHrSync = () => loadData();
     const handleWindowFocus = () => {
@@ -408,7 +318,6 @@ export default function HrDashboard() {
         void syncHrDataFromCloud(orgId).then(() => {
           if (!cancelled) loadData();
         });
-        void fetchLiveDrivers();
       }
     };
     window.addEventListener("mc_hr_updated", handleHrSync);
@@ -433,18 +342,6 @@ export default function HrDashboard() {
               void syncHrDataFromCloud(orgId).then(() => {
                 if (!cancelled) loadData();
               });
-            },
-          )
-          .on(
-            "postgres_changes",
-            {
-              event: "*",
-              schema: "public",
-              table: "drivers",
-              filter: `organisation_id=eq.${orgId}`,
-            },
-            () => {
-              void fetchLiveDrivers();
             },
           )
           .subscribe();
@@ -485,8 +382,8 @@ export default function HrDashboard() {
     setEmployeeForm({
       employee_id: nextCode,
       full_name: "",
-      department: "Fleet Operations",
-      designation: "Heavy Commercial Driver",
+      department: "Administration & Management",
+      designation: "",
       employment_type: "permanent",
       location: "Dar-es-salaam",
       phone: "+255 ",
@@ -635,10 +532,7 @@ export default function HrDashboard() {
             photo_url: nok2PhotoUrl,
           }
         : undefined,
-      is_driver:
-        Boolean(editingEmployee?.is_driver || editingEmployee?.driver_id) ||
-        (employeeForm.department === "Fleet Operations" && String(employeeForm.designation || "").toLowerCase().includes("driver")),
-      ...(editingEmployee?.driver_id ? { driver_id: editingEmployee.driver_id } : {}),
+      is_driver: false,
       created_at: editingEmployee?.created_at || new Date().toISOString(),
     };
 
@@ -1018,7 +912,7 @@ export default function HrDashboard() {
     toast.info(`Probation evaluation ${prb.evaluation_number} marked as probation extended.`);
   };
 
-  // Filtered employees
+  // Filtered employees (permanent / HR staff only — drivers are managed in Driver Management)
   const filteredEmployees = useMemo(() => {
     const q = String(search || "").toLowerCase();
     return employees.filter((e) => {
@@ -1031,10 +925,10 @@ export default function HrDashboard() {
         String(e.phone || "").includes(search);
       const matchDept = deptFilter === "all" || e.department === deptFilter;
       const matchStatus = statusFilter === "all" || e.status === statusFilter;
-      const matchDriver = !driverOnlyFilter || Boolean(e.is_driver);
-      return matchSearch && matchDept && matchStatus && matchDriver;
+      const matchType = employmentTypeFilter === "all" || e.employment_type === employmentTypeFilter;
+      return matchSearch && matchDept && matchStatus && matchType;
     });
-  }, [employees, search, deptFilter, statusFilter, driverOnlyFilter]);
+  }, [employees, search, deptFilter, statusFilter, employmentTypeFilter]);
 
   const filteredLeaveBalances = useMemo(() => {
     if (!String(leaveSearch || "").trim()) return leaveBalances;
@@ -1209,7 +1103,7 @@ export default function HrDashboard() {
           </div>
           <div className="mt-2 text-2xl font-bold text-foreground">{employees.length}</div>
           <p className="text-[11px] text-muted-foreground mt-0.5">
-            {employees.filter((e) => e.is_driver).length} fleet drivers • {employees.filter((e) => !e.is_driver).length} office/yard
+            Permanent &amp; contract staff (drivers in Driver Mgmt)
           </p>
         </div>
 
@@ -1634,14 +1528,31 @@ export default function HrDashboard() {
             <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
               <Button
                 type="button"
-                variant={driverOnlyFilter ? "default" : "outline"}
+                variant="outline"
                 size="sm"
-                onClick={() => setDriverOnlyFilter((v) => !v)}
-                className="h-9 gap-1.5 text-xs"
+                asChild
+                className="h-9 gap-1.5 text-xs border-primary/30 text-primary hover:bg-primary/5"
+                title="Commercial fleet drivers are managed separately in Driver Management"
               >
-                <Truck className="h-3.5 w-3.5" />
-                Fleet Drivers ({employees.filter((e) => e.is_driver).length})
+                <Link to="/fleet/drivers">
+                  <Truck className="h-3.5 w-3.5" />
+                  Driver Management
+                </Link>
               </Button>
+
+              <Select value={employmentTypeFilter} onValueChange={setEmploymentTypeFilter}>
+                <SelectTrigger className="h-9 text-xs w-[160px]">
+                  <SelectValue placeholder="Employment Type" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All Contract Types</SelectItem>
+                  <SelectItem value="permanent">Permanent</SelectItem>
+                  <SelectItem value="probation">Probation</SelectItem>
+                  <SelectItem value="contract">Fixed Contract</SelectItem>
+                  <SelectItem value="renew_contract">Renew Contract</SelectItem>
+                  <SelectItem value="casual">Casual / Daily</SelectItem>
+                </SelectContent>
+              </Select>
 
               <Select value={deptFilter} onValueChange={setDeptFilter}>
                 <SelectTrigger className="h-9 text-xs w-[180px]">
@@ -1696,8 +1607,8 @@ export default function HrDashboard() {
                           </p>
                           <p className="text-xs text-muted-foreground">
                             {employees.length === 0
-                              ? "Register your employees and drivers with residential addresses and dual Next-of-Kin contacts."
-                              : "Try clearing or adjusting your search and department filters."}
+                              ? "Register your permanent & office staff with residential addresses and dual Next-of-Kin contacts. Commercial drivers are managed in Driver Management."
+                              : "Try clearing or adjusting your search and filters."}
                           </p>
                           <div className="pt-2">
                             {employees.length === 0 ? (
@@ -1712,7 +1623,7 @@ export default function HrDashboard() {
                                   setSearch("");
                                   setDeptFilter("all");
                                   setStatusFilter("all");
-                                  setDriverOnlyFilter(false);
+                                  setEmploymentTypeFilter("all");
                                 }}
                               >
                                 Clear Filters
@@ -1745,11 +1656,15 @@ export default function HrDashboard() {
                             </span>
                             <div className="flex flex-wrap items-center gap-1.5 mt-0.5 text-[11px] font-normal text-muted-foreground">
                               <span>{emp.phone}</span>
-                              {emp.is_driver && (
-                                <span className="inline-flex items-center text-[10px] font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-500/10 px-1.5 py-0.2 rounded">
-                                  Fleet Driver
-                                </span>
-                              )}
+                              <span
+                                className={
+                                  emp.employment_type === "renew_contract"
+                                    ? "inline-flex items-center text-[10px] font-semibold text-amber-700 dark:text-amber-300 bg-amber-500/15 px-1.5 py-0.2 rounded"
+                                    : "inline-flex items-center text-[10px] font-medium text-muted-foreground bg-muted px-1.5 py-0.2 rounded"
+                                }
+                              >
+                                {formatEmploymentType(emp.employment_type)}
+                              </span>
                               {emp.next_of_kin_2?.name && (
                                 <span className="inline-flex items-center text-[10px] font-medium text-primary bg-primary/10 px-1.5 py-0.2 rounded">
                                   Dual NOK
@@ -2547,6 +2462,7 @@ export default function HrDashboard() {
                     <SelectItem value="permanent">Permanent Appointment</SelectItem>
                     <SelectItem value="probation">Probation (3 Months)</SelectItem>
                     <SelectItem value="contract">Fixed Contract</SelectItem>
+                    <SelectItem value="renew_contract">Renew Contract</SelectItem>
                     <SelectItem value="casual">Casual / Daily</SelectItem>
                   </SelectContent>
                 </Select>
@@ -3621,7 +3537,7 @@ export default function HrDashboard() {
                 )}
                 <div>
                   <span className="text-muted-foreground text-[11px] block">Contract Type:</span>
-                  <div className="font-medium uppercase">{viewEmployee.employment_type}</div>
+                  <div className="font-medium">{formatEmploymentType(viewEmployee.employment_type)}</div>
                 </div>
                 <div>
                   <span className="text-muted-foreground text-[11px] block">Base Salary:</span>
@@ -3802,14 +3718,6 @@ export default function HrDashboard() {
         onConfirm={async () => {
           if (!deleteTarget) return;
           deleteHrEmployee(orgId, deleteTarget.id);
-          if (deleteTarget.driver_id && orgId) {
-            try {
-              await supabase.from("drivers").update({ status: "deleted" }).eq("id", deleteTarget.driver_id);
-              liveDriversRef.current = liveDriversRef.current.filter((d) => d.driver_id !== deleteTarget.driver_id);
-            } catch {
-              // ignore driver soft-delete notice
-            }
-          }
           loadData();
           toast.success("Employee removed from HR directory");
         }}

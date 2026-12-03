@@ -1228,6 +1228,10 @@ export interface FleetTrip {
   client_order_number: string | null;
   estimated_hours: number | null;
   raw_cargo: string | null;
+  seal_number?: string | null;
+  container_number?: string | null;
+  trailer_id?: string | null;
+  trailer_number?: string | null;
 }
 
 export interface TripCargoMetadata {
@@ -1248,9 +1252,14 @@ export interface TripCargoMetadata {
   include_statutory_tolls?: boolean | null;
   est_hours?: number | null;
   is_round_trip?: boolean | null;
+  estimated_return_at?: string | null;
   custom_logo_url?: string | null;
   expenses?: any[] | null;
   safari_float?: SafariFloatRecord | null;
+  trailer_id?: string | null;
+  trailer_number?: string | null;
+  seal_number?: string | null;
+  container_number?: string | null;
 }
 
 export interface SafariFloatReceipt {
@@ -1329,6 +1338,10 @@ export function parseCargoMeta(raw: any): TripCargoMetadata | null {
       estimated_return_at: extract("estimated_return_at"),
       custom_logo_url: extract("custom_logo_url"),
       safari_float: extract("safari_float"),
+      trailer_id: extract("trailer_id"),
+      trailer_number: extract("trailer_number"),
+      seal_number: extract("seal_number"),
+      container_number: extract("container_number"),
     };
   }
 }
@@ -1363,6 +1376,10 @@ export function parseTrip(raw: any): FleetTrip {
   let client_order_number: string | null = raw.client_order_no ?? raw.client_order_number ?? null;
   let estimated_hours: number | null = raw.roundtrip_hours_est ?? raw.estimated_hours ?? null;
   let raw_cargo: string | null = raw.cargo_description ?? null;
+  let seal_number: string | null = raw.seal_number ?? null;
+  let container_number: string | null = raw.container_number ?? null;
+  let trailer_id: string | null = raw.trailer_id ?? null;
+  let trailer_number: string | null = raw.trailer_number ?? null;
 
   if (raw.cargo_description && typeof raw.cargo_description === "string" && raw.cargo_description.trim().startsWith("{")) {
     const meta = parseCargoMeta(raw.cargo_description);
@@ -1370,6 +1387,10 @@ export function parseTrip(raw: any): FleetTrip {
       if (meta.client) client_name = meta.client;
       if (meta.order_no) client_order_number = meta.order_no;
       if (meta.est_hours != null) estimated_hours = Number(meta.est_hours);
+      if (meta.seal_number) seal_number = String(meta.seal_number);
+      if (meta.container_number) container_number = String(meta.container_number);
+      if (meta.trailer_id) trailer_id = String(meta.trailer_id);
+      if (meta.trailer_number) trailer_number = String(meta.trailer_number);
       if (meta.cargo && typeof meta.cargo === "string" && !meta.cargo.trim().startsWith("{")) {
         raw_cargo = meta.cargo;
       } else if (meta.purpose && typeof meta.purpose === "string") {
@@ -1403,6 +1424,10 @@ export function parseTrip(raw: any): FleetTrip {
     client_order_number,
     estimated_hours,
     raw_cargo,
+    seal_number,
+    container_number,
+    trailer_id,
+    trailer_number,
   };
 }
 
@@ -1421,12 +1446,20 @@ export function serializeTripPayload(data: {
   client_order_number?: string | null;
   cargo?: string | null;
   estimated_hours?: number | null;
+  seal_number?: string | null;
+  container_number?: string | null;
+  trailer_id?: string | null;
+  trailer_number?: string | null;
 }) {
   const cargoMeta = {
     client: data.client_name ?? null,
     order_no: data.client_order_number ?? null,
     est_hours: data.estimated_hours ?? null,
     cargo: data.cargo ?? null,
+    seal_number: data.seal_number ?? null,
+    container_number: data.container_number ?? null,
+    trailer_id: data.trailer_id ?? null,
+    trailer_number: data.trailer_number ?? null,
   };
 
   return {

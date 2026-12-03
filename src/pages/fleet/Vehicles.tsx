@@ -45,7 +45,9 @@ import {
   Cog,
   Gauge,
   CircleDot,
+  Trash2,
 } from "lucide-react";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { Switch } from "@/components/ui/switch";
 import { toast } from "sonner";
 import { useI18n } from "@/i18n/I18nProvider";
@@ -160,7 +162,8 @@ const EMPTY_FORM = {
 
 export default function Vehicles() {
   const { profile, organisation } = useAuth();
-  const { canWrite } = useUserRole();
+  const { canWrite, isManager, isEngineer, departmentScope } = useUserRole();
+  const canDeleteAsset = canWrite && (isManager || isEngineer || departmentScope === "fleet_operations");
   const { t } = useI18n();
   const [loading, setLoading] = useState(true);
   const [machines, setMachines] = useState<FleetVehicle[]>([]);
@@ -186,7 +189,26 @@ export default function Vehicles() {
   const [qrOpen, setQrOpen] = useState(false);
   const [qrMachine, setQrMachine] = useState<FleetVehicle | null>(null);
   const [importOpen, setImportOpen] = useState(false);
+  const [importEntity, setImportEntity] = useState<"vehicle" | "trailer">("vehicle");
+  const [confirmDeleteMachine, setConfirmDeleteMachine] = useState<FleetVehicle | null>(null);
   const [syncingTrakzee, setSyncingTrakzee] = useState(false);
+
+  const handleDeleteMachine = async () => {
+    if (!confirmDeleteMachine) return;
+    const target = confirmDeleteMachine;
+    try {
+      const { error } = await supabase
+        .from("machines")
+        .delete()
+        .eq("id", target.id);
+      if (error) throw error;
+      toast.success(`${target.name}${target.plate_number ? ` (${target.plate_number})` : ""} deleted from fleet registry`);
+      setConfirmDeleteMachine(null);
+      await load();
+    } catch (err: any) {
+      toast.error(err?.message || "Failed to delete vehicle");
+    }
+  };
 
   const isTelematicsEnabled = Boolean(
     organisation?.trakzee_enabled ||
@@ -407,8 +429,15 @@ export default function Vehicles() {
                   {syncingTrakzee ? "Syncing GPS..." : "Sync GPS"}
                 </Button>
               )}
-              <Button variant="outline" onClick={() => setImportOpen(true)}>
-                <FileSpreadsheet className="mr-2 h-4 w-4" /> Import Excel / CSV
+              <Button
+                variant="outline"
+                onClick={() => {
+                  setImportEntity(assetTab === "trailers" ? "trailer" : "vehicle");
+                  setImportOpen(true);
+                }}
+              >
+                <FileSpreadsheet className="mr-2 h-4 w-4" />
+                {assetTab === "trailers" ? "Import Trailers (Excel)" : "Import Excel / CSV"}
               </Button>
               <Button
                 variant="outline"
@@ -783,6 +812,18 @@ export default function Vehicles() {
                       <Pencil className="h-3.5 w-3.5" />
                     </Button>
                   )}
+
+                  {canDeleteAsset && (
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="h-8 w-8 cursor-pointer text-muted-foreground hover:text-destructive hover:bg-destructive/10"
+                      onClick={() => setConfirmDeleteMachine(m)}
+                      title="Delete registered vehicle / asset"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </Button>
+                  )}
                 </div>
               </div>
             );
@@ -901,6 +942,17 @@ export default function Vehicles() {
                           {canWrite && (
                             <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => { setEditing(m); setOpen(true); }} title="Edit">
                               <Pencil className="h-3.5 w-3.5" />
+                            </Button>
+                          )}
+                          {canDeleteAsset && (
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              className="h-7 w-7 text-muted-foreground hover:text-destructive hover:bg-destructive/10"
+                              onClick={() => setConfirmDeleteMachine(m)}
+                              title="Delete registered vehicle / asset"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
                             </Button>
                           )}
                         </div>
@@ -1164,6 +1216,17 @@ export default function Vehicles() {
                               <Pencil className="h-4 w-4" />
                             </Button>
                           )}
+                          {canDeleteAsset && (
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              onClick={() => setConfirmDeleteMachine(m)}
+                              title="Delete registered vehicle / asset"
+                              className="text-muted-foreground hover:text-destructive hover:bg-destructive/10"
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </Button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -1183,6 +1246,11 @@ export default function Vehicles() {
         initialCategory={initialCategory}
         availableTrailers={fleetTrailers}
         existingCount={initialCategory === "Trailer" ? fleetTrailers.length : powerUnits.length}
+        onOpenExcelImport={(targetEntity) => {
+          setOpen(false);
+          setImportEntity(targetEntity);
+          setImportOpen(true);
+        }}
         onSaved={(createdMachine?: any) => {
           load();
           if (createdMachine) {
@@ -1220,10 +1288,21 @@ export default function Vehicles() {
 
       {/* Bulk Importer */}
       <BulkImporterModal
-        entity="vehicle"
+        entity={importEntity}
         open={importOpen}
         onOpenChange={setImportOpen}
         onImported={load}
+      />
+
+      {/* Delete Registered Vehicle / Trailer Confirmation */}
+      <ConfirmDialog
+        open={Boolean(confirmDeleteMachine)}
+        onOpenChange={(v) => !v && setConfirmDeleteMachine(null)}
+        title={`Delete ${confirmDeleteMachine?.name || "Vehicle"}${confirmDeleteMachine?.plate_number ? ` (${confirmDeleteMachine.plate_number})` : ""}?`}
+        description="This permanently removes this registered vehicle or trailer from your fleet registry along with its linked schedules, inspections, and trip history. This action cannot be undone."
+        confirmLabel="Delete Permanently"
+        confirmVariant="destructive"
+        onConfirm={handleDeleteMachine}
       />
     </div>
   );
@@ -1236,6 +1315,7 @@ export function VehicleDialog({
   initialCategory = "Vehicle",
   availableTrailers,
   existingCount,
+  onOpenExcelImport,
   onSaved,
 }: {
   open: boolean;
@@ -1244,6 +1324,7 @@ export function VehicleDialog({
   initialCategory?: string;
   availableTrailers: FleetVehicle[];
   existingCount?: number;
+  onOpenExcelImport?: (entity: "vehicle" | "trailer") => void;
   onSaved: (createdRecord?: any) => void;
 }) {
   const { profile, user, organisation } = useAuth();
@@ -1608,6 +1689,28 @@ export function VehicleDialog({
               : (isWsAsset ? "Register Plant / Equipment Asset" : isTrailer ? "Add Independent Trailer" : "Add Vehicle")}
           </DialogTitle>
         </DialogHeader>
+
+        {!machine && isTrailer && onOpenExcelImport && (
+          <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs">
+              <FileSpreadsheet className="h-4 w-4 text-emerald-600 shrink-0" />
+              <div>
+                <span className="font-semibold text-foreground block">Adding multiple trailers?</span>
+                <span className="text-[11px] text-muted-foreground">Upload an Excel (.xlsx) or CSV spreadsheet to import trailers in bulk.</span>
+              </div>
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => onOpenExcelImport("trailer")}
+              className="h-8 text-xs gap-1.5 border-emerald-500/40 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/10 font-semibold"
+            >
+              <FileSpreadsheet className="h-3.5 w-3.5" />
+              Import Trailers (Excel)
+            </Button>
+          </div>
+        )}
 
         <form onSubmit={submit} className="space-y-4">
           {/* Asset Classification Selector (when adding new) */}

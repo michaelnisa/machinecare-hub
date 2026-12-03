@@ -20,6 +20,22 @@ export interface NextOfKinInfo {
   photo_url?: string;
 }
 
+export type EmploymentType = "permanent" | "probation" | "contract" | "renew_contract" | "casual";
+
+export const EMPLOYMENT_TYPE_LABELS: Record<EmploymentType, string> = {
+  permanent: "Permanent Appointment",
+  probation: "Probation (3 Months)",
+  contract: "Fixed Contract",
+  renew_contract: "Renew Contract",
+  casual: "Casual / Daily",
+};
+
+export function formatEmploymentType(type?: string | null): string {
+  const key = String(type || "permanent").toLowerCase().trim() as EmploymentType;
+  if (key in EMPLOYMENT_TYPE_LABELS) return EMPLOYMENT_TYPE_LABELS[key];
+  return String(type || "Permanent").replace(/_/g, " ");
+}
+
 export interface HrEmployee {
   id: string;
   organisation_id?: string;
@@ -27,7 +43,7 @@ export interface HrEmployee {
   full_name: string;
   department: string;
   designation: string;
-  employment_type: "permanent" | "probation" | "contract" | "casual";
+  employment_type: EmploymentType;
   location: string;
   phone: string;
   email?: string;
@@ -1469,6 +1485,7 @@ export function saveStaffLoan(orgId: string, loan: StaffLoanRecord): void {
 
 export const hrService = {
   isLogistixwareOrg,
+  formatEmploymentType,
   syncFromCloud: syncHrDataFromCloud,
   getEmployees: getHrEmployees,
   saveEmployee: saveHrEmployee,

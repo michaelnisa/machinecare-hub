@@ -16,6 +16,7 @@ import {
   BadgeCheck,
 } from "lucide-react";
 import { formatDate } from "@/lib/format";
+import { parseCargoMeta } from "@/lib/fleet-metadata";
 
 export interface WaybillDocumentViewProps {
   trip: any;
@@ -92,10 +93,10 @@ export function WaybillDocumentView({
 }: WaybillDocumentViewProps) {
   const displayCargo = cleanCargo || trip?.cargo_description || "Commercial Cargo / General Containerized Freight";
   const issueDate = formatDate(trip?.created_at || new Date().toISOString());
-
-  // Seal codes generated or extracted
-  const seal1 = `SEAL-${(trip?.id || "WB88").slice(0, 4).toUpperCase()}-01`;
-  const seal2 = `SEAL-${(trip?.id || "WB88").slice(4, 8).toUpperCase()}-02`;
+  const parsedMeta = parseCargoMeta(trip?.cargo_description) || {};
+  const sealNumber = String(trip?.seal_number || parsedMeta.seal_number || "").trim();
+  const containerNumber = String(trip?.container_number || parsedMeta.container_number || "").trim();
+  const trailerNumber = String(trip?.trailer_number || parsedMeta.trailer_number || machine?.trailer_plate || "").trim();
 
   const statusLabel =
     trip?.status === "in_progress"
@@ -224,41 +225,13 @@ export function WaybillDocumentView({
         </div>
       </div>
 
-      {/* 3. LOGISTICS CUSTODY MATRIX (3 BALANCED CARDS) */}
-      <div className="grid grid-cols-3 gap-2.5 text-xs">
-        {/* CARD 1: CONSIGNOR / SHIPPER */}
+      {/* 3. LOGISTICS CUSTODY MATRIX (2 BALANCED CARDS — CARRIER & CONSIGNEE) */}
+      <div className="grid grid-cols-2 gap-3 text-xs">
+        {/* CARD 1: CARRIER & VEHICLE PARTICULARS */}
         <div className="border border-slate-300 rounded-md overflow-hidden bg-slate-50/50 flex flex-col justify-between">
           <div>
             <div className="bg-slate-900 text-white px-2.5 py-1 text-[10px] font-black tracking-wider uppercase flex items-center justify-between">
-              <span>01. Consignor / Shipper</span>
-              <Building2 className="h-3 w-3 text-slate-300" />
-            </div>
-            <div className="p-2.5 space-y-1">
-              <div className="text-xs font-black text-slate-950 leading-tight">
-                {trip?.client_name || "Commercial Cargo Consignor"}
-              </div>
-              <div className="text-[11px] text-slate-600 leading-snug">
-                <span className="font-semibold text-slate-800">Loading Terminal:</span>{" "}
-                {trip?.origin || "Origin Depot / Port Berth"}
-              </div>
-              {trip?.client_order_no && (
-                <div className="text-[11px] text-slate-600 font-mono">
-                  <span className="font-semibold text-slate-800 font-sans">D.O. / Booking Ref:</span>{" "}
-                  {trip.client_order_no}
-                </div>
-              )}
-            </div>
-          </div>
-          <div className="px-2.5 py-1 bg-slate-100/80 border-t border-slate-200 text-[10px] text-slate-500 font-medium">
-            Handover: Loading Bay Dispatch Desk
-          </div>
-        </div>
-
-        {/* CARD 2: CARRIER & VEHICLE PARTICULAR */}
-        <div className="border border-slate-300 rounded-md overflow-hidden bg-slate-50/50 flex flex-col justify-between">
-          <div>
-            <div className="bg-slate-900 text-white px-2.5 py-1 text-[10px] font-black tracking-wider uppercase flex items-center justify-between">
-              <span>02. Carrier & Vehicle Particulars</span>
+              <span>01. Carrier &amp; Vehicle Particulars</span>
               <Truck className="h-3 w-3 text-emerald-400" />
             </div>
             <div className="p-2.5 space-y-1">
@@ -272,9 +245,9 @@ export function WaybillDocumentView({
                     ? `${machine.name} (${machine.plate_number})`
                     : machine?.name || "Heavy Freight Truck"}
                 </strong>
-                {(trip?.trailer_number || machine?.trailer_plate) && (
+                {trailerNumber && (
                   <span className="text-slate-700 font-mono block">
-                    Semi-Trailer: <strong className="text-slate-950">{trip?.trailer_number || machine?.trailer_plate}</strong>
+                    Semi-Trailer: <strong className="text-slate-950">{trailerNumber}</strong>
                   </span>
                 )}
               </div>
@@ -282,6 +255,20 @@ export function WaybillDocumentView({
                 Driver: <strong className="text-slate-950">{driver?.full_name || "Assigned Driver"}</strong>{" "}
                 {driver?.phone ? `(${driver.phone})` : ""}
               </div>
+              {(containerNumber || sealNumber) && (
+                <div className="pt-1 flex flex-wrap gap-2 text-[10.5px] font-mono">
+                  {containerNumber && (
+                    <span className="px-1.5 py-0.5 rounded bg-slate-200/80 text-slate-900 font-bold">
+                      Container: {containerNumber}
+                    </span>
+                  )}
+                  {sealNumber && (
+                    <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-900 font-bold border border-emerald-300">
+                      Seal: {sealNumber}
+                    </span>
+                  )}
+                </div>
+              )}
             </div>
           </div>
           <div className="px-2.5 py-1 bg-slate-100/80 border-t border-slate-200 text-[10px] text-slate-500 font-medium">
@@ -289,17 +276,23 @@ export function WaybillDocumentView({
           </div>
         </div>
 
-        {/* CARD 3: CONSIGNEE / RECEIVING POINT */}
+        {/* CARD 2: CONSIGNEE / RECEIVING POINT */}
         <div className="border border-slate-300 rounded-md overflow-hidden bg-slate-50/50 flex flex-col justify-between">
           <div>
             <div className="bg-slate-900 text-white px-2.5 py-1 text-[10px] font-black tracking-wider uppercase flex items-center justify-between">
-              <span>03. Consignee / Delivery Point</span>
+              <span>02. Consignee / Delivery Point</span>
               <MapPin className="h-3 w-3 text-amber-400" />
             </div>
             <div className="p-2.5 space-y-1">
               <div className="text-xs font-black text-slate-950 leading-tight">
                 {trip?.client_name || "Authorized Consignee"}
               </div>
+              {trip?.client_order_no && (
+                <div className="text-[11px] text-slate-600 font-mono">
+                  <span className="font-semibold text-slate-800 font-sans">Order / D.O. Ref:</span>{" "}
+                  {trip.client_order_no}
+                </div>
+              )}
               <div className="text-[11px] text-slate-600 leading-snug">
                 <span className="font-semibold text-slate-800">Offload Facility:</span>{" "}
                 {trip?.destination || "Destination Terminal"}
@@ -334,7 +327,7 @@ export function WaybillDocumentView({
               <th className="p-2">Description of Goods & Commodity Specification</th>
               <th className="p-2">Vehicle / Packaging Spec</th>
               <th className="p-2 text-center">Declared Quantity</th>
-              <th className="p-2">Security Bolt Seals</th>
+              <th className="p-2">Container &amp; Seal Numbers</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-200 bg-white">
@@ -362,8 +355,8 @@ export function WaybillDocumentView({
                 </div>
                 <div className="text-[10px] text-slate-600 pt-0.5">
                   Plate: <span className="font-mono font-bold text-slate-900">{machine?.plate_number || "T-TRUCK"}</span>
-                  {machine?.trailer_plate && (
-                    <span className="font-mono text-slate-700 ml-1">/ {machine.trailer_plate}</span>
+                  {trailerNumber && (
+                    <span className="font-mono text-slate-700 ml-1">/ {trailerNumber}</span>
                   )}
                 </div>
               </td>
@@ -376,12 +369,23 @@ export function WaybillDocumentView({
                 )}
               </td>
               <td className="p-2.5 text-[11px] space-y-1 align-top">
-                <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-sm bg-slate-950 text-emerald-400 font-mono text-[10px] font-bold shadow-2xs">
-                  <ShieldCheck className="h-3.5 w-3.5" />
-                  <span>{seal1} / {seal2}</span>
-                </div>
+                {containerNumber && (
+                  <div className="text-[10px] font-mono font-bold text-slate-900">
+                    CNTR: {containerNumber}
+                  </div>
+                )}
+                {sealNumber ? (
+                  <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-sm bg-slate-950 text-emerald-400 font-mono text-[10px] font-bold shadow-2xs">
+                    <ShieldCheck className="h-3.5 w-3.5" />
+                    <span>{sealNumber}</span>
+                  </div>
+                ) : (
+                  <div className="text-[10px] font-mono text-slate-500">
+                    Seal: ____________________
+                  </div>
+                )}
                 <div className="text-[9px] text-slate-500 leading-tight">
-                  Tamper-Evident High-Security Bolt Seals (ISO 17712 Compliant)
+                  Tamper-Evident Security Bolt Seal (ISO 17712)
                 </div>
               </td>
             </tr>
@@ -410,42 +414,17 @@ export function WaybillDocumentView({
         </div>
       </div>
 
-      {/* 6. THREE OFFICIAL CUSTODY TRANSFER & SIGNATURE STAMPS */}
-      <div className="grid grid-cols-3 gap-2.5 pt-0.5 text-xs">
-        {/* STAGE 1: CONSIGNOR DISPATCH */}
+      {/* 6. TWO OFFICIAL CUSTODY TRANSFER & SIGNATURE STAMPS */}
+      <div className="grid grid-cols-2 gap-3 pt-0.5 text-xs">
+        {/* STAGE 1: CARRIER DISPATCH & DRIVER ACCEPTANCE */}
         <div className="border border-slate-300 rounded-md p-2.5 bg-slate-50/70 flex flex-col justify-between h-[142px]">
           <div>
             <div className="flex items-center justify-between text-[9px] font-black uppercase tracking-wider text-slate-800 pb-1 border-b border-slate-200">
-              <span>01. Consignor Handover</span>
-              <span className="text-slate-500 font-bold">STAGE 1</span>
+              <span>01. Carrier Dispatch &amp; Driver Acceptance</span>
+              <span className="text-slate-900 font-bold">STAGE 1</span>
             </div>
             <p className="text-[9px] text-slate-600 pt-1 leading-snug">
-              Goods inspected, stowed & sealed in good external order.
-            </p>
-          </div>
-
-          <div className="space-y-1">
-            <div className="border-b border-dashed border-slate-400 pb-0.5 text-[9px] text-slate-400 italic">
-              Loaded By: ________________________
-            </div>
-            <div className="flex justify-between items-baseline text-[9px] text-slate-700">
-              <span className="font-bold">Date: {issueDate}</span>
-              <div className="border border-dashed border-slate-400 px-1 py-0.5 rounded-2xs text-[8px] font-mono text-slate-500">
-                [SHIPPER STAMP]
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {/* STAGE 2: CARRIER DRIVER ACCEPTANCE */}
-        <div className="border border-slate-300 rounded-md p-2.5 bg-slate-50/70 flex flex-col justify-between h-[142px]">
-          <div>
-            <div className="flex items-center justify-between text-[9px] font-black uppercase tracking-wider text-slate-800 pb-1 border-b border-slate-200">
-              <span>02. Carrier Acceptance</span>
-              <span className="text-slate-900 font-bold">STAGE 2</span>
-            </div>
-            <p className="text-[9px] text-slate-600 pt-1 leading-snug">
-              Intact seals & cargo received for carriage to destination.
+              Intact seals &amp; cargo verified and received for carriage to destination.
             </p>
           </div>
 
@@ -464,12 +443,12 @@ export function WaybillDocumentView({
           </div>
         </div>
 
-        {/* STAGE 3: CONSIGNEE PROOF OF DELIVERY (P.O.D.) */}
+        {/* STAGE 2: CONSIGNEE PROOF OF DELIVERY (P.O.D.) */}
         <div className="border-2 border-emerald-600 rounded-md p-2.5 bg-emerald-50/40 flex flex-col justify-between h-[142px] shadow-2xs">
           <div>
             <div className="flex items-center justify-between text-[9px] font-black uppercase tracking-wider text-emerald-950 pb-1 border-b border-emerald-300">
-              <span>03. Consignee Receipt (P.O.D.)</span>
-              <span className="text-emerald-800 font-black">STAGE 3</span>
+              <span>02. Consignee Receipt (P.O.D.)</span>
+              <span className="text-emerald-800 font-black">STAGE 2</span>
             </div>
             <div className="pt-1 flex items-center gap-1.5 text-[9.5px] font-black text-emerald-950">
               <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 shrink-0" />

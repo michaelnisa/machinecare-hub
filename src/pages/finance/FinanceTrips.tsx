@@ -14,7 +14,16 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { formatMoney, formatDate, formatNumber } from "@/lib/format";
-import { parseCargoMeta, extractCleanCargo } from "@/lib/fleet-metadata";
+import {
+  parseCargoMeta,
+  extractCleanCargo,
+  SAFE_MACHINE_COLUMNS,
+  SAFE_DRIVER_COLUMNS,
+  parseMachine,
+  parseDriver,
+  type FleetVehicle,
+  type FleetDriver,
+} from "@/lib/fleet-metadata";
 import { FinanceNavHeader } from "./FinanceNavHeader";
 import {
   Route,
@@ -33,9 +42,17 @@ import {
   Wallet,
   ShieldCheck,
   FileCheck2,
+  Pencil,
+  Coins,
 } from "lucide-react";
 import { toast } from "sonner";
-import { SafariFloatSurrenderDialog, parseTripRecord, type Trip } from "@/pages/fleet/Trips";
+import {
+  SafariFloatSurrenderDialog,
+  TripFormDialog,
+  parseTripRecord,
+  type Trip,
+} from "@/pages/fleet/Trips";
+import { TripExpensesListDialog } from "@/components/TripExpensesListDialog";
 
 interface TripFinancialRecord {
   id: string;
@@ -75,6 +92,12 @@ export default function FinanceTrips() {
   const [surrenderTrip, setSurrenderTrip] = useState<Trip | null>(null);
   const [surrenderDriver, setSurrenderDriver] = useState<any>(null);
 
+  // Finance Trip Edit & Expenses state
+  const [machines, setMachines] = useState<FleetVehicle[]>([]);
+  const [drivers, setDrivers] = useState<FleetDriver[]>([]);
+  const [editingTrip, setEditingTrip] = useState<Trip | null>(null);
+  const [expensesTrip, setExpensesTrip] = useState<Trip | null>(null);
+
   const loadData = async () => {
     if (!organisation?.id) return;
     setLoading(true);
@@ -83,6 +106,8 @@ export default function FinanceTrips() {
         { data: trips },
         { data: tripExps },
         { data: invoices },
+        { data: machRows },
+        { data: drvRows },
       ] = await Promise.all([
         (supabase as any)
           .from("trips")
@@ -93,6 +118,7 @@ export default function FinanceTrips() {
             purpose,
             cargo_description,
             start_at,
+            end_at,
             status,
             cost,
             start_odo,
@@ -116,7 +142,23 @@ export default function FinanceTrips() {
           .select("trip_id, total_amount, paid_amount")
           .eq("organisation_id", organisation.id)
           .not("trip_id", "is", null),
+
+        supabase
+          .from("machines")
+          .select(SAFE_MACHINE_COLUMNS)
+          .eq("organisation_id", organisation.id)
+          .order("name"),
+
+        supabase
+          .from("drivers")
+          .select(SAFE_DRIVER_COLUMNS)
+          .eq("organisation_id", organisation.id)
+          .eq("status", "active")
+          .order("full_name"),
       ]);
+
+      setMachines((machRows ?? []).map(parseMachine));
+      setDrivers((drvRows ?? []).map(parseDriver));
 
       // Map trip expenses with dual currency conversion (USD -> TZS)
       const expenseMap = new Map<string, number>();
@@ -145,7 +187,9 @@ export default function FinanceTrips() {
               const ids = JSON.parse(match[1]);
               if (Array.isArray(ids)) ids.forEach((id: string) => invoicedTripSet.add(id));
             }
-          } catch {}
+          } catch {
+            // Ignore malformed consolidated trip metadata
+          }
         }
       });
 
@@ -652,6 +696,26 @@ export default function FinanceTrips() {
                       </td>
                       <td className="py-3.5 px-4 text-right whitespace-nowrap">
                         <div className="flex items-center justify-end gap-1.5">
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-7 text-xs px-2 gap-1 font-semibold border-indigo-500/30 text-indigo-700 dark:text-indigo-400 hover:bg-indigo-500/10"
+                            title="Edit trip freight billing, financial details, or add accounting costs"
+                            onClick={() => setEditingTrip(parseTripRecord(r.rawTrip))}
+                          >
+                            <Pencil className="h-3 w-3" />
+                            Edit Trip
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-7 text-xs px-2 gap-1 font-semibold"
+                            title="Add or manage financial & road expenses for this trip"
+                            onClick={() => setExpensesTrip(parseTripRecord(r.rawTrip))}
+                          >
+                            <Coins className="h-3 w-3 text-primary" />
+                            Expenses
+                          </Button>
                           {!r.isInvoiced ? (
                             <Button
                               size="sm"
@@ -752,6 +816,36 @@ export default function FinanceTrips() {
           onSaved={async () => {
             await loadData();
           }}
+        />
+      )}
+
+      {/* Finance Trip Edit Modal (Update Freight Rate, Currency, VAT & Add Accounting Expenses) */}
+      <TripFormDialog
+        open={Boolean(editingTrip)}
+        onOpenChange={(v) => !v && setEditingTrip(null)}
+        machines={machines}
+        drivers={drivers}
+        editingTrip={editingTrip}
+        isFinanceEditor={true}
+        onSaved={async () => {
+          setEditingTrip(null);
+          await loadData();
+        }}
+      />
+
+      {/* Finance Trip Expenses Manager Modal */}
+      {expensesTrip && (
+        <TripExpensesListDialog
+          open={Boolean(expensesTrip)}
+          onOpenChange={(v) => !v && setExpensesTrip(null)}
+          tripId={expensesTrip.id}
+          machineId={expensesTrip.machine_id}
+          machineName={machines.find((m) => m.id === expensesTrip.machine_id)?.name}
+          driverName={drivers.find((d) => d.id === expensesTrip.driver_id)?.full_name}
+          fuelCost={expensesTrip.cost}
+          orgId={organisation?.id}
+          canManage={true}
+          onExpenseChanged={loadData}
         />
       )}
     </div>

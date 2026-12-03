@@ -91,7 +91,9 @@ import {
   Video,
   FileCheck,
   Sparkles,
+  Trash2,
 } from "lucide-react";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
 
 type Trip = {
   id: string;
@@ -159,7 +161,8 @@ export default function FleetVehicleDetail() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const { profile, organisation, user } = useAuth();
-  const { canWrite, isManager } = useUserRole();
+  const { canWrite, isManager, isEngineer, departmentScope } = useUserRole();
+  const canDeleteAsset = canWrite && (isManager || isEngineer || departmentScope === "fleet_operations");
 
   const [loading, setLoading] = useState(true);
   const [vehicle, setVehicle] = useState<FleetVehicle | null>(null);
@@ -193,6 +196,19 @@ export default function FleetVehicleDetail() {
   const [convertingComplaintId, setConvertingComplaintId] = useState<string | null>(null);
   const [editOpen, setEditOpen] = useState(false);
   const [qrOpen, setQrOpen] = useState(false);
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+
+  const handleDeleteVehicle = async () => {
+    if (!vehicle) return;
+    try {
+      const { error } = await supabase.from("machines").delete().eq("id", vehicle.id);
+      if (error) throw error;
+      toast.success(`${vehicle.name}${vehicle.plate_number ? ` (${vehicle.plate_number})` : ""} deleted from fleet registry`);
+      navigate("/fleet/vehicles");
+    } catch (err: any) {
+      toast.error(err?.message || "Failed to delete vehicle");
+    }
+  };
 
   // Odometer reading modal
   const [odoOpen, setOdoOpen] = useState(false);
@@ -723,6 +739,17 @@ export default function FleetVehicleDetail() {
               className="gap-1.5 shadow-2xs"
             >
               <Pencil className="h-4 w-4" /> Edit Asset
+            </Button>
+          )}
+
+          {canDeleteAsset && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setConfirmDeleteOpen(true)}
+              className="gap-1.5 shadow-2xs border-destructive/30 text-destructive hover:bg-destructive/10"
+            >
+              <Trash2 className="h-4 w-4" /> Delete
             </Button>
           )}
 
@@ -2696,6 +2723,16 @@ export default function FleetVehicleDetail() {
         onOpenChange={setSmartPartsModalOpen}
         initialVehicleModel={vehicle?.model || vehicle?.make || vehicle?.name}
         vehiclePlate={vehicle?.plate_number || vehicle?.name}
+      />
+
+      <ConfirmDialog
+        open={confirmDeleteOpen}
+        onOpenChange={setConfirmDeleteOpen}
+        title={`Delete ${vehicle?.name || "Vehicle"}${vehicle?.plate_number ? ` (${vehicle.plate_number})` : ""}?`}
+        description="This permanently removes this registered vehicle or trailer from your fleet registry along with its linked schedules, inspections, and trip history. This action cannot be undone."
+        confirmLabel="Delete Permanently"
+        confirmVariant="destructive"
+        onConfirm={handleDeleteVehicle}
       />
     </div>
   );

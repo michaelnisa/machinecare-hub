@@ -29,8 +29,9 @@ import {
   createCsvTemplate,
 } from "@/lib/spreadsheetParser";
 import { setItemStockCount } from "@/lib/stock-helpers";
+import { serializeMachinePayload } from "@/lib/fleet-metadata";
 
-export type EntityType = "machine" | "vehicle" | "inventory";
+export type EntityType = "machine" | "vehicle" | "trailer" | "inventory";
 
 interface FieldDef {
   key: string;
@@ -98,6 +99,28 @@ const ENTITY_CONFIGS: Record<
       { name: "Toyota Hilux 2.8D 4x4", plate_number: "T 123 ABC", make: "Toyota", model: "Hilux Double Cab", year: "2022", current_odometer_km: "45200", fuel_type: "Diesel", vin: "AHT112349912" },
       { name: "Scania R500 Heavy Hauler", plate_number: "T 789 XYZ", make: "Scania", model: "R500 6x4", year: "2021", current_odometer_km: "185000", fuel_type: "Diesel", vin: "YS2R6X400012" },
       { name: "Isuzu NPR 4.5T Delivery Truck", plate_number: "T 456 DEF", make: "Isuzu", model: "NPR 75", year: "2023", current_odometer_km: "28400", fuel_type: "Diesel", vin: "JAANPR750918" },
+    ],
+    targetTable: "machines",
+  },
+  trailer: {
+    title: "Import Fleet Trailers (Excel / CSV)",
+    description: "Upload an Excel (.xlsx, .xls) or CSV file containing semi-trailers, flatbeds, skeletal trailers, or fuel tankers.",
+    sampleFilename: "machinecare_fleet_trailers_template",
+    fields: [
+      { key: "name", label: "Trailer Name / Unit Code", required: true, aliases: ["trailer name", "trailer", "name", "unit", "unit code", "fleet id", "description"] },
+      { key: "plate_number", label: "Trailer Plate Number", required: true, aliases: ["plate number", "trailer plate", "plate", "registration", "reg no", "licence", "number plate"] },
+      { key: "make", label: "Make / Manufacturer", required: false, aliases: ["make", "brand", "manufacturer"] },
+      { key: "model", label: "Trailer Type / Model", required: false, aliases: ["model", "type", "trailer type", "body type", "variant"] },
+      { key: "year", label: "Year", required: false, aliases: ["year", "model year", "yr"] },
+      { key: "axle_configuration", label: "Axles (Tri-Axle / Tandem)", required: false, defaultValue: "trailer_tri", aliases: ["axles", "axle", "axle config", "axle configuration", "configuration"] },
+      { key: "tank_capacity_l", label: "Tank / Payload Capacity", required: false, aliases: ["capacity", "tank capacity", "tank_capacity_l", "litres", "volume"] },
+      { key: "vin", label: "Chassis / VIN Number", required: false, aliases: ["vin", "chassis", "chassis no", "chassis number", "serial number"] },
+      { key: "home_depot", label: "Home Depot / Yard", required: false, aliases: ["depot", "home depot", "yard", "location", "base"] },
+    ],
+    sampleData: [
+      { name: "TRL-001 40ft Flatbed Semi-Trailer", plate_number: "T 882 EFG", make: "CIMC", model: "40ft Tri-Axle Flatbed", year: "2023", axle_configuration: "Tri-Axle", tank_capacity_l: "", vin: "LJRC12345P100001", home_depot: "Dar es Salaam Depot" },
+      { name: "TRL-002 45,000L Fuel Tanker Trailer", plate_number: "T 419 DKH", make: "Superdoll", model: "Tri-Axle Fuel Tanker", year: "2022", axle_configuration: "Tri-Axle", tank_capacity_l: "45000", vin: "SDT998210002", home_depot: "Kurasini Yard" },
+      { name: "TRL-003 Skeletal Container Carrier", plate_number: "T 605 CJB", make: "Henred Fruehauf", model: "Tandem Skeletal", year: "2021", axle_configuration: "Tandem", tank_capacity_l: "", vin: "HF4088120003", home_depot: "Dar es Salaam Depot" },
     ],
     targetTable: "machines",
   },
@@ -358,6 +381,33 @@ export function BulkImporterModal({ entity, open, onOpenChange, onImported }: Pr
           payload.fuel_type = item.fuel_type || "Diesel";
           payload.vin = item.vin || null;
           payload.status = "active";
+        } else if (entity === "trailer") {
+          const rawAxle = String(item.axle_configuration || "").toLowerCase();
+          const axleConfig = rawAxle.includes("tandem") || rawAxle.includes("2") ? "trailer_tandem" : "trailer_tri";
+          const tankCap = item.tank_capacity_l && !Number.isNaN(Number(item.tank_capacity_l))
+            ? Number(item.tank_capacity_l)
+            : null;
+          const serialized = serializeMachinePayload({
+            name: item.name,
+            plate_number: item.plate_number ? String(item.plate_number).trim().toUpperCase() : null,
+            make: item.make || null,
+            model: item.model || null,
+            year: item.year && !Number.isNaN(Number(item.year)) ? Number(item.year) : null,
+            vin: item.vin || null,
+            category: "Trailer",
+            fuel_type: null,
+            tank_capacity_l: tankCap,
+            current_odometer_km: null,
+            current_hours: null,
+            home_depot: item.home_depot || null,
+            status: "active",
+            vehicle_type: "trailer",
+            axle_configuration: axleConfig,
+            is_trailer: true,
+            trailer_tank_capacity_l: tankCap,
+            total_tank_capacity_l: tankCap,
+          });
+          Object.assign(payload, serialized);
         } else if (entity === "inventory") {
           payload.name = item.name;
           payload.part_number = item.part_number || item.sku || null;

@@ -3,6 +3,7 @@ import {
   parseCargoMeta,
   extractCleanCargo,
   parseTrip,
+  serializeTripPayload,
   hashDriverPin,
   verifyDriverPin,
   verifyDriverIdentitySecret,
@@ -99,5 +100,34 @@ describe("driver portal PIN & recovery security", () => {
     expect(verifyDriverIdentitySecret(driver, "3456")).toBe(false);
     expect(verifyDriverIdentitySecret(driver, "DRV-042")).toBe(true);
     expect(verifyDriverIdentitySecret(driver, "TZ-LIC-9981")).toBe(true);
+  });
+
+  it("serializes and parses seal_number and container_number cleanly", () => {
+    const payload = serializeTripPayload({
+      machine_id: "m-1",
+      driver_id: "d-1",
+      status: "in_progress",
+      start_at: "2026-12-03T10:00:00Z",
+      end_at: null,
+      start_odo: 120000,
+      end_odo: null,
+      origin: "Dar es Salaam",
+      destination: "Lusaka",
+      client_name: "Logistix Client",
+      client_order_number: "DO-551",
+      cargo: "40ft Container",
+      estimated_hours: 96,
+      seal_number: "SL-884920",
+      container_number: "MSKU 904821-0",
+      trailer_id: "trl-1",
+      trailer_number: "T 882 EFG",
+    });
+
+    const parsed = parseTrip({ id: "t-1", ...payload });
+    expect(parsed.seal_number).toBe("SL-884920");
+    expect(parsed.container_number).toBe("MSKU 904821-0");
+    expect(parsed.trailer_id).toBe("trl-1");
+    expect(parsed.trailer_number).toBe("T 882 EFG");
+    expect(parsed.raw_cargo).toBe("40ft Container");
   });
 });

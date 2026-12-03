@@ -177,6 +177,14 @@ describe("Trip Route Turnaround Duration Helpers (Days and Hours)", () => {
     expect(formatTurnaroundDuration(108)).toBe("4 Days 12 Hrs (108h)");
     expect(formatTurnaroundDuration(14)).toBe("14 Hours");
     expect(formatTurnaroundDuration(0)).toBe("—");
+
+    // Days-only turnaround formatter (no hours shown)
+    const { formatTurnaroundDays } = await import("../services/crossBorderCorridors");
+    expect(formatTurnaroundDays(24)).toBe("1 Day");
+    expect(formatTurnaroundDays(96)).toBe("4 Days");
+    expect(formatTurnaroundDays(216)).toBe("9 Days");
+    expect(formatTurnaroundDays(0)).toBe("—");
+    expect(formatTurnaroundDays(null)).toBe("—");
   });
 });
 

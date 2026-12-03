@@ -19,7 +19,7 @@ import {
   DEFAULT_USD_TO_ZAR_RATE,
   REGIONAL_CURRENCIES,
   formatCorridorAmount,
-  formatTurnaroundDuration,
+  formatTurnaroundDays,
   type CrossBorderCorridor,
 } from "@/services/crossBorderCorridors";
 import { CreateCrossBorderRouteModal } from "@/components/fleet/CreateCrossBorderRouteModal";
@@ -109,7 +109,9 @@ export function CorridorExpenseCatalogDialog({
     try {
       const saved = localStorage.getItem("fleet_corridor_bank_settings");
       if (saved) return JSON.parse(saved);
-    } catch (e) {}
+    } catch {
+      // Ignore malformed stored settings
+    }
     return DEFAULT_BANK_SETTINGS;
   });
 
@@ -357,7 +359,7 @@ export function CorridorExpenseCatalogDialog({
 
                         <div className="flex items-center justify-between gap-2 mt-2 pt-2 border-t border-border/40 text-[10.5px]">
                           <span className="text-muted-foreground">
-                            {formatTurnaroundDuration(c.estimatedRoundtripHours)} RT
+                            {formatTurnaroundDays(c.estimatedRoundtripHours)} RT
                           </span>
                           <span className="font-bold text-foreground font-mono">
                             {displayAmt}
@@ -395,7 +397,7 @@ export function CorridorExpenseCatalogDialog({
                           <Clock className="h-3.5 w-3.5 text-primary shrink-0" />
                           Roundtrip Duration:{" "}
                           <strong className="text-foreground">
-                            {formatTurnaroundDuration(currentCorridor.estimatedRoundtripHours)}
+                            {formatTurnaroundDays(currentCorridor.estimatedRoundtripHours)}
                           </strong>
                         </span>
                       </div>

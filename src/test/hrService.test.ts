@@ -617,6 +617,39 @@ describe("HR Department Service & Driver Registration Tests", () => {
       expect(stored?.operations_manager_review?.comments).toBe("Strong safety compliance and zero border delays.");
       expect(stored?.operations_manager_review?.signature).toBe("J. Kibwana");
     });
+
+    it("supports renew_contract employment type and formats employment types cleanly", () => {
+      expect(hrService.formatEmploymentType("renew_contract")).toBe("Renew Contract");
+      expect(hrService.formatEmploymentType("permanent")).toBe("Permanent Appointment");
+
+      const renewedEmp: HrEmployee = {
+        id: "emp-renew-1",
+        organisation_id: logistixOrgId,
+        employee_id: "EMP-901",
+        full_name: "Amina Hassan",
+        department: "Administration & Management",
+        designation: "Logistics Coordinator",
+        employment_type: "renew_contract",
+        location: "Dar-es-salaam",
+        phone: "+255754111222",
+        residential_address: "Kinondoni, Dar es Salaam",
+        date_of_joining: "2025-01-10",
+        base_salary_tzs: 1200000,
+        payment_method: "bank",
+        status: "active",
+        next_of_kin_1: {
+          name: "Salim Hassan",
+          relation: "Spouse",
+          phone: "+255754111223",
+          address: "Kinondoni",
+        },
+        created_at: new Date().toISOString(),
+      };
+
+      hrService.saveEmployee(logistixOrgId, renewedEmp);
+      const saved = hrService.getEmployees(logistixOrgId).find((e) => e.id === "emp-renew-1");
+      expect(saved?.employment_type).toBe("renew_contract");
+    });
   });
 });
 

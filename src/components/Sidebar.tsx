@@ -772,6 +772,7 @@ export function Sidebar() {
           { to: "/finance/expenses", label: "Expense Vouchers", icon: Receipt },
           { to: "/finance/fuel", label: "Fuel Reconciliation", icon: Fuel },
           { to: "/finance/trips", label: "Trip Revenue & Costs", icon: Route },
+          { to: "/fleet/trips", label: "Trips & Dispatch (Edit Costs)", icon: Truck },
           { to: "/finance/vehicle-profitability", label: "Chassis Profit & Loss", icon: TrendingUp },
           { to: "/finance/budgeting", label: "Fleet & Depots Budget", icon: PiggyBank },
           { to: "/finance/payroll", label: "Staff Payroll & Overtime", icon: Banknote },

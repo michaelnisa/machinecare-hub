@@ -161,6 +161,12 @@ export function formatTurnaroundDuration(totalHours: number | null | undefined):
   return `${hours} Hour${hours !== 1 ? "s" : ""}`;
 }
 
+export function formatTurnaroundDays(totalHours: number | null | undefined): string {
+  if (!totalHours || totalHours <= 0) return "—";
+  const days = Math.max(1, Math.round(Number(totalHours) / 24));
+  return `${days} Day${days === 1 ? "" : "s"}`;
+}
+
 export function daysAndHoursToHours(days: number | string, hours: number | string): number {
   const d = Math.max(0, Number(days) || 0);
   const h = Math.max(0, Number(hours) || 0);

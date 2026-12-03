@@ -7,6 +7,7 @@ import {
   getHrEmployees,
   getLeaveBalances,
   getStaffLoans,
+  formatEmploymentType,
   type HrEmployee,
 } from "@/services/hrService";
 import { Button } from "@/components/ui/button";
@@ -215,8 +216,8 @@ export default function HrEmployeeProfilePrint() {
             </div>
             <div className="flex items-baseline">
               <span className="w-32 font-semibold text-slate-600 shrink-0">Contract Type:</span>
-              <span className="flex-1 border-b border-slate-300 uppercase font-medium text-slate-900 pb-0.5">
-                {emp.employment_type}
+              <span className="flex-1 border-b border-slate-300 font-medium text-slate-900 pb-0.5">
+                {formatEmploymentType(emp.employment_type)}
               </span>
             </div>
             <div className="flex items-baseline">
