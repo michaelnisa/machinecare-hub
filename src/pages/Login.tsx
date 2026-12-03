@@ -5,6 +5,7 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
+import { acceptOrgInviteWithPassword } from "@/services/inviteService";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -21,7 +22,7 @@ const schema = z.object({
 type FormValues = z.infer<typeof schema>;
 
 export default function Login() {
-  const { user } = useAuth();
+  const { user, refresh } = useAuth();
   const navigate = useNavigate();
   const [params] = useSearchParams();
   const next = params.get("next") || "/dashboard";
@@ -67,7 +68,8 @@ export default function Login() {
     }
     setSubmitting(false);
     if (error) {
-      // Check if user is an invited worker with credentials saved during invite creation/acceptance
+      // If an earlier offline fallback saved a pending invite token for this email + password,
+      // automatically activate the real Supabase account on the server instead of using a fake offline session.
       try {
         const credsRaw = localStorage.getItem("mc_invited_user_credentials");
         if (credsRaw) {
@@ -79,48 +81,49 @@ export default function Login() {
               userCred.password === trimmedPassword ||
               String(userCred.password || "").trim() === trimmedPassword)
           ) {
-            const fallbackSession = {
-              user: {
-                id: userCred.userId || ("usr_inv_" + btoa(userCred.email).slice(0, 16)),
-                email: userCred.email,
-                user_metadata: {
-                  full_name: userCred.fullName,
-                  company_name: userCred.orgName,
-                  organisation_name: userCred.orgName,
-                  role: userCred.role,
-                  department: userCred.department || null,
-                  position: userCred.position || null,
-                },
-              },
-              profile: {
-                id: userCred.userId || ("usr_inv_" + btoa(userCred.email).slice(0, 16)),
-                organisation_id: userCred.orgId,
-                full_name: userCred.fullName,
-                department: userCred.department || "Operations",
-                position: userCred.position || null,
-                email: userCred.email,
-              },
-              organisation: {
-                id: userCred.orgId,
-                name: userCred.orgName,
-                logo_url:
-                  userCred.orgName?.toLowerCase().includes("logistix") || userCred.orgId === "df6b0c4b-e56b-4694-838a-0381eb480043"
-                    ? "https://hvihfqlzwblsytdvkanz.supabase.co/storage/v1/object/public/org-logos/df6b0c4b-e56b-4694-838a-0381eb480043/logo/logo.png"
-                    : null,
-                plan: "enterprise",
-                industry_profile: "fleet_logistics",
-              },
-              role: userCred.role,
-            };
-            localStorage.setItem("mc_fallback_auth_session", JSON.stringify(fallbackSession));
-            window.dispatchEvent(new CustomEvent("mc_auth_changed", { detail: fallbackSession }));
-            toast.success(t.auth.welcomeBack);
-            navigate(next, { replace: true });
+            if (userCred.token) {
+              setSubmitting(true);
+              try {
+                await acceptOrgInviteWithPassword(
+                  userCred.token,
+                  trimmedPassword,
+                  userCred.fullName || normalizedEmail.split("@")[0],
+                  normalizedEmail,
+                );
+                delete credsMap[normalizedEmail];
+                localStorage.setItem("mc_invited_user_credentials", JSON.stringify(credsMap));
+                localStorage.removeItem("mc_fallback_auth_session");
+                await refresh();
+                setSubmitting(false);
+                toast.success(t.auth.welcomeBack);
+                navigate(next, { replace: true });
+                return;
+              } catch (activateErr: any) {
+                setSubmitting(false);
+                console.warn("Pending invite auto-activation notice:", activateErr);
+                delete credsMap[normalizedEmail];
+                localStorage.setItem("mc_invited_user_credentials", JSON.stringify(credsMap));
+                localStorage.removeItem("mc_fallback_auth_session");
+                toast.error(
+                  activateErr?.message ||
+                    "This account has not been activated on the server yet. Please open your latest invite link or ask your GM to invite you with Direct Password."
+                );
+                return;
+              }
+            }
+
+            // Never log into a fake offline session with no Supabase JWT (which causes 0 live data).
+            delete credsMap[normalizedEmail];
+            localStorage.setItem("mc_invited_user_credentials", JSON.stringify(credsMap));
+            localStorage.removeItem("mc_fallback_auth_session");
+            toast.error(
+              "This account is not yet activated in the live database. Please accept your latest invite link or ask your GM to create it with Direct Password."
+            );
             return;
           }
         }
       } catch (checkErr) {
-        console.warn("Fallback auth check notice:", checkErr);
+        console.warn("Pending invite login check notice:", checkErr);
       }
 
       if (
@@ -138,6 +141,10 @@ export default function Login() {
       }
       return;
     }
+    if (typeof window !== "undefined") {
+      localStorage.removeItem("mc_fallback_auth_session");
+    }
+    await refresh();
     toast.success(t.auth.welcomeBack);
     navigate(next, { replace: true });
   };

@@ -247,34 +247,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   };
 
   const applyFallbackSession = () => {
-    if (typeof window === "undefined") return false;
-    try {
-      const raw = localStorage.getItem("mc_fallback_auth_session");
-      if (raw) {
-        const fb = JSON.parse(raw);
-        if (fb?.user) {
-          if (
-            fb.organisation &&
-            !fb.organisation.logo_url &&
-            (fb.organisation.id === "df6b0c4b-e56b-4694-838a-0381eb480043" ||
-              fb.organisation.name?.toLowerCase().includes("logistix"))
-          ) {
-            fb.organisation.logo_url = LOGISTIXWARE_DEFAULT_LOGO;
-          }
-          setUser(fb.user);
-          setProfile(fb.profile || null);
-          setOrganisation(fb.organisation || null);
-          setSession({
-            access_token: "fb_token",
-            token_type: "bearer",
-            user: fb.user,
-            expires_in: 86400,
-          } as any);
-          return true;
-        }
+    // Offline fallback sessions have no real Supabase JWT, which causes Postgres RLS
+    // to return 0 rows (0 drivers, 0 vehicles, 0 HR records). Always clear them so
+    // users authenticate with a real Supabase session and see identical live org data.
+    if (typeof window !== "undefined") {
+      try {
+        localStorage.removeItem("mc_fallback_auth_session");
+      } catch {
+        // ignore storage errors
       }
-    } catch (e) {
-      console.warn("Fallback session parse notice:", e);
     }
     return false;
   };
