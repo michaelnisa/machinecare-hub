@@ -280,12 +280,31 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   };
 
   const refresh = async () => {
+    try {
+      const {
+        data: { session: liveSess },
+      } = await supabase.auth.getSession();
+      if (liveSess?.user) {
+        if (typeof window !== "undefined") {
+          localStorage.removeItem("mc_fallback_auth_session");
+        }
+        setSession(liveSess);
+        setUser(liveSess.user);
+        await loadProfile(liveSess.user.id, liveSess.user);
+        return;
+      }
+    } catch {
+      // ignore and fall back to existing state
+    }
+
     if (user) {
       if (user.id?.startsWith("usr_inv_")) {
         applyFallbackSession();
       } else {
-        await loadProfile(user.id);
+        await loadProfile(user.id, user);
       }
+    } else {
+      applyFallbackSession();
     }
   };
 
@@ -299,6 +318,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     const { data: sub } = supabase.auth.onAuthStateChange((_event, sess) => {
       if (sess?.user) {
+        if (typeof window !== "undefined") {
+          localStorage.removeItem("mc_fallback_auth_session");
+        }
         setSession(sess);
         setUser(sess.user);
         setTimeout(() => loadProfile(sess.user.id, sess.user), 0);
@@ -315,6 +337,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     supabase.auth.getSession().then(({ data: { session: sess } }) => {
       if (sess?.user) {
+        if (typeof window !== "undefined") {
+          localStorage.removeItem("mc_fallback_auth_session");
+        }
         setSession(sess);
         setUser(sess.user);
         loadProfile(sess.user.id, sess.user).finally(() => setLoading(false));

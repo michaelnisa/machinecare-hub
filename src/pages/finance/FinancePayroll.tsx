@@ -424,12 +424,55 @@ export function FinancePayroll() {
         try {
           const parsed = JSON.parse(cached);
           if (Array.isArray(parsed)) {
+            const finalWorkers = isLogistix
+              ? parsed.filter((w: any) => !String(w.id || "").startsWith("w-00") && w.id !== "w-010" && w.full_name !== "Kelvin M. Mwita")
+              : parsed;
             if (isLogistix) {
-              const cleaned = parsed.filter((w: any) => !String(w.id || "").startsWith("w-00") && w.id !== "w-010" && w.full_name !== "Kelvin M. Mwita");
-              localStorage.setItem(storageKey, JSON.stringify(cleaned));
-              setWorkers(cleaned);
-            } else {
-              setWorkers(parsed);
+              localStorage.setItem(storageKey, JSON.stringify(finalWorkers));
+            }
+            setWorkers(finalWorkers);
+
+            // Auto-migrate pre-existing local workers to Supabase once so GM, HR, and Finance share identical payroll rosters
+            const migratedKey = `mc_migrated_staff_workers_${orgId}`;
+            if (
+              orgId &&
+              /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(orgId) &&
+              finalWorkers.length > 0 &&
+              !sessionStorage.getItem(migratedKey)
+            ) {
+              sessionStorage.setItem(migratedKey, "1");
+              const rowsToSeed = finalWorkers
+                .filter((w: any) => w?.full_name)
+                .map((w: any) => ({
+                  organisation_id: orgId,
+                  employee_id: w.employee_id || null,
+                  full_name: w.full_name,
+                  department: w.department || "Fleet Operations",
+                  designation: w.designation || "Staff",
+                  employment_type: w.employment_type || "permanent",
+                  phone: w.phone || null,
+                  email: w.email || null,
+                  national_id: w.national_id || null,
+                  base_salary_tzs: Number(w.base_salary_tzs || 0),
+                  base_salary_usd: Number(w.base_salary_usd || 0),
+                  overtime_rate_tzs: Number(w.overtime_rate_tzs || 0),
+                  daily_posho_tzs: Number(w.daily_posho_tzs || 0),
+                  payment_method: w.payment_method || "bank",
+                  bank_name: w.bank_name || null,
+                  bank_account_no: w.bank_account_no || null,
+                  mobile_money_number: w.mobile_money_number || null,
+                  status: w.status || "active",
+                  notes: w.notes || null,
+                }));
+              if (rowsToSeed.length > 0) {
+                (supabase as any)
+                  .from("staff_workers")
+                  .insert(rowsToSeed)
+                  .then(() => {})
+                  .catch(() => {
+                    sessionStorage.removeItem(migratedKey);
+                  });
+              }
             }
           } else {
             setWorkers([]);

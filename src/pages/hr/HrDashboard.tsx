@@ -4,6 +4,7 @@ import { useAuth } from "@/contexts/AuthContext";
 import { useUserRole } from "@/hooks/useUserRole";
 import { isLogistixwareAccount, purgeLogistixwareMockData } from "@/services/customerService";
 import {
+  syncHrDataFromCloud,
   getHrEmployees,
   saveHrEmployee,
   deleteHrEmployee,
@@ -295,12 +296,49 @@ export default function HrDashboard() {
       purgeLogistixwareMockData(orgId);
     }
     loadData();
+    if (orgId) {
+      void syncHrDataFromCloud(orgId).then(() => loadData());
+    }
     const handleHrSync = () => loadData();
+    const handleWindowFocus = () => {
+      if (orgId) {
+        void syncHrDataFromCloud(orgId).then(() => loadData());
+      }
+    };
     window.addEventListener("mc_hr_updated", handleHrSync);
     window.addEventListener("storage", handleHrSync);
+    window.addEventListener("focus", handleWindowFocus);
+
+    let channel: any = null;
+    if (orgId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(orgId)) {
+      try {
+        channel = supabase
+          .channel(`hr-records-${orgId}`)
+          .on(
+            "postgres_changes",
+            {
+              event: "*",
+              schema: "public",
+              table: "hr_records",
+              filter: `organisation_id=eq.${orgId}`,
+            },
+            () => {
+              void syncHrDataFromCloud(orgId).then(() => loadData());
+            },
+          )
+          .subscribe();
+      } catch {
+        // non-fatal if realtime is unavailable
+      }
+    }
+
     return () => {
       window.removeEventListener("mc_hr_updated", handleHrSync);
       window.removeEventListener("storage", handleHrSync);
+      window.removeEventListener("focus", handleWindowFocus);
+      if (channel) {
+        supabase.removeChannel(channel);
+      }
     };
   }, [orgId, organisation]);
 

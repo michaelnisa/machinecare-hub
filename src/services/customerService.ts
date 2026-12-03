@@ -128,7 +128,9 @@ export function saveCustomCustomer(
   try {
     localStorage.setItem(CUSTOM_CUSTOMERS_KEY, JSON.stringify(customList));
     window.dispatchEvent(new CustomEvent("mc_customers_updated", { detail: newCustomer }));
-  } catch (_e) {}
+  } catch (_e) {
+    // ignore storage errors
+  }
 
   return newCustomer;
 }
@@ -141,7 +143,9 @@ export function deleteCustomCustomer(id: string): void {
   try {
     localStorage.setItem(CUSTOM_CUSTOMERS_KEY, JSON.stringify(customList));
     window.dispatchEvent(new CustomEvent("mc_customers_updated"));
-  } catch (_e) {}
+  } catch (_e) {
+    // ignore storage errors
+  }
 }
 
 /**
@@ -200,7 +204,7 @@ export function purgeLogistixwareMockData(orgId?: string | null): void {
       try {
         const list = JSON.parse(rawEmp);
         if (Array.isArray(list)) {
-          const cleaned = list.filter((e: any) => !mockEmpIds.has(e.id) && !mockEmpNames.has(e.full_name));
+          const cleaned = list.filter((e: any) => !mockEmpIds.has(e.id) && e.full_name !== "Mock Farida");
           localStorage.setItem(hrEmpKey, JSON.stringify(cleaned));
         }
       } catch (_) {
@@ -219,7 +223,7 @@ export function purgeLogistixwareMockData(orgId?: string | null): void {
               (b: any) =>
                 !mockBalIds.has(b.id) &&
                 !String(b.id || "").startsWith("lv-bal-") &&
-                !mockEmpNames.has(b.employee_name)
+                b.employee_name !== "Mock Farida"
             );
             localStorage.setItem(key, JSON.stringify(cleaned));
           }
@@ -349,7 +353,9 @@ export function purgeLogistixwareMockData(orgId?: string | null): void {
               localStorage.setItem(k, JSON.stringify(cleaned));
             }
           }
-        } catch (_) {}
+        } catch (_) {
+          // ignore malformed daily budget storage entries
+        }
       }
     }
 

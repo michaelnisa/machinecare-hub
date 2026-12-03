@@ -160,6 +160,9 @@ export default function AcceptInvite() {
   };
 
   const handleSwitchAccount = async () => {
+    if (typeof window !== "undefined") {
+      localStorage.removeItem("mc_fallback_auth_session");
+    }
     await supabase.auth.signOut();
     const qs = searchParams.toString();
     navigate(`/login?next=${encodeURIComponent(`/accept-invite/${token}${qs ? `?${qs}` : ""}`)}`);

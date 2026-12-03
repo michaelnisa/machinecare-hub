@@ -718,17 +718,21 @@ export function Sidebar() {
         ],
       },
       hrNavGroup,
-      {
-        id: "hr-people",
-        label: "People & Training",
-        items: [
-          { to: "/team", label: "Staff Directory & Access", icon: Users },
-          { to: "/induction/dashboard", label: t.nav.induction, icon: GraduationCap },
-          { to: "/induction/programmes", label: t.nav.inductionProgrammes, icon: ClipboardList },
-          { to: "/induction/inductees", label: t.nav.inductionInductees, icon: UserCheck },
-          { to: "/safety/competency", label: "Training & Competency", icon: ShieldCheck },
-        ],
-      },
+      ...(!isFleetMode
+        ? [
+            {
+              id: "hr-people",
+              label: "People & Training",
+              items: [
+                { to: "/team", label: "Staff Directory & Access", icon: Users },
+                { to: "/induction/dashboard", label: t.nav.induction, icon: GraduationCap },
+                { to: "/induction/programmes", label: t.nav.inductionProgrammes, icon: ClipboardList },
+                { to: "/induction/inductees", label: t.nav.inductionInductees, icon: UserCheck },
+                { to: "/safety/competency", label: "Training & Competency", icon: ShieldCheck },
+              ],
+            },
+          ]
+        : []),
       {
         id: "hr-payroll",
         label: "Payroll & Deductions",
@@ -746,7 +750,7 @@ export function Sidebar() {
         ],
       },
     ],
-    [t, isAdmin, hrNavGroup],
+    [t, isAdmin, hrNavGroup, isFleetMode],
   );
 
   const accountantRoleGroups: NavGroup[] = useMemo(

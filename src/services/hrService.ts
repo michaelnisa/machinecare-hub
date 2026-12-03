@@ -1,3 +1,5 @@
+import { supabase } from "@/integrations/supabase/client";
+
 /**
  * Human Resources (HR) & Personnel Management Service
  * Supports:
@@ -6,6 +8,7 @@
  * - Staff Leave Application Workflow & Approvals
  * - 5-Section Probationary Period Evaluation
  * - Staff Loan & Salary Advance Repayment Tracking
+ * - Cloud synchronization via public.hr_records so GM, HR, and all org members see identical data
  */
 
 export interface NextOfKinInfo {
@@ -853,6 +856,133 @@ export function isLogistixwareOrg(orgId?: string | null): boolean {
   return lower.includes("logistix") || lower.includes("logistics ware");
 }
 
+type HrEntityType = "employee" | "leave_balance" | "leave_application" | "probation" | "staff_loan";
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function isUuidOrg(orgId?: string | null): orgId is string {
+  return Boolean(orgId && UUID_RE.test(orgId.trim()));
+}
+
+function upsertHrCloudRecord(orgId: string, entityType: HrEntityType, recordId: string, payload: unknown): void {
+  if (!isUuidOrg(orgId) || !recordId) return;
+  (supabase as any)
+    .from("hr_records")
+    .upsert(
+      {
+        organisation_id: orgId,
+        entity_type: entityType,
+        record_id: recordId,
+        payload,
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: "organisation_id,entity_type,record_id" },
+    )
+    .then(({ error }: any) => {
+      if (error) console.warn(`HR cloud sync (${entityType}) notice:`, error.message);
+    })
+    .catch((err: any) => {
+      console.warn(`HR cloud sync (${entityType}) notice:`, err);
+    });
+}
+
+function deleteHrCloudRecord(orgId: string, entityType: HrEntityType, recordId: string): void {
+  if (!isUuidOrg(orgId) || !recordId) return;
+  (supabase as any)
+    .from("hr_records")
+    .delete()
+    .eq("organisation_id", orgId)
+    .eq("entity_type", entityType)
+    .eq("record_id", recordId)
+    .then(({ error }: any) => {
+      if (error) console.warn(`HR cloud delete (${entityType}) notice:`, error.message);
+    })
+    .catch((err: any) => {
+      console.warn(`HR cloud delete (${entityType}) notice:`, err);
+    });
+}
+
+export async function syncHrDataFromCloud(orgId: string): Promise<boolean> {
+  if (typeof window === "undefined" || !isUuidOrg(orgId)) return false;
+  try {
+    const { data, error } = await (supabase as any)
+      .from("hr_records")
+      .select("entity_type, record_id, payload, updated_at")
+      .eq("organisation_id", orgId)
+      .order("updated_at", { ascending: false });
+
+    if (error || !Array.isArray(data)) return false;
+
+    const grouped: Record<HrEntityType, any[]> = {
+      employee: [],
+      leave_balance: [],
+      leave_application: [],
+      probation: [],
+      staff_loan: [],
+    };
+
+    for (const row of data) {
+      const t = row?.entity_type as HrEntityType;
+      if (t && grouped[t] && row?.payload) {
+        grouped[t].push(row.payload);
+      }
+    }
+
+    const storageMap: { type: HrEntityType; key: string; localGetter: () => any[] }[] = [
+      { type: "employee", key: `mc_hr_employees_${orgId}`, localGetter: () => getHrEmployees(orgId) },
+      { type: "leave_balance", key: `mc_hr_leaves_${orgId}`, localGetter: () => getLeaveBalances(orgId) },
+      { type: "leave_application", key: `mc_hr_leave_apps_${orgId}`, localGetter: () => getLeaveApplications(orgId) },
+      { type: "probation", key: `mc_hr_probations_${orgId}`, localGetter: () => getProbationEvaluations(orgId) },
+      { type: "staff_loan", key: `mc_hr_loans_${orgId}`, localGetter: () => getStaffLoans(orgId) },
+    ];
+
+    const toMigrate: { organisation_id: string; entity_type: HrEntityType; record_id: string; payload: any; updated_at: string }[] = [];
+
+    for (const entry of storageMap) {
+      const cloudList = grouped[entry.type];
+      if (cloudList.length > 0) {
+        localStorage.setItem(entry.key, JSON.stringify(cloudList));
+      } else {
+        // Cloud has 0 rows for this entity type — if local browser already has real records (e.g. entered by GM), backfill to cloud
+        const localList = entry.localGetter();
+        const isLogistix = isLogistixwareOrg(orgId);
+        const nonMockLocal = localList.filter((item: any) => {
+          if (!item?.id) return false;
+          if (!isLogistix) return true;
+          return (
+            !MOCK_HR_EMP_IDS.has(item.id) &&
+            !MOCK_BAL_IDS.has(item.id) &&
+            !MOCK_LEAVE_APP_IDS.has(item.id) &&
+            !MOCK_PROBATION_IDS.has(item.id) &&
+            !MOCK_LOAN_IDS.has(item.id)
+          );
+        });
+        for (const item of nonMockLocal) {
+          toMigrate.push({
+            organisation_id: orgId,
+            entity_type: entry.type,
+            record_id: String(item.id),
+            payload: item,
+            updated_at: new Date().toISOString(),
+          });
+        }
+      }
+    }
+
+    if (toMigrate.length > 0) {
+      await (supabase as any)
+        .from("hr_records")
+        .upsert(toMigrate, { onConflict: "organisation_id,entity_type,record_id" });
+    }
+
+    notifyHrUpdated();
+    return true;
+  } catch (err) {
+    console.warn("syncHrDataFromCloud notice:", err);
+    return false;
+  }
+}
+
 export function getHrEmployees(orgId: string): HrEmployee[] {
   const isLogistix = isLogistixwareOrg(orgId);
   if (typeof window === "undefined") return isLogistix ? [] : DEFAULT_HR_EMPLOYEES;
@@ -864,7 +994,7 @@ export function getHrEmployees(orgId: string): HrEmployee[] {
       if (Array.isArray(parsed)) {
         if (isLogistix) {
           const cleaned = parsed.filter(
-            (e: any) => !MOCK_HR_EMP_IDS.has(e.id) && !MOCK_HR_EMP_NAMES.has(e.full_name)
+            (e: any) => !MOCK_HR_EMP_IDS.has(e.id) && e.full_name !== "Mock Farida"
           );
           if (cleaned.length !== parsed.length) {
             localStorage.setItem(key, JSON.stringify(cleaned));
@@ -874,7 +1004,9 @@ export function getHrEmployees(orgId: string): HrEmployee[] {
         return parsed;
       }
     }
-  } catch {}
+  } catch {
+    // ignore malformed storage entries
+  }
 
   if (isLogistix) {
     localStorage.setItem(key, JSON.stringify([]));
@@ -895,6 +1027,7 @@ export function saveHrEmployee(orgId: string, emp: HrEmployee): void {
     updated = [emp, ...current];
   }
   localStorage.setItem(`mc_hr_employees_${orgId || "default"}`, JSON.stringify(updated));
+  upsertHrCloudRecord(orgId, "employee", emp.id, emp);
 
   // Sync with leave balances (create for new employee or update metadata on edit)
   const leaves = getLeaveBalances(orgId);
@@ -939,6 +1072,7 @@ export function saveHrEmployee(orgId: string, emp: HrEmployee): void {
       });
     }
   }
+  notifyHrUpdated();
 }
 
 export function deleteHrEmployee(orgId: string, id: string): void {
@@ -946,17 +1080,25 @@ export function deleteHrEmployee(orgId: string, id: string): void {
   const target = current.find((e) => e.id === id || e.employee_id === id);
   const filtered = current.filter((e) => e.id !== id && e.employee_id !== id);
   localStorage.setItem(`mc_hr_employees_${orgId || "default"}`, JSON.stringify(filtered));
+  deleteHrCloudRecord(orgId, "employee", target?.id || id);
 
   // Keep leave matrix synchronized when an employee is removed
   if (target) {
     const leaves = getLeaveBalances(orgId);
+    const removedLeaves = leaves.filter(
+      (b) => b.employee_id === target.employee_id || b.id === `lb-${target.employee_id.toLowerCase()}`
+    );
     const updatedLeaves = leaves.filter(
       (b) => b.employee_id !== target.employee_id && b.id !== `lb-${target.employee_id.toLowerCase()}`
     );
     if (updatedLeaves.length !== leaves.length) {
       localStorage.setItem(`mc_hr_leaves_${orgId || "default"}`, JSON.stringify(updatedLeaves));
+      for (const lv of removedLeaves) {
+        deleteHrCloudRecord(orgId, "leave_balance", lv.id);
+      }
     }
   }
+  notifyHrUpdated();
 }
 
 export function getLeaveBalances(orgId: string): LeaveBalanceRecord[] {
@@ -973,7 +1115,7 @@ export function getLeaveBalances(orgId: string): LeaveBalanceRecord[] {
             (b: any) =>
               !MOCK_BAL_IDS.has(b.id) &&
               !String(b.id || "").startsWith("lv-bal-") &&
-              !MOCK_HR_EMP_NAMES.has(b.employee_name)
+              b.employee_name !== "Mock Farida"
           );
           // Sync with live registered employees in HR
           const liveEmployees = getHrEmployees(orgId);
@@ -1015,7 +1157,9 @@ export function getLeaveBalances(orgId: string): LeaveBalanceRecord[] {
         return parsed;
       }
     }
-  } catch {}
+  } catch {
+    // ignore malformed storage entries
+  }
 
   if (isLogistix) {
     const liveEmployees = getHrEmployees(orgId);
@@ -1053,21 +1197,25 @@ function notifyHrUpdated(): void {
   if (typeof window !== "undefined") {
     try {
       window.dispatchEvent(new CustomEvent("mc_hr_updated"));
-    } catch {}
+    } catch {
+    // ignore malformed storage entries
+  }
   }
 }
 
 export function saveLeaveBalance(orgId: string, balance: LeaveBalanceRecord): void {
   const current = getLeaveBalances(orgId);
   const idx = current.findIndex((b) => b.id === balance.id || b.employee_id === balance.employee_id);
+  const recordWithTs = { ...balance, updated_at: new Date().toISOString() };
   let updated: LeaveBalanceRecord[];
   if (idx >= 0) {
     updated = [...current];
-    updated[idx] = { ...balance, updated_at: new Date().toISOString() };
+    updated[idx] = recordWithTs;
   } else {
-    updated = [...current, { ...balance, updated_at: new Date().toISOString() }];
+    updated = [...current, recordWithTs];
   }
   localStorage.setItem(`mc_hr_leaves_${orgId || "default"}`, JSON.stringify(updated));
+  upsertHrCloudRecord(orgId, "leave_balance", recordWithTs.id, recordWithTs);
   notifyHrUpdated();
 }
 
@@ -1096,7 +1244,9 @@ export function getLeaveApplications(orgId: string): LeaveApplication[] {
         return parsed;
       }
     }
-  } catch {}
+  } catch {
+    // ignore malformed storage entries
+  }
 
   if (isLogistix) {
     localStorage.setItem(key, JSON.stringify([]));
@@ -1118,6 +1268,7 @@ export function saveLeaveApplication(orgId: string, app: LeaveApplication): void
     updated = [app, ...current];
   }
   localStorage.setItem(`mc_hr_leave_apps_${orgId || "default"}`, JSON.stringify(updated));
+  upsertHrCloudRecord(orgId, "leave_application", app.id, app);
 
   // If transitioning to approved, deduct from statutory leave balances once
   if (app.status === "approved" && previousStatus !== "approved") {
@@ -1214,7 +1365,9 @@ export function getProbationEvaluations(orgId: string): ProbationEvaluation[] {
         return parsed;
       }
     }
-  } catch {}
+  } catch {
+    // ignore malformed storage entries
+  }
 
   if (isLogistix) {
     localStorage.setItem(key, JSON.stringify([]));
@@ -1235,6 +1388,7 @@ export function saveProbationEvaluation(orgId: string, evalRecord: ProbationEval
     updated = [evalRecord, ...current];
   }
   localStorage.setItem(`mc_hr_probations_${orgId || "default"}`, JSON.stringify(updated));
+  upsertHrCloudRecord(orgId, "probation", evalRecord.id, evalRecord);
   notifyHrUpdated();
 
   // If confirmed permanent, update employee record status
@@ -1272,7 +1426,9 @@ export function getStaffLoans(orgId: string): StaffLoanRecord[] {
         return parsed;
       }
     }
-  } catch {}
+  } catch {
+    // ignore malformed storage entries
+  }
 
   if (isLogistix) {
     localStorage.setItem(key, JSON.stringify([]));
@@ -1293,11 +1449,13 @@ export function saveStaffLoan(orgId: string, loan: StaffLoanRecord): void {
     updated = [loan, ...current];
   }
   localStorage.setItem(`mc_hr_loans_${orgId || "default"}`, JSON.stringify(updated));
+  upsertHrCloudRecord(orgId, "staff_loan", loan.id, loan);
   notifyHrUpdated();
 }
 
 export const hrService = {
   isLogistixwareOrg,
+  syncFromCloud: syncHrDataFromCloud,
   getEmployees: getHrEmployees,
   saveEmployee: saveHrEmployee,
   deleteEmployee: deleteHrEmployee,

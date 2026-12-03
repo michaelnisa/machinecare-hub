@@ -1949,13 +1949,23 @@ export async function acceptOrgInviteWithPassword(
     "mechanic";
   const effectiveName = fullName || inviteEmail?.split("@")[0] || "Team Member";
 
-  // Strategy 1: Attempt Edge function with quick timeout (safe probe)
+  // Strategy 1: Attempt Edge function (generous 15s timeout to survive cold starts)
+  const trimmedPassword = password.trim();
   try {
+    const acceptBody: Record<string, any> = {
+      token,
+      password: trimmedPassword,
+      full_name: effectiveName,
+    };
+    if (inviteEmail) acceptBody.email = inviteEmail;
+    if (department) acceptBody.department = department;
+    if (previewRes.data?.position) acceptBody.position = previewRes.data.position;
+
     const fnPromise = supabase.functions.invoke("accept-invite", {
-      body: { token, password, full_name: effectiveName, email: inviteEmail },
+      body: acceptBody,
     });
     const timeoutPromise = new Promise<any>((_, reject) =>
-      setTimeout(() => reject(new Error("Timeout")), 3000)
+      setTimeout(() => reject(new Error("Timeout")), 15000)
     );
     const { data: fnData, error: fnError } = await Promise.race([fnPromise, timeoutPromise]);
 
@@ -1964,11 +1974,22 @@ export async function acceptOrgInviteWithPassword(
     }
 
     if (!fnError && fnData?.success) {
+      if (typeof window !== "undefined") {
+        localStorage.removeItem("mc_fallback_auth_session");
+      }
       if (fnData.email) {
-        await supabase.auth.signInWithPassword({
+        const { error: signInAfterAcceptErr } = await supabase.auth.signInWithPassword({
           email: fnData.email,
-          password,
+          password: trimmedPassword,
         });
+        if (signInAfterAcceptErr) {
+          throw new Error(
+            formatSafeErrorMessage(
+              signInAfterAcceptErr,
+              "Account was created, but sign-in failed. Please log in with your email and new password."
+            )
+          );
+        }
       }
       return fnData as AcceptInviteResult;
     }
@@ -1988,7 +2009,6 @@ export async function acceptOrgInviteWithPassword(
   // Strategy 2: Supabase Auth direct signIn or signUp
   if (inviteEmail) {
     const normalizedEmail = inviteEmail.trim().toLowerCase();
-    const trimmedPassword = password.trim();
     const previewPosition = previewRes.data?.position;
 
     let authUser: any = null;
@@ -2034,6 +2054,12 @@ export async function acceptOrgInviteWithPassword(
             )
           );
         }
+        throw new Error(
+          formatSafeErrorMessage(
+            signUpErr,
+            "Could not create your account on the server. Please try again or ask your administrator to set a direct password."
+          )
+        );
       }
 
       // Supabase returns empty identities when the email is already registered under enumeration protection
@@ -2062,6 +2088,9 @@ export async function acceptOrgInviteWithPassword(
     if (authUser) {
       // Only run RLS-protected DB mutations when we actually hold an authenticated Supabase session
       if (hasActiveSession) {
+        if (typeof window !== "undefined") {
+          localStorage.removeItem("mc_fallback_auth_session");
+        }
         try {
           const profData: Record<string, any> = {
             id: authUser.id,
@@ -2224,106 +2253,8 @@ export async function acceptOrgInviteWithPassword(
     }
   }
 
-  // Strategy 3: Resilient Local Fallback & Worker Activation
-  const fallbackEmail = inviteEmail?.trim().toLowerCase() || "user@example.com";
-  const userId = "usr_inv_" + btoa(fallbackEmail).replace(/[^a-zA-Z0-9]/g, "").slice(0, 16);
-
-  // 1. Store registered credentials for subsequent Login.tsx logins
-  try {
-    const credsRaw = localStorage.getItem("mc_invited_user_credentials") || "{}";
-    const credsMap = JSON.parse(credsRaw);
-    credsMap[fallbackEmail] = {
-      userId,
-      email: fallbackEmail,
-      password: password.trim(),
-      fullName: effectiveName,
-      orgId,
-      orgName,
-      role,
-      department,
-      position: previewRes.data?.position || undefined,
-      token,
-      joinedAt: new Date().toISOString(),
-    };
-    localStorage.setItem("mc_invited_user_credentials", JSON.stringify(credsMap));
-  } catch (e) {
-    console.warn("Saving invited creds notice:", e);
-  }
-
-  // 2. Register worker in mc_staff_workers_${orgId}
-  try {
-    const workersKey = `mc_staff_workers_${orgId}`;
-    const rawWorkers = localStorage.getItem(workersKey) || "[]";
-    const workers = JSON.parse(rawWorkers);
-    const existingIdx = workers.findIndex((w: any) => w.email?.toLowerCase() === fallbackEmail);
-    const workerRecord = {
-      id: userId,
-      organisation_id: orgId,
-      employee_id: `EMP-${Math.floor(1000 + Math.random() * 9000)}`,
-      full_name: effectiveName,
-      email: fallbackEmail,
-      designation: previewRes.data?.position || role,
-      department: department || "Operations",
-      status: "active",
-      created_at: new Date().toISOString(),
-    };
-    if (existingIdx >= 0) {
-      workers[existingIdx] = { ...workers[existingIdx], ...workerRecord };
-    } else {
-      workers.push(workerRecord);
-    }
-    localStorage.setItem(workersKey, JSON.stringify(workers));
-  } catch (e) {
-    console.warn("Saving staff worker notice:", e);
-  }
-
-  // 3. Establish active fallback session
-  const fallbackSession = {
-    user: {
-      id: userId,
-      email: fallbackEmail,
-      user_metadata: {
-        full_name: effectiveName,
-        company_name: orgName,
-        organisation_name: orgName,
-        role: role,
-        department: department || null,
-        position: previewRes.data?.position || null,
-        must_change_password: false,
-      },
-    },
-    profile: {
-      id: userId,
-      organisation_id: orgId,
-      full_name: effectiveName,
-      department: department || "Operations",
-      position: previewRes.data?.position || null,
-      email: fallbackEmail,
-    },
-    organisation: {
-      id: orgId,
-      name: orgName,
-      logo_url:
-        previewRes.data?.logo_url ||
-        (orgName?.toLowerCase().includes("logistix") ? LOGISTIXWARE_DEFAULT_LOGO : null),
-      plan: "enterprise",
-      industry_profile: "fleet_logistics",
-    },
-    role: role,
-  };
-
-  try {
-    localStorage.setItem("mc_fallback_auth_session", JSON.stringify(fallbackSession));
-    window.dispatchEvent(new CustomEvent("mc_auth_changed", { detail: fallbackSession }));
-  } catch (e) {
-    console.warn("Setting fallback session notice:", e);
-  }
-
-  return {
-    success: true,
-    organisation_id: orgId,
-    organisation_name: orgName,
-    role: role,
-    department: department,
-  };
+  // Never silently fabricate an offline local-only `usr_inv_` session that cannot read live organisation data.
+  throw new Error(
+    "Could not complete account registration on the server. Please refresh the invite link and try again, or ask your GM to create your account with a Direct Password."
+  );
 }

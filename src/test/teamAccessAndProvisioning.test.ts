@@ -24,6 +24,7 @@ import {
   validateDirectPassword,
 } from "@/services/inviteService";
 import { createClient } from "@supabase/supabase-js";
+import { getHrEmployees, syncHrDataFromCloud } from "@/services/hrService";
 
 vi.mock("@supabase/supabase-js", () => ({
   createClient: vi.fn(() => ({
@@ -628,5 +629,113 @@ describe("Direct Password Team Member Provisioning", () => {
     const removed = getRemovedTeamMembers("df6b0c4b-e56b-4694-838a-0381eb480043");
     expect(removed.emails).toContain("farida.mwaimu@logistixware.co.tz");
     expect(removed.ids).toContain("inv_11111111-1111-1111-1111-111111111111");
+  });
+
+  it("never fabricates a fake usr_inv_ offline session when invite signup fails, and clears stale fallback on real accept-invite", async () => {
+    localStorage.clear();
+    localStorage.setItem(
+      "mc_fallback_auth_session",
+      JSON.stringify({ user: { id: "usr_inv_stale" }, organisation: { id: "org_logistixware" } }),
+    );
+    const mockInvoke = supabase.functions.invoke as any;
+    const mockSignIn = supabase.auth.signInWithPassword as any;
+    const mockSignUp = (supabase.auth as any).signUp;
+
+    // 1. When accept-invite succeeds, stale mc_fallback_auth_session is cleared so real Supabase JWT is used
+    mockInvoke.mockResolvedValueOnce({
+      data: {
+        success: true,
+        email: "farida.mwaimu@logistixware.co.tz",
+        organisation_id: "df6b0c4b-e56b-4694-838a-0381eb480043",
+        organisation_name: "LOGISTIXWARE",
+        role: "hr",
+      },
+      error: null,
+    });
+    mockSignIn.mockResolvedValueOnce({
+      data: { session: { user: { id: "real-user-1" } } },
+      error: null,
+    });
+
+    const ok = await acceptOrgInviteWithPassword("tok-live-1", "Logistix@2026", "Farida Mwaimu");
+    expect(ok.success).toBe(true);
+    expect(localStorage.getItem("mc_fallback_auth_session")).toBeNull();
+
+    // 2. When accept-invite is unavailable AND signUp returns a server error, throw clearly instead of creating usr_inv_
+    mockInvoke.mockResolvedValueOnce({
+      data: null,
+      error: { name: "FunctionsFetchError", message: "Failed to send a request to the Edge Function" },
+    });
+    mockSignIn.mockResolvedValueOnce({
+      data: { user: null, session: null },
+      error: { message: "Invalid login credentials" },
+    });
+    mockSignUp.mockResolvedValueOnce({
+      data: { user: null, session: null },
+      error: { message: "Database error creating new user" },
+    });
+
+    await expect(
+      acceptOrgInviteWithPassword("tok-fail-1", "Logistix@2026", "Farida Mwaimu", "farida.mwaimu@logistixware.co.tz"),
+    ).rejects.toThrow(/Database error creating new user/i);
+    expect(localStorage.getItem("mc_fallback_auth_session")).toBeNull();
+  });
+
+  it("syncHrDataFromCloud hydrates identical HR employees from Supabase hr_records across GM and HR devices", async () => {
+    localStorage.clear();
+    const orgId = "df6b0c4b-e56b-4694-838a-0381eb480043";
+    const cloudEmployee = {
+      id: "emp-1799999999999",
+      employee_id: "EMP-001",
+      full_name: "Farida A. Mwaimu",
+      department: "Administration & HR",
+      designation: "HR Manager",
+      employment_type: "permanent",
+      location: "Dar-es-salaam",
+      phone: "+255 754 889 011",
+      residential_address: "Mikocheni B",
+      date_of_joining: "2026-01-01",
+      base_salary_tzs: 1500000,
+      payment_method: "bank",
+      status: "active",
+      next_of_kin_1: { name: "Ahmed", relation: "Spouse", phone: "+255700000001", address: "DSM" },
+      created_at: "2026-01-01T08:00:00Z",
+    };
+
+    const origFrom = (supabase as any).from;
+    (supabase as any).from = vi.fn((table: string) => {
+      if (table === "hr_records") {
+        return {
+          select: vi.fn(() => ({
+            eq: vi.fn(() => ({
+              order: vi.fn(async () => ({
+                data: [
+                  {
+                    entity_type: "employee",
+                    record_id: cloudEmployee.id,
+                    payload: cloudEmployee,
+                    updated_at: "2026-12-03T08:00:00Z",
+                  },
+                ],
+                error: null,
+              })),
+            })),
+          })),
+          upsert: vi.fn(async () => ({ data: null, error: null })),
+        };
+      }
+      return origFrom(table);
+    });
+
+    try {
+      const synced = await syncHrDataFromCloud(orgId);
+      expect(synced).toBe(true);
+      const loaded = getHrEmployees(orgId);
+      expect(loaded).toHaveLength(1);
+      expect(loaded[0].full_name).toBe("Farida A. Mwaimu");
+      expect(loaded[0].designation).toBe("HR Manager");
+    } finally {
+      (supabase as any).from = origFrom;
+    }
   });
 });
