@@ -352,7 +352,7 @@ export default function Vehicles() {
       if (search) {
         const q = search.toLowerCase();
         if (
-          !m.name.toLowerCase().includes(q) &&
+          !(m.name ?? "").toLowerCase().includes(q) &&
           !(m.vehicle_code ?? "").toLowerCase().includes(q) &&
           !(m.plate_number ?? "").toLowerCase().includes(q) &&
           !(m.serial_number ?? "").toLowerCase().includes(q) &&

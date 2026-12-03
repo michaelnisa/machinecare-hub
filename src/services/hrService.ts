@@ -1033,9 +1033,10 @@ export function saveHrEmployee(orgId: string, emp: HrEmployee): void {
   const leaves = getLeaveBalances(orgId);
   const existingIdx = leaves.findIndex((l) => l.employee_id === emp.employee_id);
   if (existingIdx < 0) {
+    const safeEmpKey = String(emp?.employee_id || emp?.id || `emp-${Date.now()}`).toLowerCase();
     const newLeave: LeaveBalanceRecord = {
-      id: `lb-${emp.employee_id.toLowerCase()}`,
-      employee_id: emp.employee_id,
+      id: `lb-${safeEmpKey}`,
+      employee_id: emp.employee_id || emp.id || safeEmpKey,
       employee_name: emp.full_name,
       job_name: emp.designation,
       location_name: emp.location || "Dar-es-salaam",
@@ -1085,11 +1086,12 @@ export function deleteHrEmployee(orgId: string, id: string): void {
   // Keep leave matrix synchronized when an employee is removed
   if (target) {
     const leaves = getLeaveBalances(orgId);
+    const targetLeaveId = `lb-${String(target.employee_id || target.id || "").toLowerCase()}`;
     const removedLeaves = leaves.filter(
-      (b) => b.employee_id === target.employee_id || b.id === `lb-${target.employee_id.toLowerCase()}`
+      (b) => b.employee_id === target.employee_id || b.id === targetLeaveId
     );
     const updatedLeaves = leaves.filter(
-      (b) => b.employee_id !== target.employee_id && b.id !== `lb-${target.employee_id.toLowerCase()}`
+      (b) => b.employee_id !== target.employee_id && b.id !== targetLeaveId
     );
     if (updatedLeaves.length !== leaves.length) {
       localStorage.setItem(`mc_hr_leaves_${orgId || "default"}`, JSON.stringify(updatedLeaves));
@@ -1122,10 +1124,11 @@ export function getLeaveBalances(orgId: string): LeaveBalanceRecord[] {
           const existingEmpIds = new Set(cleaned.map((b: any) => b.employee_id));
           let addedAny = false;
           for (const emp of liveEmployees) {
-            if (!existingEmpIds.has(emp.employee_id)) {
+            const safeId = String(emp?.employee_id || emp?.id || "");
+            if (safeId && !existingEmpIds.has(safeId)) {
               cleaned.push({
-                id: `lb-${(emp.employee_id || emp.id).toLowerCase()}`,
-                employee_id: emp.employee_id || emp.id,
+                id: `lb-${safeId.toLowerCase()}`,
+                employee_id: safeId,
                 employee_name: emp.full_name,
                 job_name: emp.designation,
                 location_name: emp.location || "Dar-es-salaam",
@@ -1163,29 +1166,34 @@ export function getLeaveBalances(orgId: string): LeaveBalanceRecord[] {
 
   if (isLogistix) {
     const liveEmployees = getHrEmployees(orgId);
-    const initialBalances: LeaveBalanceRecord[] = liveEmployees.map((emp) => ({
-      id: `lb-${(emp.employee_id || emp.id).toLowerCase()}`,
-      employee_id: emp.employee_id || emp.id,
-      employee_name: emp.full_name,
-      job_name: emp.designation,
-      location_name: emp.location || "Dar-es-salaam",
-      vacpack_name: "Tanzania Standard Holiday",
-      annual_due: 28,
-      annual_taken: 0,
-      annual_balance: 28,
-      compassionate_due: 7,
-      compassionate_taken: 0,
-      compassionate_balance: 7,
-      sick_due: 126,
-      sick_taken: 0,
-      sick_balance: 126,
-      paternity_due: 7,
-      paternity_taken: 0,
-      paternity_balance: 7,
-      maternity_due: 84,
-      maternity_taken: 0,
-      maternity_balance: 84,
-    }));
+    const initialBalances: LeaveBalanceRecord[] = liveEmployees
+      .filter((emp) => Boolean(emp && (emp.employee_id || emp.id)))
+      .map((emp) => {
+        const safeId = String(emp.employee_id || emp.id);
+        return {
+          id: `lb-${safeId.toLowerCase()}`,
+          employee_id: safeId,
+          employee_name: emp.full_name || "Staff Member",
+          job_name: emp.designation || "Staff",
+          location_name: emp.location || "Dar-es-salaam",
+          vacpack_name: "Tanzania Standard Holiday",
+          annual_due: 28,
+          annual_taken: 0,
+          annual_balance: 28,
+          compassionate_due: 7,
+          compassionate_taken: 0,
+          compassionate_balance: 7,
+          sick_due: 126,
+          sick_taken: 0,
+          sick_balance: 126,
+          paternity_due: 7,
+          paternity_taken: 0,
+          paternity_balance: 7,
+          maternity_due: 84,
+          maternity_taken: 0,
+          maternity_balance: 84,
+        };
+      });
     localStorage.setItem(key, JSON.stringify(initialBalances));
     return initialBalances;
   }
@@ -1291,7 +1299,7 @@ export function saveLeaveApplication(orgId: string, app: LeaveApplication): void
           (normId && (e.employee_id || "").trim().toLowerCase() === normId) ||
           (normName && (e.full_name || "").trim().toLowerCase() === normName),
       );
-      const resolvedEmpId = matchedEmp?.employee_id || app.employee_id || `EMP-${Date.now()}`;
+      const resolvedEmpId = String(matchedEmp?.employee_id || app.employee_id || `EMP-${Date.now()}`);
       targetBalance = {
         id: `lb-${resolvedEmpId.toLowerCase()}`,
         employee_id: resolvedEmpId,

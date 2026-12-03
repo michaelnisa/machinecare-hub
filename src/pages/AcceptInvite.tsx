@@ -177,9 +177,9 @@ export default function AcceptInvite() {
   }
 
   const emailMatches =
-    user?.email &&
-    preview?.email &&
-    user.email.toLowerCase() === preview.email.toLowerCase();
+    Boolean(user?.email) &&
+    Boolean(preview?.email) &&
+    String(user?.email || "").toLowerCase() === String(preview?.email || "").toLowerCase();
 
   return (
     <div className="min-h-screen bg-background">

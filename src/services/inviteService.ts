@@ -1351,7 +1351,7 @@ export async function updateMemberAccessAndPosition(
 
 function clearLocalInviteAndCredentialCaches(emailsToClear?: string[], orgId?: string): void {
   if (typeof window === "undefined") return;
-  const emailSet = new Set((emailsToClear || []).map((e) => e.trim().toLowerCase()).filter(Boolean));
+  const emailSet = new Set((emailsToClear || []).map((e) => String(e || "").trim().toLowerCase()).filter(Boolean));
   try {
     if (emailSet.size === 0) {
       localStorage.removeItem("mc_invited_user_credentials");

@@ -747,13 +747,13 @@ export default function FinanceBudgeting() {
         if (pct < b.alertThresholdPct && actual <= allocated) return false;
       }
 
-      if (!search.trim()) return true;
-      const q = search.toLowerCase();
+      if (!String(search || "").trim()) return true;
+      const q = String(search || "").toLowerCase();
       return (
-        b.title.toLowerCase().includes(q) ||
-        b.department.toLowerCase().includes(q) ||
-        b.periodType.toLowerCase().includes(q) ||
-        (b.notes && b.notes.toLowerCase().includes(q))
+        String(b?.title || "").toLowerCase().includes(q) ||
+        String(b?.department || "").toLowerCase().includes(q) ||
+        String(b?.periodType || "").toLowerCase().includes(q) ||
+        String(b?.notes || "").toLowerCase().includes(q)
       );
     });
   }, [budgets, activeTab, departmentFilter, riskFilter, search, dailyActuals, overallActuals]);

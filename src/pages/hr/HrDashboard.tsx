@@ -287,16 +287,18 @@ export default function HrDashboard() {
   // Load all HR data (merging HR register with live organisation drivers from Supabase)
   const mergeWithLiveDrivers = (hrEmps: HrEmployee[], liveDrivers: HrEmployee[]): HrEmployee[] => {
     if (liveDrivers.length === 0) return hrEmps;
-    const seenDriverIds = new Set(hrEmps.map((e) => e.driver_id).filter(Boolean));
-    const seenNames = new Set(hrEmps.map((e) => e.full_name.trim().toLowerCase()));
+    const seenDriverIds = new Set(hrEmps.map((e) => e?.driver_id).filter(Boolean));
+    const seenNames = new Set(
+      hrEmps.map((e) => String(e?.full_name || "").trim().toLowerCase()).filter(Boolean),
+    );
     const merged = [...hrEmps];
     for (const drv of liveDrivers) {
-      const normName = drv.full_name.trim().toLowerCase();
-      if ((drv.driver_id && seenDriverIds.has(drv.driver_id)) || seenNames.has(normName)) {
+      const normName = String(drv?.full_name || "").trim().toLowerCase();
+      if ((drv?.driver_id && seenDriverIds.has(drv.driver_id)) || (normName && seenNames.has(normName))) {
         continue;
       }
-      seenNames.add(normName);
-      if (drv.driver_id) seenDriverIds.add(drv.driver_id);
+      if (normName) seenNames.add(normName);
+      if (drv?.driver_id) seenDriverIds.add(drv.driver_id);
       merged.push(drv);
     }
     return merged;
@@ -633,7 +635,7 @@ export default function HrDashboard() {
             photo_url: nok2PhotoUrl,
           }
         : undefined,
-      is_driver: employeeForm.department === "Fleet Operations" && employeeForm.designation.toLowerCase().includes("driver"),
+      is_driver: employeeForm.department === "Fleet Operations" && String(employeeForm.designation || "").toLowerCase().includes("driver"),
       created_at: editingEmployee?.created_at || new Date().toISOString(),
     };
 
@@ -659,7 +661,7 @@ export default function HrDashboard() {
     const matchedEmployee = employees.find(
       (emp) =>
         (leaveAppForm.employee_id && emp.employee_id === leaveAppForm.employee_id) ||
-        emp.full_name.trim().toLowerCase() === leaveAppForm.employee_name.trim().toLowerCase(),
+        String(emp?.full_name || "").trim().toLowerCase() === String(leaveAppForm.employee_name || "").trim().toLowerCase(),
     );
     const newApp: LeaveApplication = {
       id: `lapp-${Date.now()}`,
@@ -1015,13 +1017,15 @@ export default function HrDashboard() {
 
   // Filtered employees
   const filteredEmployees = useMemo(() => {
+    const q = String(search || "").toLowerCase();
     return employees.filter((e) => {
+      if (!e) return false;
       const matchSearch =
-        search === "" ||
-        e.full_name.toLowerCase().includes(search.toLowerCase()) ||
-        e.employee_id.toLowerCase().includes(search.toLowerCase()) ||
-        e.designation.toLowerCase().includes(search.toLowerCase()) ||
-        e.phone.includes(search);
+        q === "" ||
+        String(e.full_name || "").toLowerCase().includes(q) ||
+        String(e.employee_id || "").toLowerCase().includes(q) ||
+        String(e.designation || "").toLowerCase().includes(q) ||
+        String(e.phone || "").includes(search);
       const matchDept = deptFilter === "all" || e.department === deptFilter;
       const matchStatus = statusFilter === "all" || e.status === statusFilter;
       const matchDriver = !driverOnlyFilter || Boolean(e.is_driver);
@@ -1030,14 +1034,15 @@ export default function HrDashboard() {
   }, [employees, search, deptFilter, statusFilter, driverOnlyFilter]);
 
   const filteredLeaveBalances = useMemo(() => {
-    if (!leaveSearch.trim()) return leaveBalances;
-    const q = leaveSearch.toLowerCase();
+    if (!String(leaveSearch || "").trim()) return leaveBalances;
+    const q = String(leaveSearch || "").toLowerCase();
     return leaveBalances.filter(
       (b) =>
-        b.employee_name.toLowerCase().includes(q) ||
-        b.employee_id.toLowerCase().includes(q) ||
-        b.job_name.toLowerCase().includes(q) ||
-        b.location_name.toLowerCase().includes(q),
+        Boolean(b) &&
+        (String(b.employee_name || "").toLowerCase().includes(q) ||
+          String(b.employee_id || "").toLowerCase().includes(q) ||
+          String(b.job_name || "").toLowerCase().includes(q) ||
+          String(b.location_name || "").toLowerCase().includes(q)),
     );
   }, [leaveBalances, leaveSearch]);
 

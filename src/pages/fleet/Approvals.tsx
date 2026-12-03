@@ -395,13 +395,15 @@ export default function FleetApprovals() {
   // Tab Filtering (Fleet Requisitions)
   const filteredRequests = useMemo(() => {
     if (activeTab === "hr") return [];
+    const q = String(searchQuery || "").toLowerCase();
     return requests.filter((r) => {
+      if (!r) return false;
       const matchesSearch =
-        !searchQuery ||
-        r.request_number.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        r.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        (r.vehicle_plate && r.vehicle_plate.toLowerCase().includes(searchQuery.toLowerCase())) ||
-        r.requester_name.toLowerCase().includes(searchQuery.toLowerCase());
+        !q ||
+        String(r.request_number || "").toLowerCase().includes(q) ||
+        String(r.title || "").toLowerCase().includes(q) ||
+        String(r.vehicle_plate || "").toLowerCase().includes(q) ||
+        String(r.requester_name || "").toLowerCase().includes(q);
 
       if (!matchesSearch) return false;
 
@@ -423,14 +425,15 @@ export default function FleetApprovals() {
       return [];
     }
     return hrRequests.filter((h) => {
-      const q = searchQuery.trim().toLowerCase();
+      if (!h) return false;
+      const q = String(searchQuery || "").trim().toLowerCase();
       const matchesSearch =
         !q ||
-        h.reference.toLowerCase().includes(q) ||
-        h.title.toLowerCase().includes(q) ||
-        h.subtitle.toLowerCase().includes(q) ||
-        h.requesterName.toLowerCase().includes(q) ||
-        h.department.toLowerCase().includes(q);
+        String(h.reference || "").toLowerCase().includes(q) ||
+        String(h.title || "").toLowerCase().includes(q) ||
+        String(h.subtitle || "").toLowerCase().includes(q) ||
+        String(h.requesterName || "").toLowerCase().includes(q) ||
+        String(h.department || "").toLowerCase().includes(q);
       if (!matchesSearch) return false;
       if (activeTab === "all" || activeTab === "hr") return true;
       return h.status === activeTab;

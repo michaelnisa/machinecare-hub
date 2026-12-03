@@ -24,7 +24,7 @@ import {
   validateDirectPassword,
 } from "@/services/inviteService";
 import { createClient } from "@supabase/supabase-js";
-import { getHrEmployees, syncHrDataFromCloud } from "@/services/hrService";
+import { getHrEmployees, getLeaveBalances, syncHrDataFromCloud } from "@/services/hrService";
 import { syncAllOrgDataFromCloud } from "@/services/orgCloudSyncService";
 
 vi.mock("@supabase/supabase-js", () => ({
@@ -797,5 +797,21 @@ describe("Direct Password Team Member Provisioning", () => {
     } finally {
       (supabase as any).from = origFrom;
     }
+  });
+
+  it("never throws toLowerCase errors when HR employee records have missing optional fields", () => {
+    localStorage.clear();
+    const orgId = "df6b0c4b-e56b-4694-838a-0381eb480043";
+    localStorage.setItem(
+      `mc_hr_employees_${orgId}`,
+      JSON.stringify([
+        { full_name: undefined, employee_id: undefined, id: undefined },
+        { id: "emp-partial-1", full_name: "Partial Staff" },
+      ]),
+    );
+
+    expect(() => getLeaveBalances(orgId)).not.toThrow();
+    const balances = getLeaveBalances(orgId);
+    expect(balances.some((b) => b.employee_id === "emp-partial-1")).toBe(true);
   });
 });

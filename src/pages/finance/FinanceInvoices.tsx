@@ -185,7 +185,9 @@ export default function FinanceInvoices() {
       try {
         const saved = localStorage.getItem("fleet_corridor_bank_settings");
         if (saved) setBankSettings(JSON.parse(saved));
-      } catch (e) {}
+      } catch (_e) {
+        // ignore malformed bank settings
+      }
     } catch (err) {
       console.error("Failed to load invoices:", err);
       toast.error("Failed to load invoices");
@@ -239,11 +241,11 @@ export default function FinanceInvoices() {
   const filteredInvoices = useMemo(() => {
     return invoices.filter((inv) => {
       if (statusFilter !== "all" && inv.status !== statusFilter) return false;
-      if (search.trim()) {
-        const q = search.toLowerCase();
-        const matchNum = inv.invoice_number.toLowerCase().includes(q);
-        const matchClient = inv.client_name.toLowerCase().includes(q);
-        const matchPlate = inv.machine?.plate_number?.toLowerCase().includes(q) || false;
+      if (String(search || "").trim()) {
+        const q = String(search || "").toLowerCase();
+        const matchNum = String(inv?.invoice_number || "").toLowerCase().includes(q);
+        const matchClient = String(inv?.client_name || "").toLowerCase().includes(q);
+        const matchPlate = String(inv?.machine?.plate_number || "").toLowerCase().includes(q);
         if (!matchNum && !matchClient && !matchPlate) return false;
       }
       return true;
@@ -284,7 +286,9 @@ export default function FinanceInvoices() {
             const ids = JSON.parse(match[1]);
             if (Array.isArray(ids)) ids.forEach((id: string) => invoicedTripSet.add(id));
           }
-        } catch {}
+        } catch {
+          // ignore malformed consolidated trips metadata
+        }
       }
     });
     return availableTrips.filter((t) => {
@@ -296,7 +300,7 @@ export default function FinanceInvoices() {
   }, [availableTrips, invoices]);
 
   const uninvoicedSummary = useMemo(() => {
-    let count = uninvoicedTrips.length;
+    const count = uninvoicedTrips.length;
     let estimatedValue = 0;
     uninvoicedTrips.forEach((t) => {
       const meta = parseCargoMeta(t.cargo_description);

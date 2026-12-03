@@ -157,8 +157,8 @@ export default function TruckAlertsReport() {
 
       // Truck Filter
       if (truckFilter !== "all") {
-        const p = (a.vehicle_plate || a.vehicle_name).toLowerCase();
-        if (p !== truckFilter.toLowerCase()) return false;
+        const p = String(a?.vehicle_plate || a?.vehicle_name || "").toLowerCase();
+        if (p !== String(truckFilter || "").toLowerCase()) return false;
       }
 
       // Alert Type Filter
@@ -168,13 +168,13 @@ export default function TruckAlertsReport() {
       if (severityFilter !== "all" && a.severity !== severityFilter) return false;
 
       // Search Query
-      if (search.trim()) {
-        const q = search.toLowerCase();
-        const matchTitle = a.title.toLowerCase().includes(q);
-        const matchMsg = a.message.toLowerCase().includes(q);
-        const matchPlate = a.vehicle_plate.toLowerCase().includes(q);
-        const matchDriver = (a.driver_name || "").toLowerCase().includes(q);
-        const matchLoc = (a.location || "").toLowerCase().includes(q);
+      if (String(search || "").trim()) {
+        const q = String(search || "").toLowerCase();
+        const matchTitle = String(a?.title || "").toLowerCase().includes(q);
+        const matchMsg = String(a?.message || "").toLowerCase().includes(q);
+        const matchPlate = String(a?.vehicle_plate || "").toLowerCase().includes(q);
+        const matchDriver = String(a?.driver_name || "").toLowerCase().includes(q);
+        const matchLoc = String(a?.location || "").toLowerCase().includes(q);
         if (!matchTitle && !matchMsg && !matchPlate && !matchDriver && !matchLoc) return false;
       }
 
@@ -275,7 +275,9 @@ export default function TruckAlertsReport() {
           );
           localStorage.setItem(cacheKey, JSON.stringify(updated));
         }
-      } catch (_) {}
+      } catch (_) {
+        // ignore alert cache write error
+      }
 
       toast.success("Alert acknowledged and recorded in safety compliance audit.");
       setAckModalOpen(false);

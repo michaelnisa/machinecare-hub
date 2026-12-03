@@ -808,19 +808,20 @@ export function FinancePayroll() {
       // 1. Fetch Drivers
       const { data: drivers } = await supabase.from("drivers").select("id, full_name, phone").neq("status", "deleted");
       // 2. Fetch Technicians / Team Profiles
-      const { data: profiles } = await supabase.from("profiles").select("id, full_name, email, role");
+      const { data: profiles } = await supabase.from("profiles").select("id, full_name, role, department, position");
 
       let count = 0;
-      const existingNames = new Set(workers.map((w) => w.full_name.toLowerCase()));
+      const existingNames = new Set(workers.map((w) => String(w?.full_name || "").toLowerCase()).filter(Boolean));
       const newItems: StaffWorker[] = [];
 
       if (drivers) {
         for (const d of drivers) {
-          if (!existingNames.has(d.full_name.toLowerCase())) {
+          const drvName = String(d?.full_name || "").trim();
+          if (drvName && !existingNames.has(drvName.toLowerCase())) {
             newItems.push({
               id: `w-driver-${d.id}`,
-              employee_id: `DRV-${d.id.slice(0, 4)}`,
-              full_name: d.full_name,
+              employee_id: `DRV-${String(d.id || "").slice(0, 4)}`,
+              full_name: drvName,
               department: "Fleet Operations",
               designation: "Heavy Commercial Driver",
               employment_type: "permanent",
@@ -832,21 +833,22 @@ export function FinancePayroll() {
               payment_method: "mpesa",
               status: "active",
             });
-            existingNames.add(d.full_name.toLowerCase());
+            existingNames.add(drvName.toLowerCase());
             count++;
           }
         }
       }
 
       if (profiles) {
-        for (const p of profiles) {
-          if (p.full_name && !existingNames.has(p.full_name.toLowerCase())) {
+        for (const p of profiles as any[]) {
+          const profName = String(p?.full_name || "").trim();
+          if (profName && !existingNames.has(profName.toLowerCase())) {
             newItems.push({
               id: `w-profile-${p.id}`,
-              employee_id: `STF-${p.id.slice(0, 4)}`,
-              full_name: p.full_name,
-              department: p.role?.includes("tech") ? "Workshop & Engineering" : "Administration & HR",
-              designation: p.role || "Specialist",
+              employee_id: `STF-${String(p.id || "").slice(0, 4)}`,
+              full_name: profName,
+              department: p.department || (String(p.role || "").includes("tech") ? "Workshop & Engineering" : "Administration & HR"),
+              designation: p.position || p.role || "Specialist",
               employment_type: "permanent",
               phone: "",
               email: p.email || "",
@@ -857,7 +859,7 @@ export function FinancePayroll() {
               payment_method: "bank",
               status: "active",
             });
-            existingNames.add(p.full_name.toLowerCase());
+            existingNames.add(profName.toLowerCase());
             count++;
           }
         }
@@ -987,11 +989,14 @@ export function FinancePayroll() {
 
   // Filtered Workers
   const filteredWorkers = useMemo(() => {
+    const q = String(workerSearch || "").toLowerCase();
     return workers.filter((w) => {
+      if (!w) return false;
       const matchSearch =
-        w.full_name.toLowerCase().includes(workerSearch.toLowerCase()) ||
-        w.employee_id.toLowerCase().includes(workerSearch.toLowerCase()) ||
-        w.designation.toLowerCase().includes(workerSearch.toLowerCase());
+        q === "" ||
+        String(w.full_name || "").toLowerCase().includes(q) ||
+        String(w.employee_id || "").toLowerCase().includes(q) ||
+        String(w.designation || "").toLowerCase().includes(q);
       const matchDept = workerDeptFilter === "all" || w.department === workerDeptFilter;
       return matchSearch && matchDept;
     });

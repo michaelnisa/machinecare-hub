@@ -716,11 +716,14 @@ export function DailyBudgetLedger({
 
   // Filter entries
   const filteredEntries = useMemo(() => {
+    const q = String(searchTerm || "").toLowerCase();
     return entries.filter((e) => {
+      if (!e) return false;
       const matchSearch =
-        e.description.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        e.truck_no.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        e.received_by.toLowerCase().includes(searchTerm.toLowerCase());
+        q === "" ||
+        String(e.description || "").toLowerCase().includes(q) ||
+        String(e.truck_no || "").toLowerCase().includes(q) ||
+        String(e.received_by || "").toLowerCase().includes(q);
       const matchCategory =
         categoryFilter === "all" || e.category === categoryFilter;
       return matchSearch && matchCategory;

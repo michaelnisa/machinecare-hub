@@ -397,14 +397,22 @@ export async function getSmartSpares(
     return catalog;
   }
 
-  const query = vehicleModelOrMake.toLowerCase().trim();
+  const query = String(vehicleModelOrMake || "").toLowerCase().trim();
   return catalog.filter((p) => {
+    const makes = Array.isArray(p?.compatible_makes) ? p.compatible_makes : [];
+    const models = Array.isArray(p?.compatible_models) ? p.compatible_models : [];
     // Universal parts match everything
-    if (p.compatible_makes.some((m) => m.toLowerCase().includes("universal"))) {
+    if (makes.some((m) => String(m || "").toLowerCase().includes("universal"))) {
       return true;
     }
-    const matchesMake = p.compatible_makes.some((m) => query.includes(m.toLowerCase()) || m.toLowerCase().includes(query));
-    const matchesModel = p.compatible_models.some((mod) => query.includes(mod.toLowerCase()) || mod.toLowerCase().includes(query));
+    const matchesMake = makes.some((m) => {
+      const lm = String(m || "").toLowerCase();
+      return Boolean(lm) && (query.includes(lm) || lm.includes(query));
+    });
+    const matchesModel = models.some((mod) => {
+      const lmod = String(mod || "").toLowerCase();
+      return Boolean(lmod) && (query.includes(lmod) || lmod.includes(query));
+    });
     return matchesMake || matchesModel;
   });
 }

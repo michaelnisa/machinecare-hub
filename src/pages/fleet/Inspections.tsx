@@ -240,12 +240,12 @@ export default function Inspections() {
       if (complaintSubsystemFilter !== "all" && c.subsystem !== complaintSubsystemFilter) return false;
       if (complaintStatusFilter !== "all" && c.status !== complaintStatusFilter) return false;
       if (complaintVehicleFilter !== "all" && c.machine_id !== complaintVehicleFilter) return false;
-      if (complaintSearch.trim() !== "") {
-        const q = complaintSearch.toLowerCase().trim();
-        const matchesTitle = c.title.toLowerCase().includes(q);
-        const matchesDesc = c.description.toLowerCase().includes(q);
-        const matchesPlate = c.vehicle_plate.toLowerCase().includes(q);
-        const matchesReporter = c.reporter_name.toLowerCase().includes(q);
+      if (String(complaintSearch || "").trim() !== "") {
+        const q = String(complaintSearch || "").toLowerCase().trim();
+        const matchesTitle = String(c?.title || "").toLowerCase().includes(q);
+        const matchesDesc = String(c?.description || "").toLowerCase().includes(q);
+        const matchesPlate = String(c?.vehicle_plate || "").toLowerCase().includes(q);
+        const matchesReporter = String(c?.reporter_name || "").toLowerCase().includes(q);
         if (!matchesTitle && !matchesDesc && !matchesPlate && !matchesReporter) return false;
       }
       return true;

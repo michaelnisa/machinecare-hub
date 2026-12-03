@@ -266,12 +266,12 @@ export default function FinanceExpenses() {
         return false;
       }
 
-      if (search.trim()) {
-        const q = search.toLowerCase();
-        const matchTitle = e.title.toLowerCase().includes(q);
-        const matchVoucher = e.voucherNumber.toLowerCase().includes(q);
-        const matchPayee = e.payee.toLowerCase().includes(q);
-        const matchMachine = e.machineName.toLowerCase().includes(q);
+      if (String(search || "").trim()) {
+        const q = String(search || "").toLowerCase();
+        const matchTitle = String(e?.title || "").toLowerCase().includes(q);
+        const matchVoucher = String(e?.voucherNumber || "").toLowerCase().includes(q);
+        const matchPayee = String(e?.payee || "").toLowerCase().includes(q);
+        const matchMachine = String(e?.machineName || "").toLowerCase().includes(q);
         if (!matchTitle && !matchVoucher && !matchPayee && !matchMachine) return false;
       }
 
