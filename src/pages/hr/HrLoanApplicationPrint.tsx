@@ -1,7 +1,7 @@
-import React, { useRef } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { useAuth } from "@/contexts/AuthContext";
-import { getStaffLoans, type StaffLoanRecord } from "@/services/hrService";
+import { syncHrDataFromCloud, getStaffLoans, type StaffLoanRecord } from "@/services/hrService";
 import { Button } from "@/components/ui/button";
 import { Printer, ArrowLeft, CheckCircle2 } from "lucide-react";
 import { formatMoney } from "@/lib/format";
@@ -12,6 +12,18 @@ export default function HrLoanApplicationPrint() {
   const { organisation, user, profile } = useAuth();
   const orgId = organisation?.id || profile?.organisation_id || "";
   const sheetRef = useRef<HTMLDivElement>(null);
+  const [, setSyncTick] = useState(0);
+
+  useEffect(() => {
+    if (!orgId) return;
+    let cancelled = false;
+    void syncHrDataFromCloud(orgId).then(() => {
+      if (!cancelled) setSyncTick((t) => t + 1);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [orgId]);
 
   const loans = getStaffLoans(orgId);
   const loan: StaffLoanRecord | undefined = loans.find(

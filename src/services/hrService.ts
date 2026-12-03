@@ -936,14 +936,19 @@ export async function syncHrDataFromCloud(orgId: string): Promise<boolean> {
       { type: "staff_loan", key: `mc_hr_loans_${orgId}`, localGetter: () => getStaffLoans(orgId) },
     ];
 
+    const seededKey = `mc_hr_cloud_seeded_${orgId}`;
+    const alreadySyncedBefore = localStorage.getItem(seededKey) === "1";
     const toMigrate: { organisation_id: string; entity_type: HrEntityType; record_id: string; payload: any; updated_at: string }[] = [];
 
     for (const entry of storageMap) {
       const cloudList = grouped[entry.type];
       if (cloudList.length > 0) {
         localStorage.setItem(entry.key, JSON.stringify(cloudList));
+      } else if (alreadySyncedBefore) {
+        // Cloud is authoritative after initial migration so deletions propagate live across GM & HR
+        localStorage.setItem(entry.key, JSON.stringify([]));
       } else {
-        // Cloud has 0 rows for this entity type — if local browser already has real records (e.g. entered by GM), backfill to cloud
+        // First-time sync on a browser that may have legacy local records (e.g. GM's browser) — backfill once to cloud
         const localList = entry.localGetter();
         const isLogistix = isLogistixwareOrg(orgId);
         const nonMockLocal = localList.filter((item: any) => {
@@ -974,6 +979,7 @@ export async function syncHrDataFromCloud(orgId: string): Promise<boolean> {
         .from("hr_records")
         .upsert(toMigrate, { onConflict: "organisation_id,entity_type,record_id" });
     }
+    localStorage.setItem(seededKey, "1");
 
     notifyHrUpdated();
     return true;

@@ -783,7 +783,7 @@ export default function Trips() {
 
                       <td className="px-5 py-3">
                         <span className={`rounded-md px-2 py-0.5 text-xs font-medium capitalize ${STATUS_CLASS[t.status]}`}>
-                          {t.status.replace("_", " ")}
+                          {String(t?.status || "scheduled").replace(/_/g, " ")}
                         </span>
                       </td>
 
@@ -2600,7 +2600,7 @@ function TripDetailDialog({
               <Route className="h-5 w-5 text-primary" /> Trip Dossier
             </DialogTitle>
             <span className={`rounded-md px-2.5 py-0.5 text-xs font-semibold capitalize ${STATUS_CLASS[trip.status]}`}>
-              {trip.status.replace("_", " ")}
+              {String(trip?.status || "scheduled").replace(/_/g, " ")}
             </span>
           </div>
         </DialogHeader>
@@ -3652,7 +3652,7 @@ export function SafariFloatSurrenderDialog({
                         <div className="flex items-center gap-1.5 flex-wrap">
                           <span className="font-semibold text-foreground">{r.title}</span>
                           <Badge variant="outline" className="text-[9px] px-1 py-0 capitalize">
-                            {r.category.replace("_", " ")}
+                            {String(r?.category || "other").replace(/_/g, " ")}
                           </Badge>
                           {r.receipt_no && (
                             <span className="text-[10px] font-mono bg-muted px-1 py-0.5 rounded text-muted-foreground">
@@ -3836,7 +3836,7 @@ export function SafariFloatSurrenderDialog({
                     Driver: <span className="font-bold">{driver?.full_name || "Assigned Driver"}</span>
                   </div>
                   <div className="text-slate-600 mt-0.5">
-                    Disbursed Via: <span className="capitalize">{paymentMethod.replace("_", " ")}</span>
+                    Disbursed Via: <span className="capitalize">{String(paymentMethod || "cash").replace(/_/g, " ")}</span>
                     {paymentRef && <span className="font-mono text-[11px]"> ({paymentRef})</span>}
                   </div>
                   <div className="text-slate-600 mt-0.5 font-mono">
@@ -3873,7 +3873,7 @@ export function SafariFloatSurrenderDialog({
                         <tr key={r.id || idx}>
                           <td className="p-2 text-center text-slate-400 font-mono text-[11px]">{idx + 1}</td>
                           <td className="p-2 font-medium text-slate-900">{r.title}</td>
-                          <td className="p-2 capitalize text-slate-600 text-[11px]">{r.category.replace("_", " ")}</td>
+                          <td className="p-2 capitalize text-slate-600 text-[11px]">{String(r?.category || "other").replace(/_/g, " ")}</td>
                           <td className="p-2 font-mono text-slate-600 text-[11px]">{r.receipt_no || "—"}</td>
                           <td className="p-2 text-right font-mono font-semibold text-slate-900">
                             {formatMoney(r.amount, r.currency)}

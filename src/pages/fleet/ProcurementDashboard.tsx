@@ -360,7 +360,7 @@ export default function ProcurementDashboard() {
                           TZS {req.amount.toLocaleString()}
                         </td>
                         <td className="py-3 capitalize text-muted-foreground">
-                          {req.current_stage.replace("_", " ")}
+                          {String(req?.current_stage || "pending").replace(/_/g, " ")}
                         </td>
                         <td className="py-3 text-right">
                           <span

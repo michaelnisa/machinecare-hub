@@ -1,7 +1,9 @@
-import React, { useRef } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { useAuth } from "@/contexts/AuthContext";
+import { supabase } from "@/integrations/supabase/client";
 import {
+  syncHrDataFromCloud,
   getHrEmployees,
   getLeaveBalances,
   getStaffLoans,
@@ -19,29 +21,92 @@ export default function HrEmployeeProfilePrint() {
   const { organisation, user, profile } = useAuth();
   const orgId = organisation?.id || profile?.organisation_id || "";
   const sheetRef = useRef<HTMLDivElement>(null);
+  const [, setSyncTick] = useState(0);
+  const [driverFallback, setDriverFallback] = useState<HrEmployee | undefined>(undefined);
+
+  useEffect(() => {
+    if (!orgId) return;
+    let cancelled = false;
+    void syncHrDataFromCloud(orgId).then(() => {
+      if (!cancelled) setSyncTick((t) => t + 1);
+    });
+    if (id && id.startsWith("drv-")) {
+      const driverUuid = id.slice(4);
+      supabase
+        .from("drivers")
+        .select("id, full_name, phone, email, status, notes, created_at")
+        .eq("id", driverUuid)
+        .maybeSingle()
+        .then(({ data: raw }: any) => {
+          if (cancelled || !raw) return;
+          let meta: Record<string, any> = {};
+          if (raw.notes && typeof raw.notes === "string" && raw.notes.trim().startsWith("{")) {
+            try {
+              meta = JSON.parse(raw.notes);
+            } catch {
+              // ignore non-JSON notes
+            }
+          }
+          setDriverFallback({
+            id: `drv-${raw.id}`,
+            organisation_id: orgId,
+            employee_id: String(meta.driver_code || `DRV-${String(raw.id).slice(0, 4).toUpperCase()}`),
+            full_name: String(raw.full_name || "Driver").trim(),
+            department: "Fleet Operations",
+            designation: meta.assigned_vehicle ? `Heavy Commercial Driver (${meta.assigned_vehicle})` : "Heavy Commercial Driver",
+            employment_type: "permanent",
+            location: "Dar-es-salaam",
+            phone: String(raw.phone || "—"),
+            email: raw.email || undefined,
+            nida_number: meta.nida_number || undefined,
+            residential_address: String(meta.residential_address || "Registered in Fleet Driver KYC"),
+            date_of_joining: String(raw.created_at || new Date().toISOString()).slice(0, 10),
+            base_salary_tzs: 0,
+            payment_method: "bank",
+            status: raw.status === "active" ? "active" : "suspended",
+            next_of_kin_1: {
+              name: String(meta.next_of_kin_name || ""),
+              relation: String(meta.next_of_kin_relation || "Next of Kin"),
+              phone: String(meta.next_of_kin_phone || ""),
+              address: String(meta.next_of_kin_address || ""),
+              nida: meta.next_of_kin_nida || undefined,
+              photo_url: meta.next_of_kin_photo_url || undefined,
+            },
+            is_driver: true,
+            driver_id: raw.id,
+            created_at: raw.created_at || new Date().toISOString(),
+          });
+        })
+        .catch(() => {});
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [orgId, id]);
 
   const employees = getHrEmployees(orgId);
-  const emp: HrEmployee | undefined = employees.find(
-    (e) =>
-      e.id === id ||
-      e.employee_id === id ||
-      e.employee_id?.toLowerCase() === id?.toLowerCase(),
-  );
+  const emp: HrEmployee | undefined =
+    employees.find(
+      (e) =>
+        e?.id === id ||
+        e?.employee_id === id ||
+        (e?.employee_id && id && String(e.employee_id).toLowerCase() === String(id).toLowerCase()),
+    ) || driverFallback;
 
   const leaveBalance = emp
     ? getLeaveBalances(orgId).find(
         (b) =>
-          b.employee_id === emp.employee_id ||
-          b.employee_name.toLowerCase() === emp.full_name.toLowerCase(),
+          b?.employee_id === emp.employee_id ||
+          String(b?.employee_name || "").toLowerCase() === String(emp.full_name || "").toLowerCase(),
       )
     : undefined;
 
   const activeLoans = emp
     ? getStaffLoans(orgId).filter(
         (l) =>
-          (l.employee_id === emp.employee_id ||
-            l.employee_name.toLowerCase() === emp.full_name.toLowerCase()) &&
-          l.status === "approved_active",
+          (l?.employee_id === emp.employee_id ||
+            String(l?.employee_name || "").toLowerCase() === String(emp.full_name || "").toLowerCase()) &&
+          l?.status === "approved_active",
       )
     : [];
 
@@ -104,7 +169,7 @@ export default function HrEmployeeProfilePrint() {
                 ID: {emp.employee_id}
               </span>
               <div className="text-[11px] uppercase font-bold text-emerald-700">
-                Status: {emp.status.replace("_", " ")}
+                Status: {String(emp?.status || "active").replace(/_/g, " ")}
               </div>
               <div className="text-[10px] text-slate-500">
                 Printed: {formatDate(new Date())}
@@ -205,7 +270,7 @@ export default function HrEmployeeProfilePrint() {
             </div>
             <div className="p-2.5 rounded border border-slate-300 bg-slate-50">
               <span className="text-[10px] uppercase text-slate-500 block">Payment Method</span>
-              <strong className="text-sm capitalize text-slate-900">{emp.payment_method.replace("_", " ")}</strong>
+              <strong className="text-sm capitalize text-slate-900">{String(emp?.payment_method || "bank").replace(/_/g, " ")}</strong>
             </div>
             <div className="p-2.5 rounded border border-slate-300 bg-slate-50">
               <span className="text-[10px] uppercase text-slate-500 block">Account / Mobile No.</span>

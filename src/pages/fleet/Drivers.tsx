@@ -126,7 +126,8 @@ const EMPTY_FORM = {
 
 export default function Drivers() {
   const { profile } = useAuth();
-  const { isManager, canWrite } = useUserRole();
+  const { isManager, isHr, canWrite } = useUserRole();
+  const canDeleteDriver = isManager || isHr;
   const { t } = useI18n();
   const [loading, setLoading] = useState(true);
   const [drivers, setDrivers] = useState<Driver[]>([]);
@@ -327,14 +328,50 @@ export default function Drivers() {
 
   useEffect(() => {
     load();
+    const orgId = profile?.organisation_id;
     // Auto-sync live drivers from Trakzee telematics on page mount
-    if (profile?.organisation_id) {
-      syncTrakzeeDrivers(profile.organisation_id).then((res) => {
+    if (orgId) {
+      syncTrakzeeDrivers(orgId).then((res) => {
         if (res.success && res.drivers_imported > 0) {
           load();
         }
       }).catch(() => {});
     }
+
+    let channel: any = null;
+    if (orgId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(orgId)) {
+      try {
+        channel = supabase
+          .channel(`fleet-drivers-live-${orgId}`)
+          .on(
+            "postgres_changes",
+            {
+              event: "*",
+              schema: "public",
+              table: "drivers",
+              filter: `organisation_id=eq.${orgId}`,
+            },
+            () => {
+              void load();
+            },
+          )
+          .subscribe();
+      } catch {
+        // Non-fatal if realtime is unavailable
+      }
+    }
+
+    const handleFocus = () => {
+      void load();
+    };
+    window.addEventListener("focus", handleFocus);
+
+    return () => {
+      window.removeEventListener("focus", handleFocus);
+      if (channel) {
+        supabase.removeChannel(channel);
+      }
+    };
   }, [profile]);
 
   const filtered = useMemo(() => {
@@ -650,7 +687,7 @@ export default function Drivers() {
                   </Button>
                 )}
 
-                {isManager && (
+                {canDeleteDriver && (
                   <Button
                     variant="ghost"
                     size="icon"
@@ -785,7 +822,7 @@ export default function Drivers() {
                             <Pencil className="h-4 w-4" />
                           </Button>
                         )}
-                        {isManager && (
+                        {canDeleteDriver && (
                           <Button
                             variant="ghost"
                             size="icon"

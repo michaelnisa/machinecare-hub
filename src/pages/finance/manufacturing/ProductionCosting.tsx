@@ -327,7 +327,7 @@ export default function ProductionCosting() {
                     </td>
                     <td className="py-3 px-3.5 text-center">
                       <Badge variant="outline" className="capitalize text-[10px] py-0 px-1.5">
-                        {r.status.replace("_", " ")}
+                        {String(r?.status || "active").replace(/_/g, " ")}
                       </Badge>
                     </td>
                   </tr>

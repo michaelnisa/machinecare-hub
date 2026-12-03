@@ -90,7 +90,7 @@ import {
 function getNextSequenceCode(prefix: string, existingCodes: string[], pad = 3): string {
   let maxNum = 0;
   for (const code of existingCodes) {
-    if (!code.startsWith(prefix)) continue;
+    if (!code || typeof code !== "string" || !code.startsWith(prefix)) continue;
     const num = Number(code.slice(prefix.length));
     if (!Number.isNaN(num) && num > maxNum) maxNum = num;
   }
@@ -635,7 +635,10 @@ export default function HrDashboard() {
             photo_url: nok2PhotoUrl,
           }
         : undefined,
-      is_driver: employeeForm.department === "Fleet Operations" && String(employeeForm.designation || "").toLowerCase().includes("driver"),
+      is_driver:
+        Boolean(editingEmployee?.is_driver || editingEmployee?.driver_id) ||
+        (employeeForm.department === "Fleet Operations" && String(employeeForm.designation || "").toLowerCase().includes("driver")),
+      ...(editingEmployee?.driver_id ? { driver_id: editingEmployee.driver_id } : {}),
       created_at: editingEmployee?.created_at || new Date().toISOString(),
     };
 
@@ -977,7 +980,7 @@ export default function HrDashboard() {
         final_decision: "Approved",
         ceo_comments:
           prb.section_5_ceo_approval.ceo_comments &&
-          !prb.section_5_ceo_approval.ceo_comments.startsWith("Awaiting")
+          !String(prb.section_5_ceo_approval?.ceo_comments || "").startsWith("Awaiting")
             ? prb.section_5_ceo_approval.ceo_comments
             : "Approved by Management. Permanent appointment confirmed.",
         ceo_signature: reviewerName,
@@ -1071,7 +1074,7 @@ export default function HrDashboard() {
       }))
       .sort((a, b) => b.count - a.count);
 
-    const pendingLeaves = leaveApplications.filter((a) => a.status.startsWith("pending"));
+    const pendingLeaves = leaveApplications.filter((a) => String(a?.status || "").startsWith("pending"));
     const pendingLoans = loans.filter((l) => l.status === "pending_approval");
     const pendingProbations = probations.filter(
       (p) => p.status === "under_review" || p.section_5_ceo_approval?.final_decision === "Pending",
@@ -1234,7 +1237,7 @@ export default function HrDashboard() {
             {leaveApplications.filter((a) => a.status === "approved").length}
           </div>
           <p className="text-[11px] text-muted-foreground mt-0.5">
-            {leaveApplications.filter((a) => a.status.startsWith("pending")).length} pending review
+            {leaveApplications.filter((a) => String(a?.status || "").startsWith("pending")).length} pending review
           </p>
         </div>
 
@@ -1775,7 +1778,7 @@ export default function HrDashboard() {
                               : "bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-500/30 capitalize font-medium"
                           }
                         >
-                          {emp.status.replace("_", " ")}
+                          {String(emp?.status || "active").replace(/_/g, " ")}
                         </Badge>
                       </td>
                       <td className="py-3.5 px-4 text-right" onClick={(e) => e.stopPropagation()}>
@@ -3581,7 +3584,7 @@ export default function HrDashboard() {
                   <DialogTitle className="flex items-center gap-2 flex-wrap">
                     <span>{viewEmployee.full_name}</span>
                     <Badge variant="outline" className="capitalize text-[10px]">
-                      {viewEmployee.status.replace("_", " ")}
+                      {String(viewEmployee?.status || "active").replace(/_/g, " ")}
                     </Badge>
                   </DialogTitle>
                   <DialogDescription>
@@ -3628,7 +3631,7 @@ export default function HrDashboard() {
                   <div className="col-span-2 grid grid-cols-2 gap-2 pt-2 border-t">
                     <div>
                       <span className="text-muted-foreground text-[11px] block">Payment Method:</span>
-                      <div className="font-medium capitalize">{viewEmployee.payment_method.replace("_", " ")}</div>
+                      <div className="font-medium capitalize">{String(viewEmployee?.payment_method || "bank").replace(/_/g, " ")}</div>
                     </div>
                     <div>
                       <span className="text-muted-foreground text-[11px] block">Account / Number:</span>
@@ -3796,9 +3799,17 @@ export default function HrDashboard() {
         title={`Remove ${deleteTarget?.full_name || "Employee"}?`}
         description="This removes the employee from the HR Staff Register and clears their statutory leave balance row."
         confirmLabel="Remove Employee"
-        onConfirm={() => {
+        onConfirm={async () => {
           if (!deleteTarget) return;
           deleteHrEmployee(orgId, deleteTarget.id);
+          if (deleteTarget.driver_id && orgId) {
+            try {
+              await supabase.from("drivers").update({ status: "deleted" }).eq("id", deleteTarget.driver_id);
+              liveDriversRef.current = liveDriversRef.current.filter((d) => d.driver_id !== deleteTarget.driver_id);
+            } catch {
+              // ignore driver soft-delete notice
+            }
+          }
           loadData();
           toast.success("Employee removed from HR directory");
         }}

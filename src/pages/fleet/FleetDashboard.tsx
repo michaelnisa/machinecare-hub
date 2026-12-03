@@ -243,7 +243,9 @@ export default function FleetDashboard() {
           .select("id", { count: "exact", head: true })
           .not("category", "in", '("Vehicle","Trailer")');
         setWorkshopPlantCount(count || 0);
-      } catch (_e) {}
+      } catch {
+        // non-fatal workshop plant count fallback
+      }
     }
 
     setLoading(false);
@@ -556,7 +558,9 @@ export default function FleetDashboard() {
         try {
           const parsed = JSON.parse((t as any).cargo_description);
           if (parsed.safari_float) sf = parsed.safari_float;
-        } catch (_e) {}
+        } catch {
+          // ignore non-JSON cargo description
+        }
       }
       if (sf && !sf.surrendered) {
         pendingSurrenderCount++;
@@ -1183,7 +1187,7 @@ export default function FleetDashboard() {
               {expiringWithin30.slice(0, 6).map((r) => (
                 <div key={r.key} className="flex items-center justify-between rounded-lg border border-border px-3 py-2 text-sm">
                   <div>
-                    <div className="font-medium capitalize">{r.typeLabel.replace("_", " ")}</div>
+                    <div className="font-medium capitalize">{String(r?.typeLabel || "document").replace(/_/g, " ")}</div>
                     <div className="text-xs text-muted-foreground">{r.holderLabel}</div>
                   </div>
                   <div className="flex items-center gap-2">

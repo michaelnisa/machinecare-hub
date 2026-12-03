@@ -1237,7 +1237,7 @@ export default function FleetApprovals() {
                 <div>
                   <p className="text-[11px] text-muted-foreground">Current Status</p>
                   <span className="capitalize font-semibold text-primary">
-                    {selectedRequest.status.replace(/_/g, " ")}
+                    {String(selectedRequest?.status || "pending").replace(/_/g, " ")}
                   </span>
                 </div>
               </div>

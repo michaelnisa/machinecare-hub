@@ -367,7 +367,7 @@ export function ExecutiveReportDocument({
                           : "bg-rose-500/10 text-rose-700 dark:text-rose-400 border border-rose-500/20"
                       }`}
                     >
-                      {w.status.replace("_", " ")}
+                      {String(w?.status || "active").replace(/_/g, " ")}
                     </span>
                   </td>
                 </tr>

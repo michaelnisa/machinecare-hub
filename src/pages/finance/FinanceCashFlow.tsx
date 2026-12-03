@@ -428,7 +428,7 @@ export default function FinanceCashFlow() {
                         {m.counterparty}
                       </td>
                       <td className="py-3 px-4 text-xs uppercase text-muted-foreground whitespace-nowrap">
-                        {m.paymentMethod.replace(/_/g, " ")}
+                        {String(m?.paymentMethod || "cash").replace(/_/g, " ")}
                       </td>
                       <td
                         className={`py-3 px-4 text-right font-bold whitespace-nowrap ${

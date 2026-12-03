@@ -361,8 +361,8 @@ export function FinancePayroll() {
   // Statutory Remittance Modal
   const [statutoryModalOpen, setStatutoryModalOpen] = useState(false);
 
-  // Load month-specific deductions from localStorage
-  useEffect(() => {
+  // Load month-specific deductions from localStorage (re-hydrates on cloud sync too)
+  const loadDeductionsFromCache = () => {
     const key = `mc_payroll_deductions_${orgId || "default"}_${selectedYear}_${selectedMonth}`;
     try {
       const raw = localStorage.getItem(key);
@@ -374,12 +374,18 @@ export function FinancePayroll() {
     } catch {
       setPayrollDeductions({});
     }
+  };
+
+  useEffect(() => {
+    loadDeductionsFromCache();
   }, [orgId, selectedYear, selectedMonth]);
 
   // Load Workers
   const loadWorkers = async () => {
     setLoadingWorkers(true);
     const storageKey = `mc_staff_workers_${orgId || "default"}`;
+    const seededKey = `mc_payroll_workers_seeded_${orgId || "default"}`;
+    const isUuidOrg = Boolean(orgId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(orgId));
     try {
       if (orgId) {
         const { data, error } = await supabase
@@ -388,34 +394,46 @@ export function FinancePayroll() {
           .eq("organisation_id", orgId)
           .order("full_name");
 
-        if (!error && data && data.length > 0) {
-          const mapped: StaffWorker[] = data.map((d: any) => ({
-            id: d.id,
-            organisation_id: d.organisation_id,
-            employee_id: d.employee_id || `EMP-${d.id.slice(0, 4)}`,
-            full_name: d.full_name,
-            department: d.department || "Fleet Operations",
-            designation: d.designation || "Staff",
-            employment_type: d.employment_type || "permanent",
-            phone: d.phone || "",
-            email: d.email || "",
-            national_id: d.national_id || "",
-            base_salary_tzs: Number(d.base_salary_tzs || 0),
-            base_salary_usd: Number(d.base_salary_usd || 0),
-            overtime_rate_tzs: Number(d.overtime_rate_tzs || 0),
-            daily_posho_tzs: Number(d.daily_posho_tzs || 0),
-            payment_method: d.payment_method || "bank",
-            bank_name: d.bank_name || "",
-            bank_account_no: d.bank_account_no || "",
-            mobile_money_number: d.mobile_money_number || "",
-            status: d.status || "active",
-            notes: d.notes || "",
-            created_at: d.created_at,
-          }));
-          setWorkers(mapped);
-          localStorage.setItem(storageKey, JSON.stringify(mapped));
-          setLoadingWorkers(false);
-          return;
+        if (!error && Array.isArray(data)) {
+          if (data.length > 0) {
+            const mapped: StaffWorker[] = data.map((d: any) => ({
+              id: d.id,
+              organisation_id: d.organisation_id,
+              employee_id: d.employee_id || `EMP-${String(d.id || "").slice(0, 4)}`,
+              full_name: d.full_name || "Staff Member",
+              department: d.department || "Fleet Operations",
+              designation: d.designation || "Staff",
+              employment_type: d.employment_type || "permanent",
+              phone: d.phone || "",
+              email: d.email || "",
+              national_id: d.national_id || "",
+              base_salary_tzs: Number(d.base_salary_tzs || 0),
+              base_salary_usd: Number(d.base_salary_usd || 0),
+              overtime_rate_tzs: Number(d.overtime_rate_tzs || 0),
+              daily_posho_tzs: Number(d.daily_posho_tzs || 0),
+              payment_method: d.payment_method || "bank",
+              bank_name: d.bank_name || "",
+              bank_account_no: d.bank_account_no || "",
+              mobile_money_number: d.mobile_money_number || "",
+              status: d.status || "active",
+              notes: d.notes || "",
+              created_at: d.created_at,
+            }));
+            setWorkers(mapped);
+            localStorage.setItem(storageKey, JSON.stringify(mapped));
+            localStorage.setItem(seededKey, "1");
+            setLoadingWorkers(false);
+            return;
+          }
+
+          // Once cloud has been initialized for this org, an empty cloud list is authoritative
+          // (so deleting the last worker propagates live instead of resurrecting stale local cache).
+          if (isUuidOrg && localStorage.getItem(seededKey) === "1") {
+            setWorkers([]);
+            localStorage.setItem(storageKey, JSON.stringify([]));
+            setLoadingWorkers(false);
+            return;
+          }
         }
       }
 
@@ -436,8 +454,7 @@ export function FinancePayroll() {
             // Auto-migrate pre-existing local workers to Supabase once so GM, HR, and Finance share identical payroll rosters
             const migratedKey = `mc_migrated_staff_workers_${orgId}`;
             if (
-              orgId &&
-              /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(orgId) &&
+              isUuidOrg &&
               finalWorkers.length > 0 &&
               !sessionStorage.getItem(migratedKey)
             ) {
@@ -469,11 +486,19 @@ export function FinancePayroll() {
                 (supabase as any)
                   .from("staff_workers")
                   .insert(rowsToSeed)
-                  .then(() => {})
+                  .then(({ error: seedErr }: any) => {
+                    if (!seedErr) {
+                      localStorage.setItem(seededKey, "1");
+                    } else {
+                      sessionStorage.removeItem(migratedKey);
+                    }
+                  })
                   .catch(() => {
                     sessionStorage.removeItem(migratedKey);
                   });
               }
+            } else if (isUuidOrg && finalWorkers.length === 0) {
+              localStorage.setItem(seededKey, "1");
             }
           } else {
             setWorkers([]);
@@ -484,6 +509,7 @@ export function FinancePayroll() {
       } else if (isLogistix) {
         setWorkers([]);
         localStorage.setItem(storageKey, JSON.stringify([]));
+        if (isUuidOrg) localStorage.setItem(seededKey, "1");
       } else {
         setWorkers(DEFAULT_SAMPLE_WORKERS);
         localStorage.setItem(storageKey, JSON.stringify(DEFAULT_SAMPLE_WORKERS));
@@ -508,6 +534,8 @@ export function FinancePayroll() {
   // Load Overtime Logs
   const loadOvertime = async () => {
     const storageKey = `mc_staff_overtime_${orgId || "default"}`;
+    const seededKey = `mc_payroll_overtime_seeded_${orgId || "default"}`;
+    const isUuidOrg = Boolean(orgId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(orgId));
     const isLogistix = isLogistixwareAccount(organisation) || (orgId && orgId.toLowerCase().includes("logistix"));
     try {
       if (orgId) {
@@ -517,28 +545,37 @@ export function FinancePayroll() {
           .eq("organisation_id", orgId)
           .order("log_date", { ascending: false });
 
-        if (!error && data && data.length > 0) {
-          const mapped: OvertimeLog[] = data.map((d: any) => ({
-            id: d.id,
-            organisation_id: d.organisation_id,
-            worker_id: d.worker_id,
-            worker_name: d.worker?.full_name || "Unknown Worker",
-            department: d.worker?.department || "Operations",
-            log_date: d.log_date,
-            normal_hours: Number(d.normal_hours || 8),
-            overtime_hours: Number(d.overtime_hours || 0),
-            hourly_rate_tzs: Number(d.hourly_rate_tzs || 0),
-            multiplier: 1.5,
-            overtime_amount_tzs: Number(d.overtime_amount_tzs || 0),
-            truck_no: d.truck_no || "--",
-            job_reference: d.job_reference || "",
-            reason: d.reason || "",
-            status: d.status || "pending",
-            notes: d.notes || "",
-          }));
-          setOvertimeLogs(mapped);
-          localStorage.setItem(storageKey, JSON.stringify(mapped));
-          return;
+        if (!error && Array.isArray(data)) {
+          if (data.length > 0) {
+            const mapped: OvertimeLog[] = data.map((d: any) => ({
+              id: d.id,
+              organisation_id: d.organisation_id,
+              worker_id: d.worker_id,
+              worker_name: d.worker?.full_name || "Unknown Worker",
+              department: d.worker?.department || "Operations",
+              log_date: d.log_date || new Date().toISOString().slice(0, 10),
+              normal_hours: Number(d.normal_hours || 8),
+              overtime_hours: Number(d.overtime_hours || 0),
+              hourly_rate_tzs: Number(d.hourly_rate_tzs || 0),
+              multiplier: 1.5,
+              overtime_amount_tzs: Number(d.overtime_amount_tzs || 0),
+              truck_no: d.truck_no || "--",
+              job_reference: d.job_reference || "",
+              reason: d.reason || "",
+              status: d.status || "pending",
+              notes: d.notes || "",
+            }));
+            setOvertimeLogs(mapped);
+            localStorage.setItem(storageKey, JSON.stringify(mapped));
+            localStorage.setItem(seededKey, "1");
+            return;
+          }
+
+          if (isUuidOrg && localStorage.getItem(seededKey) === "1") {
+            setOvertimeLogs([]);
+            localStorage.setItem(storageKey, JSON.stringify([]));
+            return;
+          }
         }
       }
 
@@ -563,6 +600,7 @@ export function FinancePayroll() {
       } else if (isLogistix) {
         setOvertimeLogs([]);
         localStorage.setItem(storageKey, JSON.stringify([]));
+        if (isUuidOrg) localStorage.setItem(seededKey, "1");
       } else {
         setOvertimeLogs(DEFAULT_SAMPLE_OVERTIME);
         localStorage.setItem(storageKey, JSON.stringify(DEFAULT_SAMPLE_OVERTIME));
@@ -582,8 +620,59 @@ export function FinancePayroll() {
   };
 
   useEffect(() => {
-    loadWorkers();
-    loadOvertime();
+    void loadWorkers();
+    void loadOvertime();
+
+    const handleSync = () => {
+      void loadWorkers();
+      void loadOvertime();
+      loadDeductionsFromCache();
+    };
+    window.addEventListener("mc_org_data_synced", handleSync);
+    window.addEventListener("focus", handleSync);
+
+    let channel: any = null;
+    if (orgId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(orgId)) {
+      try {
+        channel = supabase
+          .channel(`payroll-live-${orgId}`)
+          .on(
+            "postgres_changes",
+            {
+              event: "*",
+              schema: "public",
+              table: "staff_workers",
+              filter: `organisation_id=eq.${orgId}`,
+            },
+            () => {
+              void loadWorkers();
+            },
+          )
+          .on(
+            "postgres_changes",
+            {
+              event: "*",
+              schema: "public",
+              table: "staff_overtime_logs",
+              filter: `organisation_id=eq.${orgId}`,
+            },
+            () => {
+              void loadOvertime();
+            },
+          )
+          .subscribe();
+      } catch {
+        // Non-fatal if realtime is unavailable
+      }
+    }
+
+    return () => {
+      window.removeEventListener("mc_org_data_synced", handleSync);
+      window.removeEventListener("focus", handleSync);
+      if (channel) {
+        supabase.removeChannel(channel);
+      }
+    };
   }, [orgId]);
 
   // Handle Save Worker
@@ -636,6 +725,7 @@ export function FinancePayroll() {
       });
       setWorkers(updated);
       localStorage.setItem(storageKey, JSON.stringify(updated));
+      pushOrgSharedStoreKey(orgId, "staff_workers_cache", updated);
 
       if (orgId && !editingWorkerId.startsWith("w-")) {
         try {
@@ -733,6 +823,7 @@ export function FinancePayroll() {
       const updated = [...workers, newWorker];
       setWorkers(updated);
       localStorage.setItem(storageKey, JSON.stringify(updated));
+      pushOrgSharedStoreKey(orgId, "staff_workers_cache", updated);
       toast.success("New company worker registered");
     }
 
@@ -795,6 +886,7 @@ export function FinancePayroll() {
     const updated = workers.filter((w) => w.id !== id);
     setWorkers(updated);
     localStorage.setItem(storageKey, JSON.stringify(updated));
+    pushOrgSharedStoreKey(orgId, "staff_workers_cache", updated);
 
     if (orgId && !id.startsWith("w-")) {
       supabase.from("staff_workers" as any).delete().eq("id", id).catch(console.warn);
@@ -866,10 +958,64 @@ export function FinancePayroll() {
       }
 
       if (count > 0) {
-        const combined = [...workers, ...newItems];
+        let persistedItems = newItems;
+        if (orgId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(orgId)) {
+          try {
+            const insertPayload = newItems.map((item) => ({
+              organisation_id: orgId,
+              employee_id: item.employee_id,
+              full_name: item.full_name,
+              department: item.department,
+              designation: item.designation,
+              employment_type: item.employment_type,
+              phone: item.phone || null,
+              email: item.email || null,
+              base_salary_tzs: item.base_salary_tzs,
+              base_salary_usd: item.base_salary_usd,
+              overtime_rate_tzs: item.overtime_rate_tzs,
+              daily_posho_tzs: item.daily_posho_tzs,
+              payment_method: item.payment_method,
+              status: item.status,
+            }));
+            const { data: insertedRows, error: insertErr } = await (supabase as any)
+              .from("staff_workers")
+              .insert(insertPayload)
+              .select("*");
+            if (!insertErr && Array.isArray(insertedRows) && insertedRows.length > 0) {
+              persistedItems = insertedRows.map((d: any) => ({
+                id: d.id,
+                organisation_id: d.organisation_id,
+                employee_id: d.employee_id || `EMP-${String(d.id || "").slice(0, 4)}`,
+                full_name: d.full_name || "Staff Member",
+                department: d.department || "Fleet Operations",
+                designation: d.designation || "Staff",
+                employment_type: d.employment_type || "permanent",
+                phone: d.phone || "",
+                email: d.email || "",
+                national_id: d.national_id || "",
+                base_salary_tzs: Number(d.base_salary_tzs || 0),
+                base_salary_usd: Number(d.base_salary_usd || 0),
+                overtime_rate_tzs: Number(d.overtime_rate_tzs || 0),
+                daily_posho_tzs: Number(d.daily_posho_tzs || 0),
+                payment_method: d.payment_method || "bank",
+                bank_name: d.bank_name || "",
+                bank_account_no: d.bank_account_no || "",
+                mobile_money_number: d.mobile_money_number || "",
+                status: d.status || "active",
+                notes: d.notes || "",
+                created_at: d.created_at,
+              }));
+              localStorage.setItem(`mc_payroll_workers_seeded_${orgId}`, "1");
+            }
+          } catch (syncErr) {
+            console.warn("Imported crew cloud sync fallback:", syncErr);
+          }
+        }
+        const combined = [...workers, ...persistedItems];
         setWorkers(combined);
         const storageKey = `mc_staff_workers_${orgId || "default"}`;
         localStorage.setItem(storageKey, JSON.stringify(combined));
+        pushOrgSharedStoreKey(orgId, "staff_workers_cache", combined);
         toast.success(`Imported ${count} fleet personnel into Payroll Registry!`);
       } else {
         toast.info("All existing drivers and staff are already in the payroll registry.");
@@ -950,6 +1096,7 @@ export function FinancePayroll() {
     const updated = [newLog, ...overtimeLogs];
     setOvertimeLogs(updated);
     localStorage.setItem(storageKey, JSON.stringify(updated));
+    pushOrgSharedStoreKey(orgId, "staff_overtime_cache", updated);
     toast.success(`Overtime logged for ${worker.full_name}: TZS ${otAmount.toLocaleString()}`);
 
     setOtModalOpen(false);
@@ -976,6 +1123,7 @@ export function FinancePayroll() {
     });
     setOvertimeLogs(updated);
     localStorage.setItem(storageKey, JSON.stringify(updated));
+    pushOrgSharedStoreKey(orgId, "staff_overtime_cache", updated);
 
     if (orgId && !id.startsWith("ot-")) {
       supabase
@@ -1020,7 +1168,7 @@ export function FinancePayroll() {
       const workerOtLogs = overtimeLogs.filter((l) => {
         if (l.worker_id !== worker.id) return false;
         if (l.status !== "approved") return false;
-        const [y, m] = l.log_date.split("-").map(Number);
+        const [y, m] = String(l?.log_date || "").split("-").map(Number);
         return y === selectedYear && m === selectedMonth;
       });
 
@@ -1463,7 +1611,7 @@ export function FinancePayroll() {
                                 : "bg-muted text-muted-foreground"
                             )}
                           >
-                            {w.status.replace("_", " ")}
+                            {String(w?.status || "active").replace(/_/g, " ")}
                           </Badge>
                         </td>
                         <td className="py-2.5 px-2 text-center">

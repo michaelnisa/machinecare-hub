@@ -161,20 +161,22 @@ export async function syncAllOrgDataFromCloud(orgId: string): Promise<boolean> {
       }
     }
 
+    const seededKey = `mc_org_store_seeded_${orgId}`;
+    const alreadySyncedBefore = localStorage.getItem(seededKey) === "1";
     const toUpload: { organisation_id: string; store_key: string; payload: unknown; updated_at: string }[] = [];
 
     for (const { storeKey, localKey } of bindings) {
       const hasCloud = cloudMap.has(storeKey);
       const cloudVal = cloudMap.get(storeKey);
 
-      if (hasCloud && isNonEmptyPayload(cloudVal)) {
+      if (hasCloud && (isNonEmptyPayload(cloudVal) || alreadySyncedBefore)) {
         try {
           localStorage.setItem(localKey, JSON.stringify(cloudVal));
         } catch {
           // ignore storage quota errors
         }
-      } else {
-        // Cloud is missing/empty — if local browser already has real data, upload it to share with all members
+      } else if (!alreadySyncedBefore) {
+        // First-time sync — if local browser already has real data, upload it to share with all members
         try {
           const rawLocal = localStorage.getItem(localKey);
           if (rawLocal) {
@@ -198,6 +200,11 @@ export async function syncAllOrgDataFromCloud(orgId: string): Promise<boolean> {
       await (supabase as any)
         .from("org_shared_store")
         .upsert(toUpload, { onConflict: "organisation_id,store_key" });
+    }
+    try {
+      localStorage.setItem(seededKey, "1");
+    } catch {
+      // ignore storage errors
     }
 
     // Notify listening pages to re-read synced data

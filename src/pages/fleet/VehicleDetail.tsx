@@ -1898,7 +1898,7 @@ export default function FleetVehicleDetail() {
                           <span className="block text-muted-foreground truncate max-w-[200px]">{req.title}</span>
                         </td>
                         <td className="px-3 py-2.5 capitalize text-muted-foreground">
-                          {req.request_type.replace(/_/g, " ")}
+                          {String(req?.request_type || "general").replace(/_/g, " ")}
                         </td>
                         <td className="px-3 py-2.5 text-muted-foreground">
                           {req.requester_name}
@@ -1916,7 +1916,7 @@ export default function FleetVehicleDetail() {
                                 : "bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30"
                             }`}
                           >
-                            {req.status.replace(/_/g, " ")}
+                            {String(req?.status || "pending").replace(/_/g, " ")}
                           </span>
                         </td>
                         <td className="px-3 py-2.5 text-muted-foreground font-mono">
@@ -1991,7 +1991,7 @@ export default function FleetVehicleDetail() {
                       <div className="space-y-1">
                         <div className="flex items-center justify-between">
                           <span className="text-xs font-bold uppercase tracking-wider text-primary">
-                            {doc.doc_type.replace("_", " ")}
+                            {String(doc?.doc_type || "document").replace(/_/g, " ")}
                           </span>
                           {isExpired ? (
                             <span className="rounded bg-destructive/10 px-2 py-0.5 text-[10px] font-bold text-destructive border border-destructive/20">
@@ -2257,7 +2257,7 @@ export default function FleetVehicleDetail() {
                                 : "bg-blue-500/10 text-blue-700 dark:text-blue-400 border border-blue-500/20"
                             }`}
                           >
-                            {c.complaint_type.replace(/_/g, " ")}
+                            {String(c?.complaint_type || "complaint").replace(/_/g, " ")}
                           </span>
 
                           <span className="rounded bg-primary/10 px-2 py-0.5 text-[10px] font-semibold text-primary border border-primary/20">
@@ -2273,7 +2273,7 @@ export default function FleetVehicleDetail() {
                                 : "bg-slate-500/10 text-slate-600"
                             }`}
                           >
-                            {c.severity.replace(/_/g, " ").toUpperCase()}
+                            {String(c?.severity || "minor").replace(/_/g, " ").toUpperCase()}
                           </span>
                         </div>
 
@@ -2292,7 +2292,7 @@ export default function FleetVehicleDetail() {
                               : "bg-amber-500/10 text-amber-700 border border-amber-500/20"
                           }`}
                         >
-                          {c.status.replace(/_/g, " ")}
+                          {String(c?.status || "open").replace(/_/g, " ")}
                         </span>
                         <div className="text-[10px] text-muted-foreground mt-1">
                           {formatDate(c.created_at)}
@@ -2332,7 +2332,7 @@ export default function FleetVehicleDetail() {
                           </span>
                         )}
                         <span className="flex items-center gap-1">
-                          <User className="h-3 w-3" /> {c.reporter_name} ({c.reporter_type.replace(/_/g, " ")}) · {c.reporter_phone}
+                          <User className="h-3 w-3" /> {c.reporter_name} ({String(c?.reporter_type || "staff").replace(/_/g, " ")}) · {c.reporter_phone}
                         </span>
                       </div>
 

@@ -406,7 +406,7 @@ export default function WorkshopDashboard() {
                           </td>
                           <td className="py-3">
                             <span className="capitalize px-2 py-0.5 rounded font-medium text-[11px] bg-blue-500/10 text-blue-700 dark:text-blue-300 border border-blue-500/20">
-                              {wo.status.replace("_", " ")}
+                              {String(wo?.status || "open").replace(/_/g, " ")}
                             </span>
                           </td>
                           <td className="py-3">

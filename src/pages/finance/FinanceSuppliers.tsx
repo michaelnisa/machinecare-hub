@@ -437,7 +437,7 @@ export default function FinanceSuppliers() {
                         {b.supplier_name}
                       </td>
                       <td className="py-3.5 px-4 text-xs capitalize text-muted-foreground whitespace-nowrap">
-                        {b.category.replace(/_/g, " ")}
+                        {String(b?.category || "general").replace(/_/g, " ")}
                       </td>
                       <td className="py-3.5 px-4 text-xs font-medium whitespace-nowrap">
                         {b.machine ? (

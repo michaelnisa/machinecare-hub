@@ -814,4 +814,93 @@ describe("Direct Password Team Member Provisioning", () => {
     const balances = getLeaveBalances(orgId);
     expect(balances.some((b) => b.employee_id === "emp-partial-1")).toBe(true);
   });
+
+  it("propagates live HR deletions across accounts instead of resurrecting deleted records from localStorage", async () => {
+    localStorage.clear();
+    const orgId = "df6b0c4b-e56b-4694-838a-0381eb480043";
+    // Simulate a browser that already synced once and still holds a cached employee
+    localStorage.setItem(`mc_hr_cloud_seeded_${orgId}`, "1");
+    localStorage.setItem(
+      `mc_hr_employees_${orgId}`,
+      JSON.stringify([{ id: "emp-deleted-1", full_name: "Deleted Staff", employee_id: "EMP-99" }]),
+    );
+
+    const upsertSpy = vi.fn(async () => ({ data: null, error: null }));
+    const origFrom = (supabase as any).from;
+    (supabase as any).from = vi.fn((table: string) => {
+      if (table === "hr_records") {
+        return {
+          select: vi.fn(() => ({
+            eq: vi.fn(() => ({
+              order: vi.fn(async () => ({ data: [], error: null })),
+            })),
+          })),
+          upsert: upsertSpy,
+        };
+      }
+      return origFrom(table);
+    });
+
+    try {
+      const ok = await syncHrDataFromCloud(orgId);
+      expect(ok).toBe(true);
+      expect(getHrEmployees(orgId)).toHaveLength(0);
+      expect(upsertSpy).not.toHaveBeenCalled();
+    } finally {
+      (supabase as any).from = origFrom;
+    }
+  });
+
+  it("propagates live shared-store deletions across accounts once cloud is seeded", async () => {
+    localStorage.clear();
+    const orgId = "df6b0c4b-e56b-4694-838a-0381eb480043";
+    localStorage.setItem(`mc_org_store_seeded_${orgId}`, "1");
+    localStorage.setItem(
+      `mc_fleet_approvals_${orgId}`,
+      JSON.stringify([{ id: "app-deleted-1", title: "Old Requisition" }]),
+    );
+
+    const upsertSpy = vi.fn(async () => ({ data: null, error: null }));
+    const origFrom = (supabase as any).from;
+    (supabase as any).from = vi.fn((table: string) => {
+      if (table === "hr_records") {
+        return {
+          select: vi.fn(() => ({
+            eq: vi.fn(() => ({
+              order: vi.fn(async () => ({ data: [], error: null })),
+            })),
+          })),
+          upsert: vi.fn(async () => ({ data: null, error: null })),
+        };
+      }
+      if (table === "org_shared_store") {
+        return {
+          select: vi.fn(() => ({
+            eq: vi.fn(async () => ({
+              data: [
+                {
+                  store_key: "fleet_approvals",
+                  payload: [],
+                  updated_at: "2026-12-03T10:00:00Z",
+                },
+              ],
+              error: null,
+            })),
+          })),
+          upsert: upsertSpy,
+        };
+      }
+      return origFrom(table);
+    });
+
+    try {
+      const ok = await syncAllOrgDataFromCloud(orgId);
+      expect(ok).toBe(true);
+      const approvals = JSON.parse(localStorage.getItem(`mc_fleet_approvals_${orgId}`) || "[]");
+      expect(approvals).toHaveLength(0);
+      expect(upsertSpy).not.toHaveBeenCalled();
+    } finally {
+      (supabase as any).from = origFrom;
+    }
+  });
 });

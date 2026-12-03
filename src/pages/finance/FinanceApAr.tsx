@@ -301,7 +301,7 @@ export default function FinanceApAr() {
                             {b.supplier_name}
                           </td>
                           <td className="py-3.5 px-4 text-xs capitalize text-muted-foreground whitespace-nowrap">
-                            {b.category.replace(/_/g, " ")}
+                            {String(b?.category || "general").replace(/_/g, " ")}
                           </td>
                           <td className="py-3.5 px-4 text-xs whitespace-nowrap">
                             <span className={isOverdue ? "font-semibold text-rose-600" : "text-muted-foreground"}>

@@ -811,7 +811,7 @@ export default function FinanceInvoices() {
                               : "bg-amber-500/10 text-amber-600 border-amber-500/20"
                           }`}
                         >
-                          {inv.status.replace(/_/g, " ").toUpperCase()}
+                          {String(inv?.status || "draft").replace(/_/g, " ").toUpperCase()}
                         </span>
                       </td>
                       <td className="py-3.5 px-4 text-right whitespace-nowrap">

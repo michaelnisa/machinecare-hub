@@ -544,7 +544,7 @@ export default function FinanceExpenses() {
                     <td className="py-3.5 px-4">
                       <div className="font-medium text-foreground">{exp.title}</div>
                       <div className="text-xs capitalize text-muted-foreground">
-                        {exp.category.replace(/_/g, " ")}
+                        {String(exp?.category || "general").replace(/_/g, " ")}
                       </div>
                     </td>
                     <td className="py-3.5 px-4 text-xs font-medium whitespace-nowrap">
@@ -557,7 +557,7 @@ export default function FinanceExpenses() {
                       {exp.payee}
                     </td>
                     <td className="py-3.5 px-4 text-xs uppercase text-muted-foreground whitespace-nowrap">
-                      {exp.paymentMethod.replace(/_/g, " ")}
+                      {String(exp?.paymentMethod || "cash").replace(/_/g, " ")}
                     </td>
                     <td className="py-3.5 px-4 text-right font-semibold text-foreground whitespace-nowrap">
                       <div>{formatMoney(exp.amount, exp.currency)}</div>

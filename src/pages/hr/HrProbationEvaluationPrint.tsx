@@ -1,7 +1,7 @@
-import React, { useRef } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { useAuth } from "@/contexts/AuthContext";
-import { getProbationEvaluations, type ProbationEvaluation } from "@/services/hrService";
+import { syncHrDataFromCloud, getProbationEvaluations, type ProbationEvaluation } from "@/services/hrService";
 import { Button } from "@/components/ui/button";
 import { Printer, ArrowLeft, CheckCircle2 } from "lucide-react";
 
@@ -11,6 +11,18 @@ export default function HrProbationEvaluationPrint() {
   const { organisation, user, profile } = useAuth();
   const orgId = organisation?.id || profile?.organisation_id || "";
   const sheetRef = useRef<HTMLDivElement>(null);
+  const [, setSyncTick] = useState(0);
+
+  useEffect(() => {
+    if (!orgId) return;
+    let cancelled = false;
+    void syncHrDataFromCloud(orgId).then(() => {
+      if (!cancelled) setSyncTick((t) => t + 1);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [orgId]);
 
   const evaluations = getProbationEvaluations(orgId);
   const ev: ProbationEvaluation | undefined = evaluations.find(

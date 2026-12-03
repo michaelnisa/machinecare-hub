@@ -1004,7 +1004,7 @@ export default function Vehicles() {
                               {[m.make, m.model, m.year].filter(Boolean).join(" · ") || (isWsAsset ? "Workshop Equipment" : isTrailer ? "Semi-Trailer" : "Vehicle")}
                               {!isTrailer && !isWsAsset && m.vehicle_type && (
                                 <span className="rounded bg-muted px-1.5 py-0.2 text-[10px] font-medium capitalize text-muted-foreground border">
-                                  {m.vehicle_type.replace("_", " ")}
+                                  {String(m.vehicle_type).replace(/_/g, " ")}
                                 </span>
                               )}
                               {isWsAsset && m.serial_number && (
