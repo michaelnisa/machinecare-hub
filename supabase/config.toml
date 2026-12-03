@@ -40,7 +40,7 @@ verify_jwt = true
 verify_jwt = false
 
 [functions.invite-team-member]
-verify_jwt = true
+verify_jwt = false
 
 [functions.accept-invite]
 verify_jwt = false
