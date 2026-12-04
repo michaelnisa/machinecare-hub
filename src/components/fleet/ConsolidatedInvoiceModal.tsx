@@ -40,6 +40,12 @@ import { createConsolidatedFinanceInvoice } from "@/services/financeService";
 import { toast } from "sonner";
 import { useAuth } from "@/contexts/AuthContext";
 import { CustomerSelect } from "@/components/fleet/CustomerSelect";
+import { PaymentTermsInput } from "@/components/fleet/PaymentTermsInput";
+import {
+  parsePaymentTerms,
+  upsertPaymentTermsInNotes,
+  formatPaymentScheduleSummary,
+} from "@/lib/payment-terms";
 
 interface ConsolidatedInvoiceModalProps {
   open: boolean;
@@ -67,8 +73,9 @@ export function ConsolidatedInvoiceModal({
   const [exchangeRate, setExchangeRate] = useState<number>(2600);
   const [taxRate, setTaxRate] = useState<string>("0");
   const [discount, setDiscount] = useState<string>("0");
+  const [paymentTerms, setPaymentTerms] = useState<string>("30 days after delivery Invoicing");
   const [dueDate, setDueDate] = useState<string>(() => {
-    return new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
+    return parsePaymentTerms("30 days after delivery Invoicing").dueDate;
   });
   const [notes, setNotes] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -125,6 +132,26 @@ export function ConsolidatedInvoiceModal({
     }
   }, [customerEligibleTrips]);
 
+  // Auto-inherit payment terms & calculated due date from selected trips
+  useEffect(() => {
+    if (selectedTripIds.length === 0) return;
+    const firstTrip = customerEligibleTrips.find((t) => selectedTripIds.includes(t.id));
+    if (!firstTrip) return;
+    const meta = parseCargoMeta(firstTrip.cargo_description);
+    if (meta?.payment_terms) {
+      setPaymentTerms(meta.payment_terms);
+      const parsed = parsePaymentTerms(meta.payment_terms, {
+        startDate: firstTrip.start_at || new Date(),
+        estimatedReturnDate: meta?.estimated_return_at || null,
+        estimatedTurnaroundDays: meta?.est_hours ? Math.max(1, Math.round(Number(meta.est_hours) / 24)) : 0,
+      });
+      setDueDate(parsed.dueDate);
+    }
+    if (meta?.tax_percent != null) {
+      setTaxRate(String(meta.tax_percent));
+    }
+  }, [selectedTripIds, customerEligibleTrips]);
+
   // Calculate price for a single trip
   const getTripPrice = (trip: any): number => {
     if (tripPriceOverrides[trip.id] != null) {
@@ -179,6 +206,15 @@ export function ConsolidatedInvoiceModal({
   const discountNum = Number(discount) || 0;
   const totalAmount = Math.max(grossSubtotal + taxAmount - discountNum, 0);
 
+  const handlePaymentTermsChange = (nextTerms: string) => {
+    setPaymentTerms(nextTerms);
+    const parsed = parsePaymentTerms(nextTerms, {
+      totalAmount,
+      currency,
+    });
+    setDueDate(parsed.dueDate);
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!organisation?.id) return;
@@ -223,6 +259,11 @@ export function ConsolidatedInvoiceModal({
         }
       });
 
+      const finalNotes = upsertPaymentTermsInNotes(notes.trim(), paymentTerms, {
+        totalAmount,
+        currency,
+      });
+
       const res = await createConsolidatedFinanceInvoice(organisation.id, {
         client_name: clientName.trim(),
         client_email: clientEmail.trim() || undefined,
@@ -232,7 +273,7 @@ export function ConsolidatedInvoiceModal({
         due_date: dueDate,
         tax_rate_percent: taxRateNum,
         discount_amount: discountNum,
-        notes: notes.trim() || undefined,
+        notes: finalNotes || undefined,
         items,
       });
 
@@ -517,8 +558,21 @@ export function ConsolidatedInvoiceModal({
                 </div>
               </div>
 
+              <div className="pt-1">
+                <PaymentTermsInput
+                  label="Agreed Payment Terms"
+                  value={paymentTerms}
+                  onChange={handlePaymentTermsChange}
+                  freightAmount={totalAmount}
+                  currency={currency}
+                  exchangeRate={exchangeRate}
+                  showSchedulePreview={true}
+                  showPresets={false}
+                />
+              </div>
+
               <div className="space-y-1">
-                <Label className="text-xs">Invoice Notes & Instructions</Label>
+                <Label className="text-xs">Invoice Notes &amp; Instructions</Label>
                 <Textarea
                   placeholder="e.g. Consolidated monthly freight billing for November 2026. Deliver original signed waybills to finance desk."
                   value={notes}
@@ -575,6 +629,12 @@ export function ConsolidatedInvoiceModal({
                         ? `$${totalAmount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
                         : `${totalAmount.toLocaleString()} TZS`}
                     </span>
+                  </div>
+                  <div className="text-[11px] text-muted-foreground pt-1 border-t border-border/60">
+                    {formatPaymentScheduleSummary(
+                      parsePaymentTerms(paymentTerms, { totalAmount, currency }),
+                      currency
+                    )}
                   </div>
                 </div>
               </div>

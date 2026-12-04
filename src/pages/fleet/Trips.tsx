@@ -48,6 +48,7 @@ import {
   List,
   TrendingUp,
   X,
+  CreditCard,
 } from "lucide-react";
 import { TripExpensesListDialog } from "@/components/TripExpensesListDialog";
 import { CorridorExpenseCatalogDialog } from "@/components/CorridorExpenseCatalogDialog";
@@ -67,6 +68,8 @@ import { createFinanceInvoice } from "@/services/financeService";
 import {
   CROSS_BORDER_CORRIDORS,
   getAllCorridors,
+  buildCorridorPoshoExpenses,
+  getCorridorOptionalExpenses,
   DEFAULT_USD_TO_TZS_RATE,
   convertUsdToTzs,
   convertTzsToUsd,
@@ -76,6 +79,13 @@ import {
   type CrossBorderCorridor,
   type CorridorExpenseItem,
 } from "@/services/crossBorderCorridors";
+import {
+  parsePaymentTerms,
+  buildPaymentPlanMetadata,
+  formatPaymentScheduleSummary,
+  formatTermAmount,
+  type TripPaymentPlanSnapshot,
+} from "@/lib/payment-terms";
 import { Badge } from "@/components/ui/badge";
 import { toast } from "sonner";
 import { formatDate, formatNumber, formatMoney } from "@/lib/format";
@@ -133,6 +143,7 @@ export type Trip = {
   client_billing_amount?: number | null;
   billing_currency?: "USD" | "TZS" | null;
   payment_terms?: string | null;
+  payment_plan?: TripPaymentPlanSnapshot | null;
   tax_percent?: number | null;
   include_statutory_tolls?: boolean | null;
   custom_logo_url?: string | null;
@@ -178,6 +189,7 @@ export function parseTripRecord(raw: any): Trip {
   let client_billing_amount = raw.client_billing_amount ?? null;
   let billing_currency = raw.billing_currency ?? null;
   let payment_terms = raw.payment_terms ?? null;
+  let payment_plan = raw.payment_plan ?? null;
   let tax_percent = raw.tax_percent ?? null;
   let include_statutory_tolls = raw.include_statutory_tolls ?? null;
   let custom_logo_url = raw.custom_logo_url ?? null;
@@ -211,6 +223,7 @@ export function parseTripRecord(raw: any): Trip {
       if (parsed.client_billing_amount != null) client_billing_amount = Number(parsed.client_billing_amount);
       if (parsed.billing_currency) billing_currency = parsed.billing_currency;
       if (parsed.payment_terms) payment_terms = parsed.payment_terms;
+      if (parsed.payment_plan) payment_plan = parsed.payment_plan;
       if (parsed.tax_percent != null) tax_percent = Number(parsed.tax_percent);
       if (parsed.include_statutory_tolls != null) include_statutory_tolls = Boolean(parsed.include_statutory_tolls);
       if (parsed.custom_logo_url) custom_logo_url = parsed.custom_logo_url;
@@ -257,6 +270,7 @@ export function parseTripRecord(raw: any): Trip {
     client_billing_amount,
     billing_currency,
     payment_terms,
+    payment_plan,
     tax_percent,
     include_statutory_tolls,
     custom_logo_url,
@@ -913,6 +927,29 @@ export default function Trips() {
                           Freight: {t.billing_currency === "USD" ? `$${Number(t.client_billing_amount).toLocaleString()} USD` : formatMoney(revenueTzs)}
                         </span>
                       )}
+                      {(t.payment_terms || revenueTzs > 0) && (() => {
+                        const pt = parsePaymentTerms(t.payment_terms, {
+                          totalAmount: Number(t.client_billing_amount) || 0,
+                          currency: (t.billing_currency || t.currency || "USD") === "TZS" ? "TZS" : "USD",
+                          startDate: t.start_at,
+                          estimatedReturnDate: t.estimated_return_at,
+                          estimatedTurnaroundDays: t.roundtrip_hours_est ? Math.round(t.roundtrip_hours_est / 24) : 2,
+                        });
+                        return (
+                          <span
+                            title={`${pt.rawTerms} · ${formatPaymentScheduleSummary(pt)}`}
+                            className="rounded-md bg-primary/10 border border-primary/25 px-2 py-0.5 text-[11px] font-semibold text-primary inline-flex items-center gap-1"
+                          >
+                            <CreditCard className="h-3 w-3 shrink-0" />
+                            <span>{pt.shortBadge}</span>
+                            {pt.totalAmount > 0 && pt.model === "split" && (
+                              <span className="font-mono text-[10px] opacity-85">
+                                ({formatTermAmount(pt.advanceAmount, pt.currency)} adv)
+                              </span>
+                            )}
+                          </span>
+                        );
+                      })()}
                       {grandTotal > 0 && (
                         <span className="rounded-md bg-muted border border-border px-2 py-0.5 text-[11px] font-mono font-semibold text-foreground">
                           Costs: {formatMoney(grandTotal)}
@@ -1583,11 +1620,13 @@ interface EditableCorridorExpense {
   category: "toll" | "receipt" | "parking" | "fine" | "fuel" | "repair" | "other";
   amountUsd: number;
   amountTzs: number;
+  rowCurrency: "USD" | "TZS";
   localCurrency?: string;
   defaultAmountLocal?: number;
   countryStage?: string;
   selected: boolean;
   isRequired: boolean;
+  isAutoPosho?: boolean;
   notes?: string;
   isExistingSaved?: boolean;
 }
@@ -1745,14 +1784,15 @@ export function TripFormDialog({
     setExchangeRate(DEFAULT_USD_TO_TZS_RATE);
 
     if (initialCorridor) {
-      applyCorridor(initialCorridor);
+      applyCorridor(initialCorridor, DEFAULT_USD_TO_TZS_RATE);
     } else {
       setCorridorId("custom");
       setExpenseItems([]);
     }
   }, [open, editingTrip, initialCorridor, initialVehicleId, machines]);
 
-  const applyCorridor = (c: CrossBorderCorridor) => {
+  const applyCorridor = (c: CrossBorderCorridor, rateOverride?: number) => {
+    const activeRate = rateOverride && rateOverride > 0 ? rateOverride : exchangeRate;
     setCorridorId(c.id);
     const estDays = Math.max(1, Math.round(Number(c.estimatedRoundtripHours || 48) / 24));
     setForm((prev) => ({
@@ -1765,21 +1805,38 @@ export function TripFormDialog({
       safari_float_notes: c.driverPosho ? `Route Posho: ${c.driverPosho.label}` : prev.safari_float_notes,
     }));
 
-    if (!isEditing) {
-      const mapped: EditableCorridorExpense[] = c.expenses.map((e) => ({
-        id: e.id,
-        title: e.title,
-        category: e.category,
-        amountUsd: e.defaultAmountUsd,
-        amountTzs: e.defaultAmountTzs || Math.round(e.defaultAmountUsd * exchangeRate),
-        localCurrency: e.localCurrency,
-        defaultAmountLocal: e.defaultAmountLocal,
-        countryStage: e.countryStage,
-        selected: e.isRequired,
-        isRequired: e.isRequired,
-        notes: e.notes,
-      }));
-      setExpenseItems(mapped);
+    // Always auto-add ONLY this route's Driver Posho line(s) while preserving any user-added custom expenses!
+    // In Edit mode, also auto-add Posho if no saved Posho expense already exists on this trip.
+    const alreadyHasSavedPosho =
+      isEditing &&
+      existingDbExpenses.some((ex: any) =>
+        String(ex.title || "").toLowerCase().includes("posho")
+      );
+
+    if (!alreadyHasSavedPosho) {
+      const poshoRows: EditableCorridorExpense[] = buildCorridorPoshoExpenses(c, activeRate).map((e) => {
+        const nativeCur: "USD" | "TZS" = String(e.localCurrency || "TZS").toUpperCase() === "USD" ? "USD" : "TZS";
+        return {
+          id: `posho_${e.id}`,
+          title: e.title,
+          category: e.category,
+          amountUsd: e.defaultAmountUsd,
+          amountTzs: e.defaultAmountTzs,
+          rowCurrency: nativeCur,
+          localCurrency: nativeCur,
+          defaultAmountLocal: e.defaultAmountLocal,
+          countryStage: "Driver Posho",
+          selected: true,
+          isRequired: true,
+          isAutoPosho: true,
+          notes: e.notes,
+        };
+      });
+
+      setExpenseItems((prev) => {
+        const keptUserExpenses = prev.filter((item) => !item.isAutoPosho && item.countryStage !== "Driver Posho");
+        return [...poshoRows, ...keptUserExpenses];
+      });
     }
   };
 
@@ -1790,7 +1847,8 @@ export function TripFormDialog({
     }
     setCorridorId(newId);
     if (newId === "custom") {
-      if (!isEditing) setExpenseItems([]);
+      // Remove auto-added route Posho rows while preserving any manual expenses the user entered
+      setExpenseItems((prev) => prev.filter((item) => !item.isAutoPosho && item.countryStage !== "Driver Posho"));
       return;
     }
     const c = allCorridors.find((x) => x.id === newId);
@@ -1802,10 +1860,18 @@ export function TripFormDialog({
   const handleRateChange = (newRate: number) => {
     setExchangeRate(newRate);
     setExpenseItems((prev) =>
-      prev.map((item) => ({
-        ...item,
-        amountTzs: Math.round(item.amountUsd * newRate),
-      }))
+      prev.map((item) => {
+        if (item.rowCurrency === "TZS") {
+          return {
+            ...item,
+            amountUsd: convertTzsToUsd(item.amountTzs, newRate),
+          };
+        }
+        return {
+          ...item,
+          amountTzs: Math.round(item.amountUsd * newRate),
+        };
+      })
     );
   };
 
@@ -1827,6 +1893,32 @@ export function TripFormDialog({
     );
   };
 
+  const updateExpenseCurrency = (id: string, nextCur: "USD" | "TZS") => {
+    setExpenseItems((prev) =>
+      prev.map((item) => {
+        if (item.id !== id || item.rowCurrency === nextCur) return item;
+        // Keep the typed numeric value cleanly in the newly chosen currency and recompute equivalent
+        const currentTyped = item.rowCurrency === "USD" ? item.amountUsd : item.amountTzs;
+        if (nextCur === "USD") {
+          return {
+            ...item,
+            rowCurrency: "USD",
+            localCurrency: "USD",
+            amountUsd: currentTyped,
+            amountTzs: Math.round(currentTyped * exchangeRate),
+          };
+        }
+        return {
+          ...item,
+          rowCurrency: "TZS",
+          localCurrency: "TZS",
+          amountTzs: Math.round(currentTyped),
+          amountUsd: convertTzsToUsd(currentTyped, exchangeRate),
+        };
+      })
+    );
+  };
+
   const removeExpenseRow = (id: string) => {
     setExpenseItems((prev) => prev.filter((item) => item.id !== id));
   };
@@ -1835,48 +1927,54 @@ export function TripFormDialog({
     setExpenseItems((prev) =>
       prev.map((item) => {
         if (item.id !== id) return item;
-        const effectiveCurrency =
-          item.countryStage === "Driver Posho" && item.localCurrency === "TZS"
-            ? "TZS"
-            : item.countryStage === "Driver Posho" && item.localCurrency === "USD"
-            ? "USD"
-            : currencyMode;
-        if (effectiveCurrency === "USD") {
+        if (item.rowCurrency === "USD") {
           return {
             ...item,
             amountUsd: val,
             amountTzs: Math.round(val * exchangeRate),
           };
-        } else {
-          return {
-            ...item,
-            amountTzs: val,
-            amountUsd: Number((val / exchangeRate).toFixed(2)),
-          };
         }
+        return {
+          ...item,
+          amountTzs: Math.round(val),
+          amountUsd: convertTzsToUsd(val, exchangeRate),
+        };
       })
     );
   };
 
-  const addCustomExpenseRow = (presetTitle?: string, presetCategory: EditableCorridorExpense["category"] = "receipt") => {
+  const addCustomExpenseRow = (
+    presetTitle?: string,
+    presetCategory: EditableCorridorExpense["category"] = "receipt",
+    presetAmount?: number,
+    presetCurrency: "USD" | "TZS" = "TZS",
+    presetNotes?: string
+  ) => {
     const customId = `custom_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-    const defaultUsd = 0;
+    const amt = Number(presetAmount) || 0;
     setExpenseItems((prev) => [
       ...prev,
       {
         id: customId,
         title: presetTitle || (isFinanceEditor ? "Finance / Clearing Charge" : "Additional Road Expense"),
         category: presetCategory,
-        amountUsd: defaultUsd,
-        amountTzs: 0,
+        rowCurrency: presetCurrency,
+        localCurrency: presetCurrency,
+        amountUsd: presetCurrency === "USD" ? amt : convertTzsToUsd(amt, exchangeRate),
+        amountTzs: presetCurrency === "USD" ? Math.round(amt * exchangeRate) : Math.round(amt),
         selected: true,
         isRequired: false,
-        notes: isFinanceEditor ? "Added by Finance Department" : "Added by Fleet Operations",
+        isAutoPosho: false,
+        notes: presetNotes || (isFinanceEditor ? "Added by Finance Department" : "Added by Fleet Operations"),
       },
     ]);
   };
 
   const selectedCorridor = allCorridors.find((c) => c.id === corridorId);
+  const optionalCorridorExpenses = useMemo(
+    () => (selectedCorridor ? getCorridorOptionalExpenses(selectedCorridor) : []),
+    [selectedCorridor]
+  );
   const activeSelectedExpenses = expenseItems.filter((e) => e.selected && (e.amountUsd > 0 || e.amountTzs > 0));
   const totalNewTzs = activeSelectedExpenses.reduce((sum, e) => sum + e.amountTzs, 0);
 
@@ -1946,13 +2044,7 @@ export function TripFormDialog({
     }
 
     const cleanNewExpensesPayload = activeSelectedExpenses.map((exp) => {
-      const isPoshoNativeTzs = exp.countryStage === "Driver Posho" && exp.localCurrency === "TZS";
-      const isPoshoNativeUsd = exp.countryStage === "Driver Posho" && exp.localCurrency === "USD";
-      const itemCurrency: "USD" | "TZS" = isPoshoNativeTzs
-        ? "TZS"
-        : isPoshoNativeUsd
-        ? "USD"
-        : currencyMode;
+      const itemCurrency: "USD" | "TZS" = exp.rowCurrency === "USD" ? "USD" : "TZS";
       return {
         id: exp.id,
         title: exp.title.trim() || "Trip Expense",
@@ -1961,7 +2053,7 @@ export function TripFormDialog({
         amountTzs: exp.amountTzs,
         amount: itemCurrency === "USD" ? exp.amountUsd : exp.amountTzs,
         currency: itemCurrency,
-        localCurrency: exp.localCurrency || null,
+        localCurrency: exp.localCurrency || itemCurrency,
         defaultAmountLocal: exp.defaultAmountLocal || null,
         countryStage: exp.countryStage || null,
         notes: exp.notes || null,
@@ -1970,6 +2062,18 @@ export function TripFormDialog({
 
     const billingAmountNum = form.client_billing_amount.trim() ? Number(form.client_billing_amount) : null;
     const taxPercentNum = form.tax_percent.trim() ? Number(form.tax_percent) : 0;
+    const totalBillingWithTax =
+      billingAmountNum && billingAmountNum > 0
+        ? billingAmountNum + (billingAmountNum * taxPercentNum) / 100
+        : 0;
+    const resolvedPaymentTerms = form.payment_terms.trim() || "Upon Delivery & Offloading";
+    const paymentPlan = buildPaymentPlanMetadata(resolvedPaymentTerms, {
+      totalAmount: totalBillingWithTax,
+      currency: currencyMode,
+      startDate: editingTrip?.start_at || now,
+      estimatedReturnDate: estReturnAt,
+      estimatedTurnaroundDays: estDaysNum,
+    });
 
     let safariFloatPayload: SafariFloatRecord | null = editingTrip?.safari_float || null;
     if (form.enable_safari_float && Number(form.safari_float_amount) > 0) {
@@ -2011,7 +2115,8 @@ export function TripFormDialog({
       order_no: form.client_order_no.trim() || null,
       client_billing_amount: billingAmountNum,
       billing_currency: currencyMode,
-      payment_terms: form.payment_terms.trim() || "Upon Delivery & Offloading",
+      payment_terms: resolvedPaymentTerms,
+      payment_plan: paymentPlan,
       tax_percent: taxPercentNum,
       include_statutory_tolls: true,
       est_hours: estHours,
@@ -2167,13 +2272,22 @@ export function TripFormDialog({
         const amountInTzs = currencyMode === "USD"
           ? Math.round(billingAmountNum * exchangeRate)
           : billingAmountNum;
+        const totalInTzsWithTax = Math.round(amountInTzs + (amountInTzs * taxPercentNum) / 100);
+        const invoiceSchedule = parsePaymentTerms(resolvedPaymentTerms, {
+          totalAmount: totalInTzsWithTax,
+          currency: "TZS",
+          startDate: now,
+          estimatedReturnDate: estReturnAt,
+          estimatedTurnaroundDays: estDaysNum,
+        });
 
         const invRes = await createFinanceInvoice(profile.organisation_id, {
           client_name: form.client_name.trim(),
           trip_id: newTrip.id,
           machine_id: form.machine_id,
+          due_date: invoiceSchedule.dueDate,
           tax_rate_percent: taxPercentNum,
-          notes: `Auto-generated commercial freight invoice for Trip dispatch.\nOrigin: ${form.origin || "N/A"} ➔ Destination: ${form.destination || "N/A"}\nClient Order: ${form.client_order_no || "N/A"}${form.container_number ? `\nContainer No: ${form.container_number.toUpperCase()}` : ""}${form.seal_number ? `\nSeal No: ${form.seal_number.toUpperCase()}` : ""}\nPayment Terms: ${form.payment_terms || "Upon Delivery"}${currencyMode === "USD" ? `\nOriginal Freight Value: $${billingAmountNum.toLocaleString()} USD (Exch. Rate: ${exchangeRate} TZS/USD)` : ""}`,
+          notes: `Auto-generated commercial freight invoice for Trip dispatch.\nOrigin: ${form.origin || "N/A"} ➔ Destination: ${form.destination || "N/A"}\nClient Order: ${form.client_order_no || "N/A"}${form.container_number ? `\nContainer No: ${form.container_number.toUpperCase()}` : ""}${form.seal_number ? `\nSeal No: ${form.seal_number.toUpperCase()}` : ""}\nPayment Terms: ${resolvedPaymentTerms}\nPayment Schedule: ${formatPaymentScheduleSummary(invoiceSchedule, "TZS")}${currencyMode === "USD" ? `\nOriginal Freight Value: $${billingAmountNum.toLocaleString()} USD (Exch. Rate: ${exchangeRate} TZS/USD)` : ""}`,
           items: [
             {
               description: `Freight Carriage Services: ${form.origin || "Origin"} ➔ ${form.destination || "Destination"}${form.cargo_description ? ` (${form.cargo_description})` : ""}`,
@@ -2185,6 +2299,17 @@ export function TripFormDialog({
 
         if (invRes.success && invRes.invoice?.id) {
           createdInvoiceId = invRes.invoice.id;
+          // Link created invoice metadata back onto the trip so Finance Trips & Unbilled Queue stay 100% synced
+          await supabase
+            .from("trips")
+            .update({
+              cargo_description: JSON.stringify({
+                ...cargoMeta,
+                invoice_id: invRes.invoice.id,
+                invoice_number: invRes.invoice.invoice_number,
+              }),
+            })
+            .eq("id", newTrip.id);
         }
       } catch (invErr) {
         console.warn("Auto-invoice creation error:", invErr);
@@ -2449,7 +2574,10 @@ export function TripFormDialog({
                       setForm((prev) => ({
                         ...prev,
                         cargo_description: prev.cargo_description || suggestedCargo,
-                        payment_terms: prev.payment_terms || suggestedTerms || "Upon Delivery & Offloading",
+                        payment_terms:
+                          !prev.payment_terms || prev.payment_terms === "Upon Delivery & Offloading"
+                            ? suggestedTerms || prev.payment_terms || "Upon Delivery & Offloading"
+                            : prev.payment_terms,
                       }));
                     }}
                   />
@@ -2509,6 +2637,24 @@ export function TripFormDialog({
                     className="h-9 text-xs font-mono font-bold"
                   />
                 </div>
+
+                {/* Payment Terms Model — Directly Visible & Live-Calculated for Fleet Ops & Finance */}
+                <div className="sm:col-span-6 pt-2 border-t border-border/60">
+                  <PaymentTermsInput
+                    label="Payment Terms Model (Synced to Fleet Operations, Waybill & Finance Invoice)"
+                    value={form.payment_terms}
+                    onChange={(val) => setForm({ ...form, payment_terms: val })}
+                    freightAmount={
+                      (Number(form.client_billing_amount) || 0) *
+                      (1 + (Number(form.tax_percent) || 0) / 100)
+                    }
+                    currency={currencyMode}
+                    exchangeRate={exchangeRate}
+                    startDate={editingTrip?.start_at || undefined}
+                    estimatedDays={Math.max(1, Number(form.roundtrip_days_est) || 2)}
+                    showSchedulePreview={true}
+                  />
+                </div>
               </div>
 
               {/* Clean Expandable More Options */}
@@ -2519,7 +2665,7 @@ export function TripFormDialog({
                   className="text-[11px] font-semibold text-muted-foreground hover:text-primary flex items-center gap-1 cursor-pointer"
                 >
                   <SlidersHorizontal className="h-3 w-3" />
-                  <span>{showAdvanced ? "Hide extra dispatch & billing options" : "More options (Odometer, VAT, Payment Terms, Route Notes)"}</span>
+                  <span>{showAdvanced ? "Hide extra dispatch & billing options" : "More options (Odometer, VAT, Exchange Rate, Route Notes)"}</span>
                 </button>
 
                 {showAdvanced && (
@@ -2570,13 +2716,6 @@ export function TripFormDialog({
                       />
                     </div>
 
-                    <div className="space-y-1 sm:col-span-3">
-                      <PaymentTermsInput
-                        value={form.payment_terms}
-                        onChange={(val) => setForm({ ...form, payment_terms: val })}
-                      />
-                    </div>
-
                     <div className="space-y-1 sm:col-span-2">
                       <Label className="text-xs">Route Notes &amp; Checkpoints</Label>
                       <Input
@@ -2587,7 +2726,7 @@ export function TripFormDialog({
                       />
                     </div>
 
-                    {isEditing ? (
+                    {isEditing && (
                       <div className="space-y-1">
                         <Label className="text-xs">Trip Status</Label>
                         <Select value={form.status} onValueChange={(v: any) => setForm({ ...form, status: v })}>
@@ -2602,30 +2741,23 @@ export function TripFormDialog({
                           </SelectContent>
                         </Select>
                       </div>
-                    ) : (
-                      <div className="flex items-end pb-1">
-                        <label className="flex items-center gap-2 text-xs cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={form.create_invoice}
-                            onChange={(e) => setForm({ ...form, create_invoice: e.target.checked })}
-                            className="rounded border-input text-primary h-3.5 w-3.5"
-                          />
-                          <span className="font-medium">Auto-create Invoice</span>
-                        </label>
-                      </div>
                     )}
                   </div>
                 )}
               </div>
             </div>
 
-            {/* SECTION 3: ROUTE EXPENSES (POSHO & TOLLS) + OPTIONAL SAFARI FLOAT */}
+            {/* SECTION 3: ROUTE EXPENSES (AUTO ROUTE POSHO + ANY EXTRA EXPENSES) + OPTIONAL SAFARI FLOAT */}
             <div className="rounded-xl border border-border bg-card p-4 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-muted-foreground">
-                  <Coins className="h-3.5 w-3.5 text-primary" />
-                  <span>3. Route Expenses (Posho &amp; Road Costs)</span>
+                <div>
+                  <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-muted-foreground">
+                    <Coins className="h-3.5 w-3.5 text-primary" />
+                    <span>3. Route Expenses (Auto Posho &amp; Extra Costs)</span>
+                  </div>
+                  <p className="text-[11px] text-muted-foreground mt-0.5">
+                    Driver Posho is automatically added when you pick a route. Add any additional road, border, or clearing expenses below.
+                  </p>
                 </div>
                 <Button
                   type="button"
@@ -2664,34 +2796,54 @@ export function TripFormDialog({
                 </div>
               )}
 
-              {/* Quick Finance / Ops Expense Pills */}
-              {(isEditing || isFinanceEditor) && (
-                <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                  {[
-                    { label: "+ Customs / Border", title: "Customs & Border Clearance", cat: "receipt" as const },
-                    { label: "+ Demurrage / Port", title: "Port Storage / Demurrage", cat: "other" as const },
-                    { label: "+ Toll / Weighbridge", title: "Road Toll / Weighbridge", cat: "toll" as const },
-                    { label: "+ Clearing Agent", title: "Clearing & Forwarding Fee", cat: "receipt" as const },
-                  ].map((q) => (
-                    <button
-                      key={q.label}
-                      type="button"
-                      onClick={() => addCustomExpenseRow(q.title, q.cat)}
-                      className="px-2 py-0.5 rounded border border-border bg-muted/30 hover:bg-primary/10 hover:border-primary/40 hover:text-primary cursor-pointer font-medium"
-                    >
-                      {q.label}
-                    </button>
-                  ))}
-                </div>
-              )}
+              {/* Quick Add Extra Expenses (Standard Road/Border Fees + Optional Selected Route Checkpoints) */}
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground mr-0.5">
+                  Quick Add:
+                </span>
+                {[
+                  { label: "+ Customs / Border", title: "Customs & Border Clearance", cat: "receipt" as const, cur: "TZS" as const },
+                  { label: "+ Toll / Weighbridge", title: "Road Toll / Weighbridge", cat: "toll" as const, cur: "TZS" as const },
+                  { label: "+ Parking / Escort", title: "Parking / Border Escort", cat: "parking" as const, cur: "TZS" as const },
+                  { label: "+ Clearing Agent", title: "Clearing & Forwarding Fee", cat: "receipt" as const, cur: "TZS" as const },
+                ].map((q) => (
+                  <button
+                    key={q.label}
+                    type="button"
+                    onClick={() => addCustomExpenseRow(q.title, q.cat, 0, q.cur)}
+                    className="px-2 py-0.5 rounded border border-border bg-muted/30 hover:bg-primary/10 hover:border-primary/40 hover:text-primary cursor-pointer font-medium"
+                  >
+                    {q.label}
+                  </button>
+                ))}
+                {optionalCorridorExpenses.slice(0, 4).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => {
+                      const isUsdOpt = String(opt.localCurrency || "USD").toUpperCase() !== "TZS";
+                      addCustomExpenseRow(
+                        opt.title,
+                        opt.category,
+                        isUsdOpt ? opt.defaultAmountUsd : opt.defaultAmountTzs,
+                        isUsdOpt ? "USD" : "TZS",
+                        opt.notes
+                      );
+                    }}
+                    className="px-2 py-0.5 rounded border border-primary/25 bg-primary/5 hover:bg-primary/15 text-primary cursor-pointer font-medium"
+                    title={opt.notes || `Add ${opt.title}`}
+                  >
+                    + {opt.title.length > 26 ? `${opt.title.slice(0, 26)}…` : opt.title}
+                  </button>
+                ))}
+              </div>
 
-              {/* Route Posho & Corridor Expense Lines */}
+              {/* Active Route Posho & Extra Expense Lines */}
               {expenseItems.length > 0 ? (
-                <div className="max-h-52 overflow-y-auto space-y-1.5 pr-1 border border-border rounded-lg p-2 bg-muted/10 divide-y divide-border/40">
+                <div className="max-h-56 overflow-y-auto space-y-1.5 pr-1 border border-border rounded-lg p-2.5 bg-muted/10 divide-y divide-border/40">
                   {expenseItems.map((item) => {
-                    const isNativePoshoTzs = item.countryStage === "Driver Posho" && item.localCurrency === "TZS";
-                    const isNativePoshoUsd = item.countryStage === "Driver Posho" && item.localCurrency === "USD";
-                    const rowCurrency = isNativePoshoTzs ? "TZS" : isNativePoshoUsd ? "USD" : currencyMode;
+                    const rowCurrency = item.rowCurrency;
+                    const isPoshoRow = Boolean(item.isAutoPosho || item.countryStage === "Driver Posho");
 
                     return (
                       <div
@@ -2707,7 +2859,7 @@ export function TripFormDialog({
                             onChange={() => toggleExpense(item.id)}
                             className="rounded border-input text-primary shrink-0 h-4 w-4"
                           />
-                          {item.id.startsWith("custom_") ? (
+                          {!isPoshoRow ? (
                             <div className="flex flex-1 items-center gap-1.5 min-w-0">
                               <Input
                                 value={item.title}
@@ -2732,19 +2884,29 @@ export function TripFormDialog({
                           ) : (
                             <div className="flex items-center gap-1.5 flex-wrap min-w-0">
                               <span className="font-semibold text-foreground truncate">{item.title}</span>
-                              {item.countryStage === "Driver Posho" && (
-                                <Badge className="text-[9px] px-1.5 py-0 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30">
-                                  Route Posho
-                                </Badge>
-                              )}
+                              <Badge className="text-[9px] px-1.5 py-0 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30">
+                                Auto Route Posho
+                              </Badge>
                             </div>
                           )}
                         </div>
 
                         <div className="flex items-center gap-1.5 shrink-0">
-                          <span className="font-mono text-[11px] text-muted-foreground font-semibold">
-                            {rowCurrency === "USD" ? "$" : "TZS"}
-                          </span>
+                          {!isPoshoRow ? (
+                            <select
+                              value={rowCurrency}
+                              onChange={(e) => updateExpenseCurrency(item.id, e.target.value as "USD" | "TZS")}
+                              className="h-7 rounded border border-input bg-background px-1 text-[11px] font-mono font-semibold"
+                              aria-label="Expense currency"
+                            >
+                              <option value="TZS">TZS</option>
+                              <option value="USD">USD</option>
+                            </select>
+                          ) : (
+                            <span className="font-mono text-[11px] text-emerald-700 dark:text-emerald-400 font-bold px-1">
+                              {rowCurrency === "USD" ? "USD $" : "TZS"}
+                            </span>
+                          )}
                           <input
                             type="number"
                             min={0}
@@ -2753,7 +2915,7 @@ export function TripFormDialog({
                             onChange={(e) => updateExpenseAmount(item.id, Number(e.target.value) || 0)}
                             className="w-24 h-7 text-xs font-mono font-semibold text-right px-1.5 rounded border border-input bg-background"
                           />
-                          {item.id.startsWith("custom_") && (
+                          {!isPoshoRow && (
                             <button
                               type="button"
                               onClick={() => removeExpenseRow(item.id)}
@@ -2769,9 +2931,9 @@ export function TripFormDialog({
                   })}
                 </div>
               ) : (
-                <p className="text-[11px] text-muted-foreground">
-                  Pick a Route Preset above to auto-load Driver Posho, or click <strong>Add Expense</strong> to enter costs.
-                </p>
+                <div className="rounded-lg border border-dashed border-border bg-muted/15 px-3 py-2.5 text-[11px] text-muted-foreground">
+                  Pick a <strong>Route / Corridor Preset</strong> above and the route&apos;s Driver Posho will be added here automatically. Click <strong>+ Add Expense</strong> or any quick pill above for extra trip expenses.
+                </div>
               )}
 
               {/* Optional Safari Float (Extra Road Cash — NO Daily Rate Posho) */}
@@ -2879,15 +3041,26 @@ export function TripFormDialog({
 
               <div className="flex flex-wrap items-center gap-2 ml-auto">
                 {!isEditing && (
-                  <label className="flex items-center gap-1.5 text-xs font-semibold text-primary cursor-pointer mr-1">
-                    <input
-                      type="checkbox"
-                      checked={form.start_now}
-                      onChange={(e) => setForm({ ...form, start_now: e.target.checked })}
-                      className="rounded border-input text-primary h-4 w-4"
-                    />
-                    <span>Dispatch now</span>
-                  </label>
+                  <>
+                    <label className="flex items-center gap-1.5 text-xs font-medium text-foreground cursor-pointer mr-1">
+                      <input
+                        type="checkbox"
+                        checked={form.create_invoice}
+                        onChange={(e) => setForm({ ...form, create_invoice: e.target.checked })}
+                        className="rounded border-input text-primary h-4 w-4"
+                      />
+                      <span>Auto-Invoice</span>
+                    </label>
+                    <label className="flex items-center gap-1.5 text-xs font-semibold text-primary cursor-pointer mr-1">
+                      <input
+                        type="checkbox"
+                        checked={form.start_now}
+                        onChange={(e) => setForm({ ...form, start_now: e.target.checked })}
+                        className="rounded border-input text-primary h-4 w-4"
+                      />
+                      <span>Dispatch now</span>
+                    </label>
+                  </>
                 )}
                 <Button type="button" variant="outline" size="sm" onClick={() => onOpenChange(false)}>
                   Cancel
@@ -3264,29 +3437,46 @@ function TripDetailDialog({
                   <span className="text-foreground">{trip.cargo_description}</span>
                 </div>
               )}
-              {trip.client_billing_amount != null && trip.client_billing_amount > 0 && (
-                <div className="sm:col-span-2 rounded-lg bg-background p-2.5 border border-primary/20 flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <span className="text-[10px] text-muted-foreground block uppercase font-semibold">Agreed Freight Price</span>
-                    <span className="font-black text-sm text-primary font-mono">
-                      {trip.billing_currency === "USD"
-                        ? `$${trip.client_billing_amount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USD`
-                        : `${Math.round(trip.client_billing_amount).toLocaleString()} TZS`}
-                    </span>
-                    <span className="text-[10px] text-muted-foreground ml-2 font-mono">
-                      {trip.billing_currency === "USD"
-                        ? `(≈ ${Math.round(trip.client_billing_amount * (trip.exchange_rate || 2600)).toLocaleString()} TZS)`
-                        : `(≈ $${(trip.client_billing_amount / (trip.exchange_rate || 2600)).toFixed(2)} USD)`}
-                    </span>
-                  </div>
-                  {trip.payment_terms && (
-                    <div className="text-right">
-                      <span className="text-[10px] text-muted-foreground block uppercase font-semibold">Terms</span>
-                      <span className="text-xs font-medium text-foreground">{trip.payment_terms}</span>
+              {trip.client_billing_amount != null && trip.client_billing_amount > 0 && (() => {
+                const detailPlan = parsePaymentTerms(trip.payment_terms, {
+                  totalAmount: trip.client_billing_amount * (1 + (Number(trip.tax_percent) || 0) / 100),
+                  currency: (trip.billing_currency || trip.currency || "USD") === "TZS" ? "TZS" : "USD",
+                  startDate: trip.start_at,
+                  estimatedReturnDate: trip.estimated_return_at,
+                  estimatedTurnaroundDays: trip.roundtrip_hours_est ? Math.round(trip.roundtrip_hours_est / 24) : 2,
+                });
+                return (
+                  <div className="sm:col-span-2 rounded-lg bg-background p-3 border border-primary/20 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <span className="text-[10px] text-muted-foreground block uppercase font-semibold">Agreed Freight Price</span>
+                        <span className="font-black text-sm text-primary font-mono">
+                          {trip.billing_currency === "USD"
+                            ? `$${trip.client_billing_amount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USD`
+                            : `${Math.round(trip.client_billing_amount).toLocaleString()} TZS`}
+                        </span>
+                        <span className="text-[10px] text-muted-foreground ml-2 font-mono">
+                          {trip.billing_currency === "USD"
+                            ? `(≈ ${Math.round(trip.client_billing_amount * (trip.exchange_rate || 2600)).toLocaleString()} TZS)`
+                            : `(≈ $${(trip.client_billing_amount / (trip.exchange_rate || 2600)).toFixed(2)} USD)`}
+                        </span>
+                      </div>
+                      <div className="text-right">
+                        <span className="text-[10px] text-muted-foreground block uppercase font-semibold">Payment Terms</span>
+                        <span className="text-xs font-semibold text-foreground">{detailPlan.rawTerms}</span>
+                      </div>
                     </div>
-                  )}
-                </div>
-              )}
+                    <div className="pt-2 border-t border-border/60 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                      <span className="font-semibold text-primary">
+                        {formatPaymentScheduleSummary(detailPlan)}
+                      </span>
+                      <Badge variant="outline" className="font-mono text-[10px] text-primary border-primary/30">
+                        {detailPlan.shortBadge} · Due {detailPlan.dueDate}
+                      </Badge>
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
           </div>
 

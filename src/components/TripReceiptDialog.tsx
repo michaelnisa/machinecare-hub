@@ -45,6 +45,11 @@ import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { PaymentTermsInput } from "@/components/fleet/PaymentTermsInput";
 import { isLogistixwareAccount } from "@/services/customerService";
+import {
+  parsePaymentTerms,
+  buildPaymentPlanMetadata,
+  formatTermAmount,
+} from "@/lib/payment-terms";
 
 export interface PaymentAccountSettings {
   bankName: string;
@@ -131,7 +136,9 @@ export function TripReceiptDialog({
     try {
       const saved = localStorage.getItem("trip_receipt_payment_settings");
       if (saved) return JSON.parse(saved);
-    } catch {}
+    } catch {
+      // Ignore storage read errors
+    }
     return DEFAULT_PAYMENT_ACCOUNTS;
   });
 
@@ -204,6 +211,13 @@ export function TripReceiptDialog({
       cargoMeta.client_billing_amount = Number(clientPrice) || 0;
       cargoMeta.billing_currency = billingCurrency;
       cargoMeta.payment_terms = paymentTerms;
+      cargoMeta.payment_plan = buildPaymentPlanMetadata(paymentTerms, {
+        totalAmount: billingCurrency === "USD" ? pricingCalculations.totalPayableUsd : pricingCalculations.totalPayableTzs,
+        currency: billingCurrency,
+        startDate: trip.start_at || trip.created_at,
+        estimatedReturnDate: trip.estimated_return_at,
+        estimatedTurnaroundDays: trip.roundtrip_hours_est ? Math.max(1, Math.round(Number(trip.roundtrip_hours_est) / 24)) : 2,
+      });
       cargoMeta.tax_percent = taxPercent;
       cargoMeta.include_statutory_tolls = includeStatutoryTolls;
       if (customLogoUrl) cargoMeta.custom_logo_url = customLogoUrl;
@@ -806,6 +820,40 @@ export function TripReceiptDialog({
                           : `${Math.round(pricingCalculations.totalPayableTzs).toLocaleString()} TZS`}
                       </span>
                     </div>
+
+                    {(() => {
+                      const receiptPlan = parsePaymentTerms(paymentTerms, {
+                        totalAmount: billingCurrency === "USD" ? pricingCalculations.totalPayableUsd : pricingCalculations.totalPayableTzs,
+                        currency: billingCurrency,
+                        startDate: trip.start_at || trip.created_at,
+                        estimatedReturnDate: trip.estimated_return_at,
+                        estimatedTurnaroundDays: trip.roundtrip_hours_est ? Math.max(1, Math.round(Number(trip.roundtrip_hours_est) / 24)) : 2,
+                      });
+                      return (
+                        <div className="border-t pt-1.5 mt-1 space-y-0.5 text-[10.5px] text-slate-600">
+                          {receiptPlan.model === "split" && receiptPlan.totalAmount > 0 && (
+                            <>
+                              <div className="flex justify-between">
+                                <span>Advance ({receiptPlan.advancePercent}%):</span>
+                                <span className="font-mono font-semibold text-emerald-700">
+                                  {formatTermAmount(receiptPlan.advanceAmount, billingCurrency)}
+                                </span>
+                              </div>
+                              <div className="flex justify-between">
+                                <span>Balance ({receiptPlan.balancePercent}%):</span>
+                                <span className="font-mono font-semibold text-slate-900">
+                                  {formatTermAmount(receiptPlan.balanceAmount, billingCurrency)}
+                                </span>
+                              </div>
+                            </>
+                          )}
+                          <div className="flex justify-between">
+                            <span>Target Due Date:</span>
+                            <span className="font-mono font-semibold text-slate-900">{receiptPlan.dueDate}</span>
+                          </div>
+                        </div>
+                      );
+                    })()}
                   </div>
                 </div>
 

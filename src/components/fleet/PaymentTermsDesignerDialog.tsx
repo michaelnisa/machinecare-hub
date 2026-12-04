@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
 import {
   Dialog,
   DialogContent,
@@ -21,9 +21,14 @@ import {
   FileCheck2,
   Clock,
   Percent,
+  Truck,
 } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
+import {
+  parsePaymentTerms,
+  formatPaymentScheduleSummary,
+} from "@/lib/payment-terms";
 
 export const DEFAULT_PAYMENT_TERM_PRESETS = [
   "100% Full Payment",
@@ -34,11 +39,53 @@ export const DEFAULT_PAYMENT_TERM_PRESETS = [
 
 const LOCAL_STORAGE_KEY = "machinecare_custom_payment_terms";
 
+type DesignerStructure = "split" | "invoicing" | "full" | "delivery";
+
 interface PaymentTermsDesignerDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   currentTerms: string;
   onApplyTerms: (designedTerms: string) => void;
+  freightAmount?: number;
+  currency?: "USD" | "TZS";
+  estimatedDays?: number;
+}
+
+function buildDesignerText(params: {
+  structureType: DesignerStructure;
+  advancePercent: number;
+  advanceMilestone: string;
+  balanceMilestone: string;
+  customDays: number;
+  extraClause: string;
+}): string {
+  const { structureType, advancePercent, advanceMilestone, balanceMilestone, customDays, extraClause } = params;
+  let generated = "";
+
+  if (structureType === "full") {
+    generated = "100% Full Payment";
+  } else if (structureType === "delivery") {
+    generated = "Upon Delivery & Offloading";
+  } else if (structureType === "invoicing") {
+    generated = `${Math.max(1, customDays || 30)} days after delivery Invoicing`;
+  } else {
+    const balance = Math.max(0, 100 - advancePercent);
+    if (advancePercent >= 100) {
+      generated = advanceMilestone ? `100% Full Payment ${advanceMilestone}` : "100% Full Payment";
+    } else if (advancePercent <= 0) {
+      generated = balanceMilestone ? `100% Balance payable ${balanceMilestone}` : "Upon Delivery & Offloading";
+    } else {
+      const advPart = advanceMilestone ? `Advance ${advancePercent}% ${advanceMilestone}` : `Advance ${advancePercent}%`;
+      const balPart = balanceMilestone ? `${balance}% ${balanceMilestone}` : `${balance}% after delivery`;
+      generated = `${advPart} and ${balPart}`;
+    }
+  }
+
+  if (extraClause.trim()) {
+    generated += ` · (${extraClause.trim()})`;
+  }
+
+  return generated.replace(/\s{2,}/g, " ").trim();
 }
 
 export function PaymentTermsDesignerDialog({
@@ -46,13 +93,16 @@ export function PaymentTermsDesignerDialog({
   onOpenChange,
   currentTerms,
   onApplyTerms,
+  freightAmount = 0,
+  currency = "USD",
+  estimatedDays = 2,
 }: PaymentTermsDesignerDialogProps) {
   // Designer state
   const [advancePercent, setAdvancePercent] = useState<number>(70);
-  const [advanceMilestone, setAdvanceMilestone] = useState<string>("upon loading & departure");
-  const [balanceMilestone, setBalanceMilestone] = useState<string>("after 30 days of delivery invoicing");
+  const [advanceMilestone, setAdvanceMilestone] = useState<string>("");
+  const [balanceMilestone, setBalanceMilestone] = useState<string>("after 30 days");
   const [customDays, setCustomDays] = useState<number>(30);
-  const [structureType, setStructureType] = useState<"split" | "invoicing" | "full">("split");
+  const [structureType, setStructureType] = useState<DesignerStructure>("split");
   const [extraClause, setExtraClause] = useState<string>("");
   const [previewTerms, setPreviewTerms] = useState<string>("");
 
@@ -71,57 +121,85 @@ export function PaymentTermsDesignerDialog({
     }
   }, [open]);
 
-  // When dialog opens, initialize from currentTerms if matched or fallback to defaults
+  // When dialog opens, hydrate structure controls accurately from currentTerms WITHOUT overwriting previewTerms
   useEffect(() => {
     if (!open) return;
 
-    if (currentTerms) {
-      setPreviewTerms(currentTerms);
-      // Try to detect percentage if possible
-      const match70 = currentTerms.includes("70%");
-      const match50 = currentTerms.includes("50%");
-      const match100 = currentTerms.includes("100%");
-      if (match70) {
-        setStructureType("split");
-        setAdvancePercent(70);
-      } else if (match50) {
-        setStructureType("split");
-        setAdvancePercent(50);
-      } else if (match100) {
-        setStructureType("full");
-        setAdvancePercent(100);
-      }
+    const initial = (currentTerms || "").trim() || "Advance 70% and 30% after 30 days";
+    setPreviewTerms(initial);
+    setExtraClause("");
+
+    const parsed = parsePaymentTerms(initial);
+    if (parsed.model === "full_upfront") {
+      setStructureType("full");
+      setAdvancePercent(100);
+    } else if (parsed.model === "post_delivery_credit") {
+      setStructureType("invoicing");
+      setCustomDays(parsed.creditDays || 30);
+      setAdvancePercent(0);
+    } else if (parsed.model === "on_delivery") {
+      setStructureType("delivery");
+      setAdvancePercent(0);
     } else {
-      setPreviewTerms("Advance 70% and 30% after 30 days");
+      setStructureType("split");
+      setAdvancePercent(parsed.advancePercent || 70);
+      setAdvanceMilestone(
+        /upon\s+loading/i.test(initial)
+          ? "upon loading & departure"
+          : /upon\s+order\s+booking/i.test(initial)
+          ? "upon order booking & dispatch"
+          : ""
+      );
+      if (parsed.creditDays === 15) {
+        setBalanceMilestone("after 15 days of delivery");
+      } else if (parsed.creditDays === 45) {
+        setBalanceMilestone("after 45 days of delivery");
+      } else if (parsed.creditDays === 60) {
+        setBalanceMilestone("after 60 days of delivery");
+      } else if (parsed.creditDays > 0) {
+        setBalanceMilestone("after 30 days");
+      } else if (/offloading/i.test(initial)) {
+        setBalanceMilestone("upon delivery & offloading");
+      } else {
+        setBalanceMilestone("after delivery");
+      }
     }
   }, [open, currentTerms]);
 
-  // Re-calculate generated terms whenever parameters change
-  useEffect(() => {
-    let generated = "";
+  const regenerate = (overrides: Partial<{
+    structureType: DesignerStructure;
+    advancePercent: number;
+    advanceMilestone: string;
+    balanceMilestone: string;
+    customDays: number;
+    extraClause: string;
+  }>) => {
+    const next = {
+      structureType: overrides.structureType ?? structureType,
+      advancePercent: overrides.advancePercent ?? advancePercent,
+      advanceMilestone: overrides.advanceMilestone ?? advanceMilestone,
+      balanceMilestone: overrides.balanceMilestone ?? balanceMilestone,
+      customDays: overrides.customDays ?? customDays,
+      extraClause: overrides.extraClause ?? extraClause,
+    };
+    setStructureType(next.structureType);
+    setAdvancePercent(next.advancePercent);
+    setAdvanceMilestone(next.advanceMilestone);
+    setBalanceMilestone(next.balanceMilestone);
+    setCustomDays(next.customDays);
+    setExtraClause(next.extraClause);
+    setPreviewTerms(buildDesignerText(next));
+  };
 
-    if (structureType === "full") {
-      generated = "100% Full Payment upon Booking";
-    } else if (structureType === "invoicing") {
-      generated = `${customDays} days after delivery Invoicing`;
-    } else {
-      // Split
-      const balance = 100 - advancePercent;
-      if (advancePercent === 100) {
-        generated = `100% Full Payment ${advanceMilestone}`;
-      } else if (advancePercent === 0) {
-        generated = `100% Balance payable ${balanceMilestone}`;
-      } else {
-        generated = `Advance ${advancePercent}% ${advanceMilestone} and ${balance}% ${balanceMilestone}`;
-      }
-    }
-
-    if (extraClause.trim()) {
-      generated += ` · (${extraClause.trim()})`;
-    }
-
-    setPreviewTerms(generated);
-  }, [structureType, advancePercent, advanceMilestone, balanceMilestone, customDays, extraClause]);
+  const liveParsed = useMemo(
+    () =>
+      parsePaymentTerms(previewTerms, {
+        totalAmount: freightAmount,
+        currency,
+        estimatedTurnaroundDays: estimatedDays,
+      }),
+    [previewTerms, freightAmount, currency, estimatedDays]
+  );
 
   const handleApply = () => {
     const final = previewTerms.trim();
@@ -130,7 +208,7 @@ export function PaymentTermsDesignerDialog({
       return;
     }
     onApplyTerms(final);
-    toast.success("Payment terms applied to trip");
+    toast.success("Payment terms applied");
     onOpenChange(false);
   };
 
@@ -159,7 +237,9 @@ export function PaymentTermsDesignerDialog({
     try {
       localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(updated));
       toast.success("Preset removed");
-    } catch (e) {}
+    } catch {
+      // Ignore storage write errors
+    }
   };
 
   const balancePercent = Math.max(0, 100 - advancePercent);
@@ -170,10 +250,10 @@ export function PaymentTermsDesignerDialog({
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2 text-lg">
             <SlidersHorizontal className="h-5 w-5 text-primary" />
-            Design & Customize Payment Terms
+            Design &amp; Customize Payment Terms
           </DialogTitle>
           <p className="text-xs text-muted-foreground">
-            Configure advance/balance payment splits, statutory credit periods, delivery invoicing terms, and milestone conditions.
+            Configure advance/balance splits, credit periods, delivery invoicing, or full upfront settlement. Due dates and finance schedules calculate automatically.
           </p>
         </DialogHeader>
 
@@ -184,7 +264,7 @@ export function PaymentTermsDesignerDialog({
               <span className="text-xs font-bold text-foreground flex items-center gap-1.5">
                 <CreditCard className="h-3.5 w-3.5 text-primary" /> Standard Commercial Terms
               </span>
-              <span className="text-[10px] text-muted-foreground">Click to load</span>
+              <span className="text-[10px] text-muted-foreground">Click to load exact preset</span>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               {DEFAULT_PAYMENT_TERM_PRESETS.map((preset) => (
@@ -193,6 +273,7 @@ export function PaymentTermsDesignerDialog({
                   type="button"
                   onClick={() => {
                     setPreviewTerms(preset);
+                    setExtraClause("");
                     if (preset === "100% Full Payment") {
                       setStructureType("full");
                       setAdvancePercent(100);
@@ -204,6 +285,7 @@ export function PaymentTermsDesignerDialog({
                     } else if (preset === "30 days after delivery Invoicing") {
                       setStructureType("invoicing");
                       setCustomDays(30);
+                      setAdvancePercent(0);
                     } else if (preset === "50% advance 50% after delivery") {
                       setStructureType("split");
                       setAdvancePercent(50);
@@ -212,7 +294,7 @@ export function PaymentTermsDesignerDialog({
                     }
                   }}
                   className={cn(
-                    "text-left p-2.5 rounded-lg border text-xs transition-all flex items-center justify-between gap-2",
+                    "text-left p-2.5 rounded-lg border text-xs transition-all flex items-center justify-between gap-2 cursor-pointer",
                     previewTerms === preset
                       ? "border-primary bg-primary/10 text-primary font-semibold shadow-xs"
                       : "border-border/60 bg-background hover:border-primary/40 text-foreground"
@@ -228,47 +310,61 @@ export function PaymentTermsDesignerDialog({
           {/* Structure Selector */}
           <div className="space-y-2">
             <Label className="text-xs font-semibold">Payment Structure Model</Label>
-            <div className="grid grid-cols-3 gap-2">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
               <button
                 type="button"
-                onClick={() => setStructureType("split")}
+                onClick={() => regenerate({ structureType: "split", advancePercent: advancePercent > 0 && advancePercent < 100 ? advancePercent : 70 })}
                 className={cn(
-                  "p-2.5 rounded-lg border text-xs text-center font-medium transition-all",
+                  "p-2.5 rounded-lg border text-xs text-center font-medium transition-all cursor-pointer",
                   structureType === "split"
                     ? "border-primary bg-primary/10 text-primary font-bold shadow-xs"
                     : "border-border bg-background hover:bg-muted/40 text-foreground"
                 )}
               >
                 <Percent className="h-4 w-4 mx-auto mb-1 text-primary" />
-                Advance + Balance Split
+                Advance + Balance
               </button>
 
               <button
                 type="button"
-                onClick={() => setStructureType("invoicing")}
+                onClick={() => regenerate({ structureType: "invoicing", customDays: customDays || 30 })}
                 className={cn(
-                  "p-2.5 rounded-lg border text-xs text-center font-medium transition-all",
+                  "p-2.5 rounded-lg border text-xs text-center font-medium transition-all cursor-pointer",
                   structureType === "invoicing"
                     ? "border-primary bg-primary/10 text-primary font-bold shadow-xs"
                     : "border-border bg-background hover:bg-muted/40 text-foreground"
                 )}
               >
                 <Calendar className="h-4 w-4 mx-auto mb-1 text-primary" />
-                Post-Delivery Invoicing
+                Post-Delivery Credit
               </button>
 
               <button
                 type="button"
-                onClick={() => setStructureType("full")}
+                onClick={() => regenerate({ structureType: "full", advancePercent: 100 })}
                 className={cn(
-                  "p-2.5 rounded-lg border text-xs text-center font-medium transition-all",
+                  "p-2.5 rounded-lg border text-xs text-center font-medium transition-all cursor-pointer",
                   structureType === "full"
                     ? "border-primary bg-primary/10 text-primary font-bold shadow-xs"
                     : "border-border bg-background hover:bg-muted/40 text-foreground"
                 )}
               >
                 <CreditCard className="h-4 w-4 mx-auto mb-1 text-primary" />
-                100% Upfront Full
+                100% Upfront
+              </button>
+
+              <button
+                type="button"
+                onClick={() => regenerate({ structureType: "delivery", advancePercent: 0 })}
+                className={cn(
+                  "p-2.5 rounded-lg border text-xs text-center font-medium transition-all cursor-pointer",
+                  structureType === "delivery"
+                    ? "border-primary bg-primary/10 text-primary font-bold shadow-xs"
+                    : "border-border bg-background hover:bg-muted/40 text-foreground"
+                )}
+              >
+                <Truck className="h-4 w-4 mx-auto mb-1 text-primary" />
+                On Delivery (COD)
               </button>
             </div>
           </div>
@@ -293,22 +389,22 @@ export function PaymentTermsDesignerDialog({
                 <div className="pt-2 px-1">
                   <Slider
                     value={[advancePercent]}
-                    onValueChange={(val) => setAdvancePercent(val[0])}
-                    min={0}
-                    max={100}
+                    onValueChange={(val) => regenerate({ advancePercent: val[0] })}
+                    min={5}
+                    max={95}
                     step={5}
                     className="cursor-pointer"
                   />
                 </div>
 
                 {/* Quick Split Pills */}
-                <div className="flex items-center gap-1.5 pt-1">
+                <div className="flex flex-wrap items-center gap-1.5 pt-1">
                   {[
                     { label: "70 / 30", adv: 70 },
                     { label: "50 / 50", adv: 50 },
+                    { label: "60 / 40", adv: 60 },
                     { label: "30 / 70", adv: 30 },
                     { label: "80 / 20", adv: 80 },
-                    { label: "100% Full", adv: 100 },
                   ].map((btn) => (
                     <Button
                       key={btn.label}
@@ -316,7 +412,7 @@ export function PaymentTermsDesignerDialog({
                       variant={advancePercent === btn.adv ? "default" : "outline"}
                       size="sm"
                       className="h-6 text-[11px] px-2"
-                      onClick={() => setAdvancePercent(btn.adv)}
+                      onClick={() => regenerate({ advancePercent: btn.adv })}
                     >
                       {btn.label}
                     </Button>
@@ -329,14 +425,14 @@ export function PaymentTermsDesignerDialog({
                   <Label className="text-xs">Advance Payment Condition</Label>
                   <select
                     value={advanceMilestone}
-                    onChange={(e) => setAdvanceMilestone(e.target.value)}
+                    onChange={(e) => regenerate({ advanceMilestone: e.target.value })}
                     className="h-9 w-full rounded-md border border-input bg-background px-2.5 text-xs"
                   >
-                    <option value="upon loading & departure">upon loading & departure</option>
-                    <option value="upon order booking & dispatch">upon order booking & dispatch</option>
+                    <option value="">(Standard — on dispatch)</option>
+                    <option value="upon loading & departure">upon loading &amp; departure</option>
+                    <option value="upon order booking & dispatch">upon order booking &amp; dispatch</option>
                     <option value="upfront before transit">upfront before transit</option>
                     <option value="upon arrival at pickup border">upon arrival at pickup border</option>
-                    <option value="">(No extra condition)</option>
                   </select>
                 </div>
 
@@ -344,17 +440,17 @@ export function PaymentTermsDesignerDialog({
                   <Label className="text-xs">Balance Payment Milestone</Label>
                   <select
                     value={balanceMilestone}
-                    onChange={(e) => setBalanceMilestone(e.target.value)}
+                    onChange={(e) => regenerate({ balanceMilestone: e.target.value })}
                     className="h-9 w-full rounded-md border border-input bg-background px-2.5 text-xs"
                   >
-                    <option value="after 30 days of delivery invoicing">after 30 days of delivery invoicing</option>
                     <option value="after 30 days">after 30 days</option>
+                    <option value="after 30 days of delivery invoicing">after 30 days of delivery invoicing</option>
                     <option value="after delivery">after delivery</option>
-                    <option value="upon delivery & offloading">upon delivery & offloading</option>
+                    <option value="upon delivery & offloading">upon delivery &amp; offloading</option>
                     <option value="after 15 days of delivery">after 15 days of delivery</option>
                     <option value="after 45 days of delivery">after 45 days of delivery</option>
                     <option value="after 60 days of delivery">after 60 days of delivery</option>
-                    <option value="upon verified POD and interchange return">upon verified POD & interchange return</option>
+                    <option value="upon verified POD and interchange return">upon verified POD &amp; interchange return</option>
                   </select>
                 </div>
               </div>
@@ -363,27 +459,27 @@ export function PaymentTermsDesignerDialog({
 
           {structureType === "invoicing" && (
             <div className="space-y-3 rounded-xl border border-border bg-card p-4">
-              <Label className="text-xs font-semibold">Credit Window (Days after Invoicing)</Label>
+              <Label className="text-xs font-semibold">Credit Window (Days after Delivery / Invoicing)</Label>
               <div className="flex items-center gap-3">
                 <Input
                   type="number"
-                  min={0}
-                  max={120}
+                  min={1}
+                  max={180}
                   value={customDays}
-                  onChange={(e) => setCustomDays(Number(e.target.value) || 0)}
+                  onChange={(e) => regenerate({ customDays: Math.max(1, Number(e.target.value) || 30) })}
                   className="w-28 h-9 font-mono text-sm font-bold"
                 />
                 <span className="text-xs text-muted-foreground font-medium">Days credit terms</span>
               </div>
-              <div className="flex items-center gap-1.5 pt-1">
-                {[15, 30, 45, 60, 90].map((d) => (
+              <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                {[7, 15, 30, 45, 60, 90].map((d) => (
                   <Button
                     key={d}
                     type="button"
                     variant={customDays === d ? "default" : "outline"}
                     size="sm"
                     className="h-6 text-[11px] px-2.5"
-                    onClick={() => setCustomDays(d)}
+                    onClick={() => regenerate({ customDays: d })}
                   >
                     Net {d} Days
                   </Button>
@@ -400,7 +496,7 @@ export function PaymentTermsDesignerDialog({
             </Label>
             <Input
               value={extraClause}
-              onChange={(e) => setExtraClause(e.target.value)}
+              onChange={(e) => regenerate({ extraClause: e.target.value })}
               placeholder="e.g. Subject to verified empty container return / interchange receipt"
               className="h-8 text-xs"
             />
@@ -412,8 +508,8 @@ export function PaymentTermsDesignerDialog({
               <Label className="text-xs font-bold text-foreground flex items-center gap-1.5">
                 <FileCheck2 className="h-4 w-4 text-primary" /> Live Formatted Payment Terms Output
               </Label>
-              <Badge variant="outline" className="text-[10px] bg-background font-medium">
-                Editable Direct
+              <Badge variant="outline" className="text-[10px] bg-background font-semibold text-primary">
+                {liveParsed.shortBadge}
               </Badge>
             </div>
 
@@ -425,9 +521,16 @@ export function PaymentTermsDesignerDialog({
               placeholder="Payment terms text preview..."
             />
 
+            <div className="rounded-lg bg-background/80 border border-border/70 px-2.5 py-2 text-[11px] flex items-center gap-2 text-muted-foreground">
+              <Clock className="h-3.5 w-3.5 text-primary shrink-0" />
+              <span className="font-medium text-foreground">
+                {formatPaymentScheduleSummary(liveParsed, currency)}
+              </span>
+            </div>
+
             <div className="flex items-center justify-between pt-1">
               <p className="text-[11px] text-muted-foreground">
-                This exact text will appear on the dispatch sheet, driver waybill, and client receipt.
+                Synced automatically to Create Trip, Waybill, Finance Trips, and Commercial Invoices.
               </p>
               <Button
                 type="button"
@@ -481,7 +584,7 @@ export function PaymentTermsDesignerDialog({
             Cancel
           </Button>
           <Button type="button" onClick={handleApply} className="gap-1.5">
-            <Check className="h-4 w-4" /> Apply Terms to Trip
+            <Check className="h-4 w-4" /> Apply Terms
           </Button>
         </DialogFooter>
       </DialogContent>

@@ -841,3 +841,94 @@ export function getAllCorridors(): CrossBorderCorridor[] {
   const custom = getCustomCorridors();
   return [...custom, ...CROSS_BORDER_CORRIDORS];
 }
+
+export function isPoshoCorridorExpense(item: Pick<CorridorExpenseItem, "id" | "title" | "countryStage">): boolean {
+  const stage = String(item.countryStage || "").trim().toLowerCase();
+  const id = String(item.id || "").trim().toLowerCase();
+  const title = String(item.title || "").trim().toLowerCase();
+  return stage === "driver posho" || id.includes("posho") || title.includes("posho");
+}
+
+/**
+ * Returns ONLY the route's automatic Driver Posho expense line(s) for a corridor,
+ * always keeping TZS Posho exact in TZS and USD Posho exact in USD.
+ * If a custom corridor defines `driverPosho` without explicit expense rows, synthesizes them cleanly.
+ */
+export function buildCorridorPoshoExpenses(
+  corridor: CrossBorderCorridor,
+  exchangeRate = DEFAULT_USD_TO_TZS_RATE
+): CorridorExpenseItem[] {
+  const safeRate = exchangeRate > 0 ? exchangeRate : DEFAULT_USD_TO_TZS_RATE;
+  const explicitPosho = (corridor.expenses || []).filter((e) => isPoshoCorridorExpense(e));
+
+  if (explicitPosho.length > 0) {
+    return explicitPosho.map((e) => {
+      const nativeCur = String(e.localCurrency || "TZS").toUpperCase();
+      if (nativeCur === "USD") {
+        const usd = Number(e.defaultAmountLocal ?? e.defaultAmountUsd) || 0;
+        return {
+          ...e,
+          countryStage: "Driver Posho",
+          localCurrency: "USD",
+          defaultAmountLocal: usd,
+          defaultAmountUsd: usd,
+          defaultAmountTzs: convertUsdToTzs(usd, safeRate),
+          isRequired: true,
+        };
+      }
+      const tzs = Math.round(Number(e.defaultAmountLocal ?? e.defaultAmountTzs) || 0);
+      return {
+        ...e,
+        countryStage: "Driver Posho",
+        localCurrency: "TZS",
+        defaultAmountLocal: tzs,
+        defaultAmountTzs: tzs,
+        defaultAmountUsd: convertTzsToUsd(tzs, safeRate),
+        isRequired: true,
+      };
+    });
+  }
+
+  const synthesized: CorridorExpenseItem[] = [];
+  if (corridor.driverPosho) {
+    if (corridor.driverPosho.tzs > 0) {
+      const tzs = Math.round(corridor.driverPosho.tzs);
+      synthesized.push({
+        id: `${corridor.id}_driver_posho_tzs`,
+        title: `Driver Posho (${corridor.name})`,
+        category: "other",
+        defaultAmountTzs: tzs,
+        defaultAmountUsd: convertTzsToUsd(tzs, safeRate),
+        localCurrency: "TZS",
+        defaultAmountLocal: tzs,
+        countryStage: "Driver Posho",
+        isRequired: true,
+        notes: `Automatic Route Driver Posho for ${corridor.name} (${corridor.driverPosho.label}).`,
+      });
+    }
+    if ((corridor.driverPosho.usd || 0) > 0) {
+      const usd = Number(corridor.driverPosho.usd);
+      synthesized.push({
+        id: `${corridor.id}_driver_posho_usd`,
+        title: `Driver Posho USD (${corridor.name})`,
+        category: "other",
+        defaultAmountUsd: usd,
+        defaultAmountTzs: convertUsdToTzs(usd, safeRate),
+        localCurrency: "USD",
+        defaultAmountLocal: usd,
+        countryStage: "Driver Posho",
+        isRequired: true,
+        notes: `Automatic USD Route Driver Posho for ${corridor.name} ($${usd} USD).`,
+      });
+    }
+  }
+  return synthesized;
+}
+
+/**
+ * Returns optional (non-Posho) border/checkpoint corridor expenses so dispatchers
+ * can add them with one click only when incurred.
+ */
+export function getCorridorOptionalExpenses(corridor: CrossBorderCorridor): CorridorExpenseItem[] {
+  return (corridor.expenses || []).filter((e) => !isPoshoCorridorExpense(e));
+}

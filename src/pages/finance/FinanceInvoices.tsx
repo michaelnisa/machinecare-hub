@@ -59,7 +59,15 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { CustomerSelect } from "@/components/fleet/CustomerSelect";
+import { PaymentTermsInput } from "@/components/fleet/PaymentTermsInput";
 import { isLogistixwareAccount } from "@/services/customerService";
+import {
+  parsePaymentTerms,
+  formatPaymentScheduleSummary,
+  extractPaymentTermsFromNotes,
+  upsertPaymentTermsInNotes,
+  formatTermAmount,
+} from "@/lib/payment-terms";
 
 function renderInvoiceItemDescription(desc: string) {
   if (desc.includes("[WB-") || desc.includes("Route:") || desc.includes("Truck:")) {
@@ -129,8 +137,9 @@ export default function FinanceInvoices() {
   const [clientEmail, setClientEmail] = useState("");
   const [clientPhone, setClientPhone] = useState("");
   const [selectedMachine, setSelectedMachine] = useState("none");
+  const [paymentTerms, setPaymentTerms] = useState("30 days after delivery Invoicing");
   const [dueDate, setDueDate] = useState(
-    new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10)
+    () => parsePaymentTerms("30 days after delivery Invoicing").dueDate
   );
   const [taxRate, setTaxRate] = useState("0");
   const [discount, setDiscount] = useState("0");
@@ -313,6 +322,27 @@ export default function FinanceInvoices() {
     return { count, estimatedValue };
   }, [uninvoicedTrips]);
 
+  const resolveInvoicePaymentTerms = (inv: FinanceInvoice | null | undefined): string => {
+    if (!inv) return "30 days after delivery Invoicing";
+    const fromNotes = extractPaymentTermsFromNotes(inv.notes);
+    if (fromNotes) return fromNotes;
+    if (inv.trip_id) {
+      const linked = availableTrips.find((t) => t.id === inv.trip_id);
+      const linkedMeta = parseCargoMeta(linked?.cargo_description);
+      if (linkedMeta?.payment_terms) return linkedMeta.payment_terms;
+    }
+    return "30 days after delivery Invoicing";
+  };
+
+  const handlePaymentTermsChange = (nextTerms: string) => {
+    setPaymentTerms(nextTerms);
+    const parsed = parsePaymentTerms(nextTerms, {
+      totalAmount: invoiceTotal,
+      currency: "TZS",
+    });
+    setDueDate(parsed.dueDate);
+  };
+
   const startInvoiceForTrip = (trip: any) => {
     const meta = parseCargoMeta(trip.cargo_description);
     const rate = Number(meta?.exchange_rate) || 2600;
@@ -323,11 +353,37 @@ export default function FinanceInvoices() {
     const vehicleRef = trip.machines?.plate_number || trip.machines?.name || "Heavy Fleet Truck";
     const client = (meta?.client || trip.client_name || "").trim() || "Commercial Client";
     const orderRef = meta?.order_no ? ` · DO #${meta.order_no}` : "";
+    const tripTerms = meta?.payment_terms || "Upon Delivery & Offloading";
+    const tripTaxPct = Number(meta?.tax_percent) || 0;
+    const estTotalTzs = Math.round((tzsAmt > 0 ? tzsAmt : 1500000) * (1 + tripTaxPct / 100));
+    const parsedPlan = parsePaymentTerms(tripTerms, {
+      totalAmount: estTotalTzs,
+      currency: "TZS",
+      startDate: trip.start_at || new Date(),
+      estimatedReturnDate: meta?.estimated_return_at || null,
+      estimatedTurnaroundDays: meta?.est_hours ? Math.max(1, Math.round(Number(meta.est_hours) / 24)) : 2,
+    });
 
     setClientName(client);
     setSelectedMachine(trip.machine_id || "none");
     setSelectedTripForInvoice(trip.id);
     setSelectedTripIds([trip.id]);
+    setPaymentTerms(tripTerms);
+    setDueDate(parsedPlan.dueDate);
+    setTaxRate(String(tripTaxPct));
+    setNotes(
+      upsertPaymentTermsInNotes(
+        meta?.order_no ? `Client Order / DO: ${meta.order_no}` : "",
+        tripTerms,
+        {
+          totalAmount: estTotalTzs,
+          currency: "TZS",
+          startDate: trip.start_at || new Date(),
+          estimatedReturnDate: meta?.estimated_return_at || null,
+          estimatedTurnaroundDays: meta?.est_hours ? Math.max(1, Math.round(Number(meta.est_hours) / 24)) : 2,
+        }
+      )
+    );
     setLineItems([
       {
         description: `Commercial Freight Haulage: ${trip.origin || "Origin"} to ${trip.destination || "Destination"} [${vehicleRef}${orderRef}] - ${cargo || "General Freight"}`,
@@ -390,6 +446,20 @@ export default function FinanceInvoices() {
     });
 
     setLineItems(newItems);
+    const firstMeta = parseCargoMeta(chosen[0]?.cargo_description);
+    if (firstMeta?.payment_terms) {
+      const combinedSubtotal = newItems.reduce((s, it) => s + it.unit_price * it.quantity, 0);
+      const parsed = parsePaymentTerms(firstMeta.payment_terms, {
+        totalAmount: combinedSubtotal,
+        currency: "TZS",
+        startDate: chosen[0]?.start_at || new Date(),
+        estimatedReturnDate: firstMeta?.estimated_return_at || null,
+        estimatedTurnaroundDays: firstMeta?.est_hours ? Math.max(1, Math.round(Number(firstMeta.est_hours) / 24)) : 2,
+      });
+      setPaymentTerms(firstMeta.payment_terms);
+      setDueDate(parsed.dueDate);
+      if (firstMeta.tax_percent != null) setTaxRate(String(firstMeta.tax_percent));
+    }
     toast.success(`Consolidated ${newItems.length} trips into invoice line items!`);
   };
 
@@ -419,6 +489,10 @@ export default function FinanceInvoices() {
     setSubmittingInvoice(true);
     try {
       const tripIdToLink = selectedTripForInvoice || (selectedTripIds.length === 1 ? selectedTripIds[0] : undefined);
+      const enrichedNotes = upsertPaymentTermsInNotes(notes, paymentTerms, {
+        totalAmount: invoiceTotal,
+        currency: "TZS",
+      });
       const res = await createFinanceInvoice(organisation.id, {
         client_name: clientName,
         client_email: clientEmail,
@@ -428,7 +502,7 @@ export default function FinanceInvoices() {
         due_date: dueDate,
         tax_rate_percent: Number(taxRate || 0),
         discount_amount: Number(discount || 0),
-        notes,
+        notes: enrichedNotes,
         items: lineItems,
       });
 
@@ -444,6 +518,11 @@ export default function FinanceInvoices() {
       setClientEmail("");
       setClientPhone("");
       setSelectedMachine("none");
+      setPaymentTerms("30 days after delivery Invoicing");
+      setDueDate(parsePaymentTerms("30 days after delivery Invoicing").dueDate);
+      setTaxRate("0");
+      setDiscount("0");
+      setNotes("");
       setLineItems([{ description: "Freight Transport Services", quantity: 1, unit_price: 1500000 }]);
       loadData();
     } catch (err: any) {
@@ -650,6 +729,13 @@ export default function FinanceInvoices() {
               const tzsAmt = isUsd ? Math.round(rawAmt * rate) : Math.round(rawAmt);
               const client = meta?.client || trip.client_name || "Commercial Client";
               const plate = trip.machines?.plate_number || trip.machines?.name || "Truck";
+              const tripTermsPlan = parsePaymentTerms(meta?.payment_terms, {
+                totalAmount: tzsAmt,
+                currency: "TZS",
+                startDate: trip.start_at,
+                estimatedReturnDate: meta?.estimated_return_at,
+                estimatedTurnaroundDays: meta?.est_hours ? Math.max(1, Math.round(Number(meta.est_hours) / 24)) : 2,
+              });
 
               return (
                 <div
@@ -661,8 +747,16 @@ export default function FinanceInvoices() {
                     <div className="text-muted-foreground truncate">
                       {trip.origin} → {trip.destination} · <span className="font-mono">{plate}</span>
                     </div>
-                    <div className="font-semibold text-primary mt-0.5">
-                      {formatMoney(tzsAmt)}
+                    <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
+                      <span className="font-semibold text-primary">
+                        {formatMoney(tzsAmt)}
+                      </span>
+                      <span
+                        title={tripTermsPlan.rawTerms}
+                        className="text-[10px] px-1.5 py-0 rounded bg-primary/10 text-primary border border-primary/20 font-medium"
+                      >
+                        {tripTermsPlan.shortBadge}
+                      </span>
                     </div>
                   </div>
                   <Button
@@ -751,6 +845,12 @@ export default function FinanceInvoices() {
                 {filteredInvoices.map((inv) => {
                   const balance = Math.max(Number(inv.total_amount) - Number(inv.paid_amount || 0), 0);
                   const isPaid = inv.status === "paid" || balance === 0;
+                  const invTermsStr = resolveInvoicePaymentTerms(inv);
+                  const invPlan = parsePaymentTerms(invTermsStr, {
+                    totalAmount: Number(inv.total_amount) || 0,
+                    currency: (inv.currency || "TZS").toUpperCase() === "USD" ? "USD" : "TZS",
+                    startDate: inv.issued_at,
+                  });
 
                   return (
                     <tr key={inv.id} className="hover:bg-muted/30 transition-colors">
@@ -780,11 +880,17 @@ export default function FinanceInvoices() {
                         <span
                           className={
                             !isPaid && new Date(inv.due_date).getTime() < Date.now()
-                              ? "font-semibold text-rose-600"
-                              : "text-muted-foreground"
+                              ? "font-semibold text-rose-600 block"
+                              : "text-muted-foreground block"
                           }
                         >
                           {formatDate(inv.due_date)}
+                        </span>
+                        <span
+                          title={`${invPlan.rawTerms} · ${formatPaymentScheduleSummary(invPlan)}`}
+                          className="inline-flex items-center gap-1 mt-0.5 px-1.5 py-0 rounded bg-primary/10 text-primary border border-primary/20 text-[10px] font-medium"
+                        >
+                          {invPlan.shortBadge}
                         </span>
                       </td>
                       <td className="py-3.5 px-4 text-right font-bold text-foreground whitespace-nowrap">
@@ -1019,6 +1125,18 @@ export default function FinanceInvoices() {
               </div>
             </div>
 
+            {/* Payment Terms Model */}
+            <div className="pt-2 border-t border-border">
+              <PaymentTermsInput
+                label="Payment Terms Model (Auto-calculates Due Date & Settlement Schedule)"
+                value={paymentTerms}
+                onChange={handlePaymentTermsChange}
+                freightAmount={invoiceTotal}
+                currency="TZS"
+                showSchedulePreview={true}
+              />
+            </div>
+
             {/* Line Items */}
             <div className="space-y-2 pt-2 border-t border-border">
               <div className="flex items-center justify-between">
@@ -1160,8 +1278,70 @@ export default function FinanceInvoices() {
           </DialogHeader>
 
           <form onSubmit={handleRecordPayment} className="space-y-4 py-2">
+            {selectedInvoice && (() => {
+              const cur: "USD" | "TZS" = (selectedInvoice.currency || "TZS").toUpperCase() === "USD" ? "USD" : "TZS";
+              const total = Number(selectedInvoice.total_amount) || 0;
+              const paid = Number(selectedInvoice.paid_amount || 0);
+              const remaining = Math.max(total - paid, 0);
+              const payPlan = parsePaymentTerms(resolveInvoicePaymentTerms(selectedInvoice), {
+                totalAmount: total,
+                currency: cur,
+                startDate: selectedInvoice.issued_at,
+              });
+              const remainingAdvance = Math.max(payPlan.advanceAmount - paid, 0);
+
+              return (
+                <div className="rounded-lg border border-primary/20 bg-primary/5 p-3 space-y-2 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-foreground">{payPlan.rawTerms}</span>
+                    <Badge variant="outline" className="text-[10px] font-mono text-primary border-primary/30">
+                      {payPlan.shortBadge}
+                    </Badge>
+                  </div>
+                  <p className="text-[11px] text-muted-foreground">
+                    {formatPaymentScheduleSummary(payPlan, cur)}
+                  </p>
+                  {payPlan.model === "split" && remaining > 0 && (
+                    <div className="flex flex-wrap gap-1.5 pt-1 border-t border-border/60">
+                      {remainingAdvance > 0 && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className="h-6 text-[11px] px-2 border-emerald-500/40 text-emerald-700 dark:text-emerald-400"
+                          onClick={() => setPayAmount(String(remainingAdvance))}
+                        >
+                          Fill {payPlan.advancePercent}% Advance ({formatTermAmount(remainingAdvance, cur)})
+                        </Button>
+                      )}
+                      {payPlan.balanceAmount > 0 && payPlan.balanceAmount <= remaining && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className="h-6 text-[11px] px-2 border-amber-500/40 text-amber-700 dark:text-amber-400"
+                          onClick={() => setPayAmount(String(payPlan.balanceAmount))}
+                        >
+                          Fill {payPlan.balancePercent}% Balance ({formatTermAmount(payPlan.balanceAmount, cur)})
+                        </Button>
+                      )}
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="h-6 text-[11px] px-2"
+                        onClick={() => setPayAmount(String(remaining))}
+                      >
+                        Full Balance ({formatTermAmount(remaining, cur)})
+                      </Button>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+
             <div>
-              <Label htmlFor="payAmount" className="text-xs font-medium">Payment Amount (TZS) *</Label>
+              <Label htmlFor="payAmount" className="text-xs font-medium">Payment Amount ({selectedInvoice?.currency || "TZS"}) *</Label>
               <Input
                 id="payAmount"
                 type="number"
@@ -1228,6 +1408,13 @@ export default function FinanceInvoices() {
         const cleanNotes = (printInvoice.notes || "")
           .replace(/\[CONSOLIDATED_TRIPS:[^\]]+\]/g, "")
           .trim();
+        const printTermsStr = resolveInvoicePaymentTerms(printInvoice);
+        const printCur: "USD" | "TZS" = (printInvoice.currency || "TZS").toUpperCase() === "USD" ? "USD" : "TZS";
+        const printPlan = parsePaymentTerms(printTermsStr, {
+          totalAmount: Number(printInvoice.total_amount) || 0,
+          currency: printCur,
+          startDate: printInvoice.issued_at,
+        });
 
         return (
           <Dialog open={!!printInvoice} onOpenChange={() => setPrintInvoice(null)}>
@@ -1369,7 +1556,7 @@ export default function FinanceInvoices() {
                       </p>
                     )}
                     <div className="text-[10px] text-slate-500 pt-1 border-t border-slate-200/60 mt-2">
-                      Commercial Account · Payment Terms: <strong className="text-slate-700">Net 30 Days</strong>
+                      Commercial Account · Payment Terms: <strong className="text-slate-700">{printPlan.rawTerms}</strong>
                     </div>
                   </div>
 
@@ -1492,6 +1679,22 @@ export default function FinanceInvoices() {
                         )}
                       </span>
                     </div>
+                    {printPlan.model === "split" && printPlan.totalAmount > 0 && (
+                      <div className="pt-1.5 mt-1 border-t border-slate-200 space-y-0.5 text-[10.5px] text-slate-600">
+                        <div className="flex justify-between">
+                          <span>Advance ({printPlan.advancePercent}%):</span>
+                          <span className="font-mono font-semibold text-emerald-700">
+                            {formatTermAmount(printPlan.advanceAmount, printCur)}
+                          </span>
+                        </div>
+                        <div className="flex justify-between">
+                          <span>Balance ({printPlan.balancePercent}% · {printPlan.balanceMilestone}):</span>
+                          <span className="font-mono font-semibold text-slate-900">
+                            {formatTermAmount(printPlan.balanceAmount, printCur)}
+                          </span>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 </div>
 

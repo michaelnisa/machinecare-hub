@@ -16,6 +16,11 @@ import {
 import { formatMoney, formatDate, formatNumber } from "@/lib/format";
 import { convertToTzs } from "@/services/crossBorderCorridors";
 import {
+  parsePaymentTerms,
+  formatPaymentScheduleSummary,
+  type ParsedPaymentTerms,
+} from "@/lib/payment-terms";
+import {
   parseCargoMeta,
   extractCleanCargo,
   SAFE_MACHINE_COLUMNS,
@@ -45,6 +50,7 @@ import {
   FileCheck2,
   Pencil,
   Coins,
+  CreditCard,
 } from "lucide-react";
 import { toast } from "sonner";
 import {
@@ -72,6 +78,8 @@ interface TripFinancialRecord {
   marginPct: number;
   kmDriven: number;
   isInvoiced: boolean;
+  paymentTerms: string;
+  paymentPlan: ParsedPaymentTerms;
   safariFloat?: any;
   podStatus?: "verified" | "submitted" | "pending";
   driverName?: string;
@@ -259,6 +267,15 @@ export default function FinanceTrips() {
           podStatus = "submitted";
         }
 
+        const paymentTermsStr = meta?.payment_terms || "Upon Delivery & Offloading";
+        const paymentPlan = parsePaymentTerms(paymentTermsStr, {
+          totalAmount: revenue,
+          currency: "TZS",
+          startDate: t.start_at || new Date().toISOString(),
+          estimatedReturnDate: meta?.estimated_return_at || null,
+          estimatedTurnaroundDays: meta?.est_hours ? Math.max(1, Math.round(Number(meta.est_hours) / 24)) : 2,
+        });
+
         return {
           id: t.id,
           origin: t.origin || "Origin",
@@ -276,6 +293,8 @@ export default function FinanceTrips() {
           marginPct,
           kmDriven: km,
           isInvoiced: invoicedTripSet.has(t.id) || !!meta?.invoice_id || !!meta?.invoice_number,
+          paymentTerms: paymentPlan.rawTerms,
+          paymentPlan,
           safariFloat: sFloat || (t as any).safari_float || null,
           podStatus,
           driverName: driverObj?.full_name || undefined,
@@ -332,7 +351,8 @@ export default function FinanceTrips() {
         const matchRoute = `${r.origin} ${r.destination}`.toLowerCase().includes(q);
         const matchPlate = r.vehiclePlate.toLowerCase().includes(q);
         const matchCargo = r.cargo.toLowerCase().includes(q);
-        if (!matchRoute && !matchPlate && !matchCargo) return false;
+        const matchTerms = r.paymentTerms.toLowerCase().includes(q);
+        if (!matchRoute && !matchPlate && !matchCargo && !matchTerms) return false;
       }
       return true;
     });
@@ -344,13 +364,31 @@ export default function FinanceTrips() {
       return;
     }
 
-    const headers = ["Date", "Route", "Vehicle", "Cargo", "Revenue (TZS)", "Total Cost (TZS)", "Net Margin (TZS)", "Margin %", "Status"];
+    const headers = [
+      "Date",
+      "Route",
+      "Vehicle",
+      "Cargo",
+      "Revenue (TZS)",
+      "Payment Terms",
+      "Advance Due (TZS)",
+      "Balance Due (TZS)",
+      "Due Date",
+      "Total Cost (TZS)",
+      "Net Margin (TZS)",
+      "Margin %",
+      "Status",
+    ];
     const rows = filtered.map((r) => [
       r.startDate.slice(0, 10),
       `"${r.origin} -> ${r.destination}"`,
       `"${r.vehiclePlate}"`,
       `"${r.cargo.replace(/"/g, '""')}"`,
       r.revenue,
+      `"${r.paymentTerms.replace(/"/g, '""')}"`,
+      r.paymentPlan.advanceAmount,
+      r.paymentPlan.balanceAmount,
+      r.paymentPlan.dueDate,
       r.totalCost,
       r.netMargin,
       `${r.marginPct}%`,
@@ -575,8 +613,20 @@ export default function FinanceTrips() {
                           {r.vehiclePlate}
                         </span>
                       </td>
-                      <td className="py-3.5 px-4 text-right font-semibold text-emerald-600 whitespace-nowrap">
-                        {formatMoney(r.revenue)}
+                      <td className="py-3.5 px-4 text-right whitespace-nowrap">
+                        <div className="font-semibold text-emerald-600">{formatMoney(r.revenue)}</div>
+                        <div
+                          className="mt-0.5 inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium bg-primary/10 text-primary border border-primary/20"
+                          title={`${r.paymentTerms} · ${formatPaymentScheduleSummary(r.paymentPlan, "TZS")}`}
+                        >
+                          <CreditCard className="h-2.5 w-2.5 shrink-0" />
+                          <span>{r.paymentPlan.shortBadge}</span>
+                        </div>
+                        {r.revenue > 0 && r.paymentPlan.model === "split" && (
+                          <div className="text-[10px] text-muted-foreground font-mono mt-0.5">
+                            Adv: {formatMoney(r.paymentPlan.advanceAmount)} · Bal: {formatMoney(r.paymentPlan.balanceAmount)}
+                          </div>
+                        )}
                       </td>
                       <td className="py-3.5 px-4 text-right text-xs text-muted-foreground whitespace-nowrap">
                         {formatMoney(r.fuelCost)}

@@ -2,6 +2,7 @@ import { useState, useEffect, useMemo } from "react";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
 import {
   Select,
   SelectContent,
@@ -12,12 +13,19 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { SlidersHorizontal, Tag, Check, Edit3 } from "lucide-react";
+import { SlidersHorizontal, Tag, Check, Edit3, Calendar, CreditCard } from "lucide-react";
 import {
   PaymentTermsDesignerDialog,
   DEFAULT_PAYMENT_TERM_PRESETS,
 } from "./PaymentTermsDesignerDialog";
 import { cn } from "@/lib/utils";
+import {
+  parsePaymentTerms,
+  formatTermAmount,
+} from "@/lib/payment-terms";
+import { DEFAULT_USD_TO_TZS_RATE } from "@/services/crossBorderCorridors";
+
+const DELIVERY_COD_TERM = "Upon Delivery & Offloading";
 
 interface PaymentTermsInputProps {
   value: string;
@@ -27,6 +35,12 @@ interface PaymentTermsInputProps {
   className?: string;
   inputClassName?: string;
   showPresets?: boolean;
+  freightAmount?: number;
+  currency?: "USD" | "TZS";
+  exchangeRate?: number;
+  startDate?: string | Date | null;
+  estimatedDays?: number;
+  showSchedulePreview?: boolean;
 }
 
 export function PaymentTermsInput({
@@ -37,6 +51,12 @@ export function PaymentTermsInput({
   className,
   inputClassName,
   showPresets = true,
+  freightAmount = 0,
+  currency = "USD",
+  exchangeRate = DEFAULT_USD_TO_TZS_RATE,
+  startDate,
+  estimatedDays = 2,
+  showSchedulePreview = false,
 }: PaymentTermsInputProps) {
   const [designerOpen, setDesignerOpen] = useState(false);
   const [customPresets, setCustomPresets] = useState<string[]>([]);
@@ -49,22 +69,36 @@ export function PaymentTermsInput({
         const parsed = JSON.parse(stored);
         if (Array.isArray(parsed)) setCustomPresets(parsed);
       }
-    } catch (e) {}
+    } catch {
+      // Ignore storage read errors
+    }
   }, [designerOpen]);
 
-  // Determine if the current value matches a standard preset or custom saved preset
+  // Determine if the current value matches a standard preset, Delivery COD, or custom saved preset
   const matchedPreset = useMemo(() => {
     const val = value.trim().toLowerCase();
     const standard = DEFAULT_PAYMENT_TERM_PRESETS.find(
       (p) => p.trim().toLowerCase() === val
     );
     if (standard) return standard;
+    if (val === DELIVERY_COD_TERM.toLowerCase()) return DELIVERY_COD_TERM;
     const custom = customPresets.find((p) => p.trim().toLowerCase() === val);
     if (custom) return custom;
     return null;
   }, [value, customPresets]);
 
   const selectValue = matchedPreset || (value ? "custom" : "none");
+
+  const parsedSchedule = useMemo(
+    () =>
+      parsePaymentTerms(value, {
+        totalAmount: freightAmount,
+        currency,
+        startDate,
+        estimatedTurnaroundDays: estimatedDays,
+      }),
+    [value, freightAmount, currency, startDate, estimatedDays]
+  );
 
   const handleSelectChange = (val: string) => {
     if (val === "custom") {
@@ -80,9 +114,12 @@ export function PaymentTermsInput({
 
   return (
     <div className={cn("space-y-2", className)}>
-      <div className="flex items-center justify-between">
+      <div className="flex items-center justify-between gap-2">
         <Label className="text-xs font-semibold text-foreground flex items-center gap-1.5">
           <span>{label}</span>
+          <Badge variant="outline" className="text-[10px] py-0 px-1.5 font-mono text-primary border-primary/30 bg-primary/5">
+            {parsedSchedule.shortBadge}
+          </Badge>
         </Label>
         <Button
           type="button"
@@ -112,6 +149,9 @@ export function PaymentTermsInput({
                   {preset}
                 </SelectItem>
               ))}
+              <SelectItem value={DELIVERY_COD_TERM} className="text-xs py-2 font-medium">
+                {DELIVERY_COD_TERM}
+              </SelectItem>
             </SelectGroup>
 
             {customPresets.length > 0 && (
@@ -155,7 +195,7 @@ export function PaymentTermsInput({
               autoFocus={isEditingCustom}
             />
             <span className="text-[10px] text-muted-foreground mt-0.5 block">
-              Specify tailored milestone, retainage, or credit terms for this client.
+              Specify tailored milestone, retainage, or credit terms (e.g. Advance 60% and 40% after 15 days).
             </span>
           </div>
         )}
@@ -165,9 +205,9 @@ export function PaymentTermsInput({
       {showPresets && (
         <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
           <span className="text-[10px] text-muted-foreground font-medium flex items-center gap-1 shrink-0">
-            <Tag className="h-3 w-3 text-muted-foreground" /> Presets:
+            <Tag className="h-3 w-3 text-muted-foreground" /> Quick Models:
           </span>
-          {DEFAULT_PAYMENT_TERM_PRESETS.map((preset) => {
+          {[...DEFAULT_PAYMENT_TERM_PRESETS, DELIVERY_COD_TERM].map((preset) => {
             const isActive = value.trim().toLowerCase() === preset.toLowerCase();
             return (
               <button
@@ -178,17 +218,66 @@ export function PaymentTermsInput({
                   onChange(preset);
                 }}
                 className={cn(
-                  "text-[10px] px-2 py-0.5 rounded border transition-all inline-flex items-center gap-1",
+                  "text-[10px] px-2 py-0.5 rounded border transition-all inline-flex items-center gap-1 cursor-pointer",
                   isActive
                     ? "border-primary bg-primary/15 text-primary font-bold shadow-2xs"
                     : "border-border/60 bg-muted/30 hover:bg-muted text-muted-foreground hover:text-foreground"
                 )}
               >
                 {isActive && <Check className="h-2.5 w-2.5 text-primary shrink-0" />}
-                <span className="truncate max-w-[130px] sm:max-w-none">{preset}</span>
+                <span className="truncate max-w-[140px] sm:max-w-none">{preset}</span>
               </button>
             );
           })}
+        </div>
+      )}
+
+      {/* Live Payment Schedule Breakdown Preview */}
+      {showSchedulePreview && (
+        <div className="rounded-lg border border-primary/20 bg-primary/[0.04] px-3 py-2 text-[11px] space-y-1">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-bold text-foreground flex items-center gap-1.5">
+              <CreditCard className="h-3.5 w-3.5 text-primary" />
+              {parsedSchedule.modelLabel}
+            </span>
+            <span className="font-mono text-[10px] text-muted-foreground flex items-center gap-1">
+              <Calendar className="h-3 w-3 text-primary" />
+              Due: <strong className="text-foreground">{parsedSchedule.dueDate}</strong>
+            </span>
+          </div>
+
+          {parsedSchedule.totalAmount > 0 ? (
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-0.5">
+              {parsedSchedule.advancePercent > 0 && (
+                <span className="text-emerald-700 dark:text-emerald-400 font-semibold">
+                  Advance ({parsedSchedule.advancePercent}%):{" "}
+                  <strong className="font-mono">
+                    {formatTermAmount(parsedSchedule.advanceAmount, currency)}
+                  </strong>
+                  {currency === "USD" && (
+                    <span className="text-muted-foreground font-normal ml-1">
+                      (≈ TZS {Math.round(parsedSchedule.advanceAmount * exchangeRate).toLocaleString()})
+                    </span>
+                  )}
+                </span>
+              )}
+              {parsedSchedule.balancePercent > 0 && (
+                <span className="text-amber-700 dark:text-amber-400 font-semibold">
+                  Balance ({parsedSchedule.balancePercent}%):{" "}
+                  <strong className="font-mono">
+                    {formatTermAmount(parsedSchedule.balanceAmount, currency)}
+                  </strong>
+                  <span className="text-muted-foreground font-normal ml-1">
+                    · {parsedSchedule.balanceMilestone}
+                  </span>
+                </span>
+              )}
+            </div>
+          ) : (
+            <p className="text-[10px] text-muted-foreground">
+              Enter Freight Price above to see exact Advance &amp; Balance amounts synced to Finance &amp; Invoice Due Date.
+            </p>
+          )}
         </div>
       )}
 
@@ -197,6 +286,9 @@ export function PaymentTermsInput({
         open={designerOpen}
         onOpenChange={setDesignerOpen}
         currentTerms={value}
+        freightAmount={freightAmount}
+        currency={currency}
+        estimatedDays={estimatedDays}
         onApplyTerms={(designed) => {
           setIsEditingCustom(false);
           onChange(designed);

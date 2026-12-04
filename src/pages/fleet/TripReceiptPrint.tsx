@@ -29,6 +29,7 @@ import { DEFAULT_PAYMENT_ACCOUNTS, type PaymentAccountSettings } from "@/compone
 import { parseCargoMeta, extractCleanCargo } from "@/lib/fleet-metadata";
 import { useAuth } from "@/contexts/AuthContext";
 import { isLogistixwareAccount } from "@/services/customerService";
+import { parsePaymentTerms, formatTermAmount } from "@/lib/payment-terms";
 import html2canvas from "html2canvas";
 import jsPDF from "jspdf";
 import { toast } from "sonner";
@@ -574,6 +575,41 @@ export default function TripReceiptPrint() {
                         : `${Math.round(pricingCalculations.totalPayableTzs).toLocaleString()} TZS`}
                     </span>
                   </div>
+
+                  {(() => {
+                    const printCur: "USD" | "TZS" = isUsd ? "USD" : "TZS";
+                    const printPlan = parsePaymentTerms(trip.payment_terms, {
+                      totalAmount: isUsd ? pricingCalculations.totalPayableUsd : pricingCalculations.totalPayableTzs,
+                      currency: printCur,
+                      startDate: trip.start_at || trip.created_at,
+                      estimatedReturnDate: trip.estimated_return_at,
+                      estimatedTurnaroundDays: trip.roundtrip_hours_est ? Math.max(1, Math.round(Number(trip.roundtrip_hours_est) / 24)) : 2,
+                    });
+                    return (
+                      <div className="border-t pt-1.5 mt-1 space-y-0.5 text-[10.5px] text-slate-600">
+                        {printPlan.model === "split" && printPlan.totalAmount > 0 && (
+                          <>
+                            <div className="flex justify-between">
+                              <span>Advance ({printPlan.advancePercent}%):</span>
+                              <span className="font-mono font-semibold text-emerald-700">
+                                {formatTermAmount(printPlan.advanceAmount, printCur)}
+                              </span>
+                            </div>
+                            <div className="flex justify-between">
+                              <span>Balance ({printPlan.balancePercent}%):</span>
+                              <span className="font-mono font-semibold text-slate-900">
+                                {formatTermAmount(printPlan.balanceAmount, printCur)}
+                              </span>
+                            </div>
+                          </>
+                        )}
+                        <div className="flex justify-between">
+                          <span>Target Due Date:</span>
+                          <span className="font-mono font-semibold text-slate-900">{printPlan.dueDate}</span>
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </div>
               </div>
 
