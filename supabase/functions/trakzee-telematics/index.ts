@@ -2,12 +2,12 @@
 // Bridges MachineCare with Trakzee Webservice API for Logistixwave Tanzania Limited
 // Security Hardened: HTTPS Auto-probe, 30s Cooldown Rate-limiting, Input Sanitization
 
-import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
-import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.0";
+import { createClient } from "npm:@supabase/supabase-js@2";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+  "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
 
 interface TrakzeeVehicleData {
@@ -982,7 +982,7 @@ async function resolveTrakzeeCredentials(
   return { serverUrl, username, password, companyName, projectId };
 }
 
-serve(async (req) => {
+Deno.serve(async (req) => {
   if (req.method === "OPTIONS") {
     return new Response("ok", { headers: corsHeaders });
   }
@@ -993,30 +993,44 @@ serve(async (req) => {
     const supabaseServiceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
 
     // SECURITY: Require authenticated Supabase user JWT on every request
-    const authHeader = req.headers.get("Authorization");
-    if (!authHeader || !authHeader.startsWith("Bearer ")) {
+    const authHeader = req.headers.get("Authorization") || req.headers.get("authorization");
+    const jwt = authHeader?.startsWith("Bearer ")
+      ? authHeader.slice("Bearer ".length).trim()
+      : "";
+    if (!jwt) {
       return new Response(
-        JSON.stringify({ success: false, error: "Unauthorized: valid session required" }),
+        JSON.stringify({ success: false, error: "Unauthorized: valid session required. Please sign in again." }),
         { status: 401, headers: { ...corsHeaders, "Content-Type": "application/json" } }
       );
     }
 
-    const userClient = createClient(supabaseUrl, supabaseAnonKey, {
-      global: { headers: { Authorization: authHeader } },
+    const supabase = createClient(supabaseUrl, supabaseServiceKey, {
+      auth: { persistSession: false, autoRefreshToken: false },
     });
-    const { data: { user }, error: authErr } = await userClient.auth.getUser();
-    if (authErr || !user) {
+    const userClient = createClient(supabaseUrl, supabaseAnonKey, {
+      auth: { persistSession: false, autoRefreshToken: false },
+      global: { headers: { Authorization: `Bearer ${jwt}` } },
+    });
+
+    // Explicitly pass JWT to getUser(jwt) so stateless Edge Functions never fail with AuthSessionMissingError
+    let userResult = await supabase.auth.getUser(jwt);
+    if (userResult.error || !userResult.data?.user) {
+      userResult = await userClient.auth.getUser(jwt);
+    }
+    const user = userResult.data?.user ?? null;
+    if (!user) {
       return new Response(
-        JSON.stringify({ success: false, error: "Unauthorized: invalid or expired session" }),
+        JSON.stringify({
+          success: false,
+          error: `Unauthorized: invalid or expired session (${userResult.error?.message || "please sign out and sign in again"})`,
+        }),
         { status: 401, headers: { ...corsHeaders, "Content-Type": "application/json" } }
       );
     }
-
-    const supabase = createClient(supabaseUrl, supabaseServiceKey);
 
     // Resolve caller's authoritative organisation from profiles (never trust body.organisation_id blindly)
     const [{ data: callerProfile }, { data: platformAdminRow }] = await Promise.all([
-      supabase.from("profiles").select("organisation_id").eq("id", user.id).maybeSingle(),
+      supabase.from("profiles").select("organisation_id, department").eq("id", user.id).maybeSingle(),
       supabase.from("platform_admins").select("user_id").eq("user_id", user.id).maybeSingle(),
     ]);
 
@@ -1051,9 +1065,33 @@ serve(async (req) => {
       .eq("user_id", user.id)
       .eq("organisation_id", resolvedOrgId);
 
-    const callerIsManager = isPlatformAdmin || (callerRoles || []).some((r: any) => r.role === "owner" || r.role === "manager");
-    const { data: canWriteRpc } = await userClient.rpc("can_write", { _org_id: resolvedOrgId });
-    const callerCanWrite = isPlatformAdmin || callerIsManager || Boolean(canWriteRpc);
+    const roleSet = new Set((callerRoles || []).map((r: any) => String(r.role || "").toLowerCase()));
+    const callerIsManager =
+      isPlatformAdmin ||
+      roleSet.has("owner") ||
+      roleSet.has("manager") ||
+      roleSet.has("fleet_manager");
+    const roleAllowsWrite =
+      callerIsManager ||
+      roleSet.has("engineer") ||
+      roleSet.has("technician") ||
+      roleSet.has("hr") ||
+      roleSet.has("accountant") ||
+      roleSet.has("dispatcher") ||
+      roleSet.has("operator") ||
+      (roleSet.has("viewer") &&
+        /(dispatch|fleet|operation|logistics|stores|inventory|procurement|safety)/i.test(
+          String(callerProfile?.department || "")
+        ));
+
+    let canWriteRpc = false;
+    if (!roleAllowsWrite) {
+      try {
+        const { data: rpcData } = await userClient.rpc("can_write", { _org_id: resolvedOrgId });
+        canWriteRpc = Boolean(rpcData);
+      } catch (_) {}
+    }
+    const callerCanWrite = isPlatformAdmin || roleAllowsWrite || canWriteRpc;
 
     if (action === "purge_manual_vehicles") {
       if (!callerIsManager) {
@@ -1080,7 +1118,10 @@ serve(async (req) => {
       );
       if (!username || !password) {
         return new Response(
-          JSON.stringify({ success: false, error: "Trakzee credentials are not configured for this organisation." }),
+          JSON.stringify({
+            success: false,
+            error: "Trakzee credentials are not configured yet. Please open Settings → Trakzee Telematics and save your Trakzee username and password.",
+          }),
           { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
         );
       }
@@ -1331,7 +1372,10 @@ serve(async (req) => {
       );
       if (!username || !password) {
         return new Response(
-          JSON.stringify({ success: false, error: "Trakzee credentials are not configured for this organisation." }),
+          JSON.stringify({
+            success: false,
+            error: "Trakzee credentials are not configured yet. Please open Settings → Trakzee Telematics and save your Trakzee username and password.",
+          }),
           { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
         );
       }
@@ -2065,7 +2109,10 @@ serve(async (req) => {
       );
       if (!username || !password) {
         return new Response(
-          JSON.stringify({ success: false, error: "Trakzee credentials are not configured for this organisation." }),
+          JSON.stringify({
+            success: false,
+            error: "Trakzee credentials are not configured yet. Please open Settings → Trakzee Telematics and save your Trakzee username and password.",
+          }),
           { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
         );
       }

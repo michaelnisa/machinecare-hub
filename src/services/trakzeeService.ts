@@ -431,17 +431,64 @@ export const DEFAULT_TRAKZEE_CONFIG: TrakzeeConfig = {
 // Helper to format edge function errors cleanly
 async function extractEdgeFunctionError(error: any): Promise<string> {
   if (!error) return "Unknown error occurred";
-  if (error.context?.json) {
+  if (error.context) {
     try {
-      const errJson = await error.context.json();
-      if (errJson?.error) return errJson.error;
-    } catch { /* non-fatal */ }
+      const res = typeof error.context.clone === "function" ? error.context.clone() : error.context;
+      if (typeof res.json === "function") {
+        const errJson = await res.json();
+        if (errJson?.error) return errJson.error;
+        if (errJson?.message) return errJson.message;
+      }
+    } catch {
+      try {
+        const res = typeof error.context.clone === "function" ? error.context.clone() : error.context;
+        if (typeof res.text === "function") {
+          const text = await res.text();
+          if (text) {
+            try {
+              const parsed = JSON.parse(text);
+              if (parsed?.error) return parsed.error;
+              if (parsed?.message) return parsed.message;
+            } catch {
+              return text.slice(0, 240);
+            }
+          }
+        }
+      } catch { /* non-fatal */ }
+    }
   }
   const msg = error.message || String(error);
   if (msg.includes("Failed to send a request") || msg.includes("Relay Error")) {
     return "Trakzee telematics edge function is offline or not yet deployed. Please deploy 'trakzee-telematics' on Supabase.";
   }
   return msg;
+}
+
+/**
+ * Invokes `trakzee-telematics` Edge Function with a guaranteed fresh Bearer access token.
+ * Refreshes expiring sessions automatically so stateless Edge Function auth never fails with stale JWTs.
+ */
+async function invokeTrakzeeEdgeFunction(body: Record<string, any>) {
+  let accessToken: string | null = null;
+  try {
+    const { data: sessionData } = await supabase.auth.getSession();
+    let session = sessionData?.session ?? null;
+    const expiresAtMs = session?.expires_at ? session.expires_at * 1000 : 0;
+    if (!session?.access_token || (expiresAtMs > 0 && expiresAtMs - Date.now() < 60_000)) {
+      const { data: refreshed } = await supabase.auth.refreshSession();
+      if (refreshed?.session?.access_token) {
+        session = refreshed.session;
+      }
+    }
+    accessToken = session?.access_token ?? null;
+  } catch {
+    // Non-fatal: let supabase.functions.invoke use its default auth header
+  }
+
+  return await supabase.functions.invoke("trakzee-telematics", {
+    body,
+    ...(accessToken ? { headers: { Authorization: `Bearer ${accessToken}` } } : {}),
+  });
 }
 
 /**
@@ -1141,23 +1188,19 @@ export async function syncTrakzeeDrivers(organisationId: string): Promise<{
  */
 export async function testTrakzeeConnection(cfg: Partial<TrakzeeConfig>): Promise<TrakzeeTestResult> {
   try {
-    const { data, error } = await supabase.functions.invoke("trakzee-telematics", {
-      body: {
-        action: "test_connection",
-        server_url: cfg.trakzee_server_url || DEFAULT_TRAKZEE_CONFIG.trakzee_server_url,
-        username: cfg.trakzee_username,
-        password: cfg.trakzee_password,
-      },
+    const { data, error } = await invokeTrakzeeEdgeFunction({
+      action: "test_connection",
+      server_url: cfg.trakzee_server_url || DEFAULT_TRAKZEE_CONFIG.trakzee_server_url,
+      username: cfg.trakzee_username,
+      password: cfg.trakzee_password,
     });
 
     if (error) {
-      return await directClientTestConnection(cfg);
+      const msg = await extractEdgeFunctionError(error);
+      return { success: false, error: msg || "Failed to reach trakzee-telematics Edge Function" };
     }
 
     if (!data?.success) {
-      if (data?.code === "NOT_FOUND" || data?.error?.includes?.("offline")) {
-        return await directClientTestConnection(cfg);
-      }
       return { success: false, error: data?.error || "Authentication failed" };
     }
 
@@ -1167,8 +1210,8 @@ export async function testTrakzeeConnection(cfg: Partial<TrakzeeConfig>): Promis
       token_preview: data.token_preview,
       is_https: data.is_https,
     };
-  } catch {
-    return await directClientTestConnection(cfg);
+  } catch (err: any) {
+    return { success: false, error: err?.message || "Connection test failed" };
   }
 }
 
@@ -1202,12 +1245,10 @@ export async function syncTrakzeeFleet(
       };
     }
 
-    const { data, error } = await supabase.functions.invoke("trakzee-telematics", {
-      body: {
-        action: "sync_fleet",
-        organisation_id: organisationId,
-        auto_import: shouldAutoImport,
-      },
+    const { data, error } = await invokeTrakzeeEdgeFunction({
+      action: "sync_fleet",
+      organisation_id: organisationId,
+      auto_import: shouldAutoImport,
     });
 
     if (error) {
@@ -1816,14 +1857,12 @@ export async function syncTrakzeeAlerts(
   options?: { from?: string; to?: string; vehiclePlate?: string }
 ): Promise<TrakzeeAlertSyncResult> {
   try {
-    const { data, error } = await supabase.functions.invoke("trakzee-telematics", {
-      body: {
-        action: "sync_alerts",
-        organisation_id: organisationId,
-        from: options?.from,
-        to: options?.to,
-        vehicle_plate: options?.vehiclePlate,
-      },
+    const { data, error } = await invokeTrakzeeEdgeFunction({
+      action: "sync_alerts",
+      organisation_id: organisationId,
+      from: options?.from,
+      to: options?.to,
+      vehicle_plate: options?.vehiclePlate,
     });
 
     if (error) {

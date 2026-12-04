@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from "react";
+import { Link } from "react-router-dom";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
 import { isLogistixwareAccount } from "@/services/customerService";
@@ -74,6 +75,7 @@ export default function TruckAlertsReport() {
   const [alerts, setAlerts] = useState<TrakzeeTruckAlert[]>([]);
   const [liveVehicles, setLiveVehicles] = useState<TrakzeeLiveVehicleTelemetry[]>([]);
   const [diagnostics, setDiagnostics] = useState<TrakzeeAlertSyncDiagnostics | null>(null);
+  const [syncError, setSyncError] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<"dashboard" | "telematics" | "document">("dashboard");
 
   // Filters - default to "all" so active and historical violations are immediately visible
@@ -154,15 +156,20 @@ export default function TruckAlertsReport() {
   const handleSyncAlerts = async (silent = false) => {
     if (!orgId) return;
     setSyncing(true);
+    setSyncError(null);
     try {
       if (!silent) toast.info("Connecting to Trakzee API for live truck telematics & safety alerts...");
 
       // 1. Refresh live fleet telematics first (updates odometers, coordinates, sensors & PM triggers)
-      await syncTrakzeeFleet(orgId, true).catch(() => null);
+      const fleetRes = await syncTrakzeeFleet(orgId, true).catch((e: any) => ({
+        success: false,
+        error: e?.message || "Fleet sync failed",
+      }));
 
       // 2. Pull historical getAlertData (24h) + real-time safety violations from Trakzee
       const res = await syncTrakzeeAlerts(orgId);
       if (res.success) {
+        setSyncError(null);
         setAlerts(res.alerts);
         if (res.live_vehicles && res.live_vehicles.length > 0) {
           setLiveVehicles(res.live_vehicles);
@@ -177,11 +184,17 @@ export default function TruckAlertsReport() {
             `Trakzee synced: ${liveCount} live truck${liveCount === 1 ? "" : "s"} scanned · ${res.alerts_inserted} new alert${res.alerts_inserted === 1 ? "" : "s"} recorded (${res.alerts.length} total).`
           );
         }
-      } else if (!silent) {
-        toast.error(res.error || "Failed to sync Trakzee alerts");
+      } else {
+        const errMsg = res.error || (fleetRes && !fleetRes.success ? fleetRes.error : null) || "Failed to sync Trakzee alerts";
+        setSyncError(errMsg);
+        if (!silent) {
+          toast.error(errMsg);
+        }
       }
     } catch (err: any) {
-      if (!silent) toast.error(err?.message || "Sync failed");
+      const errMsg = err?.message || "Sync failed";
+      setSyncError(errMsg);
+      if (!silent) toast.error(errMsg);
     } finally {
       setSyncing(false);
     }
@@ -524,6 +537,36 @@ export default function TruckAlertsReport() {
           </Button>
         </div>
       </div>
+
+      {/* Sync Error Notice (with direct action link) */}
+      {syncError && (
+        <div className="rounded-xl border border-rose-500/30 bg-rose-500/5 px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex items-center gap-2 text-rose-700 dark:text-rose-400">
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            <span>
+              <strong>Trakzee Sync Notice:</strong> {syncError}
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            {syncError.toLowerCase().includes("credential") && (
+              <Link to="/settings">
+                <Button size="sm" variant="outline" className="h-7 text-xs border-rose-500/30 text-rose-700 dark:text-rose-300">
+                  Open Trakzee Settings
+                </Button>
+              </Link>
+            )}
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => handleSyncAlerts(false)}
+              disabled={syncing}
+              className="h-7 text-xs"
+            >
+              Retry Sync
+            </Button>
+          </div>
+        </div>
+      )}
 
       {/* Live Trakzee API Diagnostics Strip */}
       {(diagnostics || lastSyncedAt) && (
