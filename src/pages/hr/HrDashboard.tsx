@@ -29,6 +29,8 @@ import {
   SAFE_DRIVER_COLUMNS,
   parseDriver,
   normalizeTrakzeeDriverKey,
+  generateStaffNumber,
+  updateStaffNumberYear,
 } from "@/lib/fleet-metadata";
 import {
   getExcludedTrakzeeDrivers,
@@ -449,10 +451,11 @@ export default function HrDashboard() {
     setNok1PhotoPreview(null);
     setNok2PhotoFile(null);
     setNok2PhotoPreview(null);
-    const nextCode = getNextSequenceCode(
-      "EMP-",
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const nextCode = generateStaffNumber(
       employees.map((e) => e.employee_id),
-      3,
+      todayIso,
+      "LW",
     );
     setEmployeeForm({
       employee_id: nextCode,
@@ -465,7 +468,7 @@ export default function HrDashboard() {
       email: "",
       nida_number: "",
       residential_address: "",
-      date_of_joining: new Date().toISOString().slice(0, 10),
+      date_of_joining: todayIso,
       probation_end_date: "",
       base_salary_tzs: 850000,
       payment_method: "bank",
@@ -2450,14 +2453,33 @@ export default function HrDashboard() {
           <form onSubmit={handleSubmitEmployee} className="space-y-4 pt-2">
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="space-y-1">
-                <Label className="text-xs">Employee ID *</Label>
+                <div className="flex items-center justify-between">
+                  <Label className="text-xs">Employee ID *</Label>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setEmployeeForm((prev) => ({
+                        ...prev,
+                        employee_id: generateStaffNumber(
+                          employees.map((e) => e.employee_id),
+                          prev.date_of_joining,
+                          "LW",
+                        ),
+                      }))
+                    }
+                    className="text-[10px] text-primary hover:underline font-semibold cursor-pointer"
+                  >
+                    Auto-Gen
+                  </button>
+                </div>
                 <Input
                   value={employeeForm.employee_id}
                   onChange={(e) => setEmployeeForm({ ...employeeForm, employee_id: e.target.value.toUpperCase() })}
-                  placeholder="e.g. EMP-025 or DRV-014"
+                  placeholder="e.g. LW/2026/00008"
                   className="h-9 text-xs font-mono font-bold"
                   required
                 />
+                <p className="text-[10px] text-muted-foreground">Format: LW/YYYY/00001 (YYYY = year started working)</p>
               </div>
 
               <div className="space-y-1">
@@ -2577,11 +2599,20 @@ export default function HrDashboard() {
               </div>
 
               <div className="space-y-1">
-                <Label className="text-xs">Date of Joining</Label>
+                <Label className="text-xs">Date of Joining (Start Working Year)</Label>
                 <Input
                   type="date"
                   value={employeeForm.date_of_joining}
-                  onChange={(e) => setEmployeeForm({ ...employeeForm, date_of_joining: e.target.value })}
+                  onChange={(e) => {
+                    const newDate = e.target.value;
+                    setEmployeeForm((prev) => ({
+                      ...prev,
+                      date_of_joining: newDate,
+                      employee_id: !editingEmployee
+                        ? updateStaffNumberYear(prev.employee_id, newDate, "LW")
+                        : prev.employee_id,
+                    }));
+                  }}
                   className="h-9 text-xs"
                 />
               </div>

@@ -41,6 +41,7 @@ import { Progress } from "@/components/ui/progress";
 import { Badge } from "@/components/ui/badge";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
+import { useUserRole } from "@/hooks/useUserRole";
 import { isEnterpriseFleet } from "@/lib/fleetTiers";
 import { getSmartSpares, type CommercialSparePart } from "@/services/smartPartsService";
 import { EmptyState, PageLoader } from "@/components/PageLoader";
@@ -110,6 +111,7 @@ type OpenWoGroup = { machineId: string; label: string; count: number; highestPri
 export default function FleetDashboard() {
   const navigate = useNavigate();
   const { user, profile, organisation } = useAuth();
+  const { isOwner, isAccountant } = useUserRole();
   const { t } = useI18n();
 
   const companyDisplayName =
@@ -836,11 +838,13 @@ export default function FleetDashboard() {
                 <Wrench className="h-3.5 w-3.5 text-blue-500" /> New Job Card
               </Link>
             </Button>
-            <Button variant="outline" size="sm" asChild className="gap-1.5">
-              <Link to="/finance/invoices">
-                <FileText className="h-3.5 w-3.5 text-indigo-500" /> Freight Invoicing
-              </Link>
-            </Button>
+            {(isOwner || isAccountant) && (
+              <Button variant="outline" size="sm" asChild className="gap-1.5">
+                <Link to="/finance/invoices">
+                  <FileText className="h-3.5 w-3.5 text-indigo-500" /> Freight Invoicing
+                </Link>
+              </Button>
+            )}
           </div>
         </div>
       </div>

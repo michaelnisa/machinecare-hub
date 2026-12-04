@@ -543,62 +543,114 @@ export function serializeMachinePayload(data: {
   return payload;
 }
 
-export function generateDriverCode(seed?: string, index?: number): string {
-  if (typeof index === "number" && index >= 0) {
-    return `DRV-${String(index + 1).padStart(3, "0")}`;
+export type DriverContractType = "1_year" | "2_year" | "3_year";
+
+export const DRIVER_CONTRACT_LABELS: Record<DriverContractType, string> = {
+  "1_year": "1 Year Contract",
+  "2_year": "2 Year Contract",
+  "3_year": "3 Year Contract",
+};
+
+export function formatDriverContract(contract?: string | null): string {
+  if (!contract) return "—";
+  const key = String(contract).trim().toLowerCase() as DriverContractType;
+  if (key in DRIVER_CONTRACT_LABELS) return DRIVER_CONTRACT_LABELS[key];
+  return String(contract).replace(/_/g, " ");
+}
+
+export function extractStartYear(startDateOrYear?: string | number | null): string {
+  if (typeof startDateOrYear === "number" && startDateOrYear >= 1900 && startDateOrYear <= 2999) {
+    return String(startDateOrYear);
   }
-  if (seed) {
-    const clean = seed.trim().toUpperCase();
-    if (/^[A-Z]{2,4}-\d{2,4}$/.test(clean)) return clean;
-    let hash = 0;
-    for (let i = 0; i < seed.length; i++) {
-      hash = (hash * 33 + seed.charCodeAt(i)) % 99;
-    }
-    return `DRV-${String((Math.abs(hash) % 99) + 1).padStart(3, "0")}`;
-  }
-  const rand = Math.floor(1 + Math.random() * 99);
-  return `DRV-${String(rand).padStart(3, "0")}`;
+  const raw = String(startDateOrYear || "").trim();
+  const match = raw.match(/\b(19\d{2}|20\d{2}|21\d{2})\b/);
+  if (match) return match[1];
+  return String(new Date().getFullYear());
 }
 
 /**
- * Scans all existing driver codes and deterministically generates
- * the next non-colliding unique Driver ID (e.g. DRV-001, DRV-002...).
+ * Generates sequential company staff/driver IDs in the exact format:
+ *   LW/{START_YEAR}/{0000N}  (e.g. LW/2026/00001, LW/2026/00008)
+ * where START_YEAR is the 4-digit year the employee/driver started working.
  */
-export function getGuaranteedUniqueDriverCode(
+export function generateStaffNumber(
   existingCodes: (string | null | undefined)[],
-  prefix: string = "DRV"
+  startDateOrYear?: string | number | null,
+  prefix: string = "LW"
 ): string {
-  const cleanPrefix = (prefix || "DRV").trim().toUpperCase();
-  const pattern = new RegExp(`^${cleanPrefix}-(\\d+)$`, "i");
+  const cleanPrefix = (prefix || "LW").trim().toUpperCase();
+  const year = extractStartYear(startDateOrYear);
+  const pattern = new RegExp(`^${cleanPrefix}/\\d{4}/(\\d+)$`, "i");
 
   const existingNormalized = new Set<string>();
   let maxNum = 0;
 
-  for (const raw of existingCodes) {
+  for (const raw of existingCodes || []) {
     if (!raw) continue;
-    const trimmed = String(raw).trim().toUpperCase();
-    existingNormalized.add(trimmed);
-
-    const match = trimmed.match(pattern);
-    if (match && match[1]) {
-      const num = parseInt(match[1], 10);
-      if (!Number.isNaN(num) && num > maxNum) {
-        maxNum = num;
-      }
+    const clean = String(raw).trim().toUpperCase();
+    if (!clean) continue;
+    existingNormalized.add(clean);
+    const m = clean.match(pattern);
+    if (m) {
+      const n = parseInt(m[1], 10);
+      if (!Number.isNaN(n) && n > maxNum) maxNum = n;
     }
   }
 
   let candidateNum = maxNum + 1;
-  let padLen = Math.max(3, String(candidateNum).length);
-  let candidate = `${cleanPrefix}-${String(candidateNum).padStart(padLen, "0")}`;
-
+  let candidate = `${cleanPrefix}/${year}/${String(candidateNum).padStart(5, "0")}`;
   while (existingNormalized.has(candidate)) {
-    candidateNum++;
-    padLen = Math.max(3, String(candidateNum).length);
-    candidate = `${cleanPrefix}-${String(candidateNum).padStart(padLen, "0")}`;
+    candidateNum += 1;
+    candidate = `${cleanPrefix}/${year}/${String(candidateNum).padStart(5, "0")}`;
   }
-
   return candidate;
+}
+
+/**
+ * Updates only the {YEAR} segment of an LW/YYYY/0000N code when the user changes
+ * the employee or driver's start-working date. Leaves custom non-LW codes untouched.
+ */
+export function updateStaffNumberYear(
+  currentCode: string | null | undefined,
+  startDateOrYear?: string | number | null,
+  prefix: string = "LW"
+): string {
+  const clean = String(currentCode || "").trim().toUpperCase();
+  const cleanPrefix = (prefix || "LW").trim().toUpperCase();
+  const match = clean.match(new RegExp(`^(${cleanPrefix})/(\\d{4})/(\\d+)$`, "i"));
+  if (!match) return clean;
+  const year = extractStartYear(startDateOrYear);
+  return `${cleanPrefix}/${year}/${match[3]}`;
+}
+
+export function generateDriverCode(seed?: string, index?: number): string {
+  const year = String(new Date().getFullYear());
+  if (typeof index === "number" && index >= 0) {
+    return `LW/${year}/${String(index + 1).padStart(5, "0")}`;
+  }
+  if (seed) {
+    const clean = seed.trim().toUpperCase();
+    if (/^[A-Z]{2,4}\/\d{4}\/\d{3,6}$/.test(clean) || /^[A-Z]{2,4}-\d{2,4}$/.test(clean)) return clean;
+    let hash = 0;
+    for (let i = 0; i < seed.length; i++) {
+      hash = (hash * 33 + seed.charCodeAt(i)) % 99;
+    }
+    return `LW/${year}/${String((Math.abs(hash) % 99) + 1).padStart(5, "0")}`;
+  }
+  const rand = Math.floor(1 + Math.random() * 99);
+  return `LW/${year}/${String(rand).padStart(5, "0")}`;
+}
+
+/**
+ * Scans all existing driver codes and deterministically generates
+ * the next non-colliding unique Driver ID in LW/{YYYY}/{0000N} format.
+ */
+export function getGuaranteedUniqueDriverCode(
+  existingCodes: (string | null | undefined)[],
+  startDateOrYear?: string | number | null,
+  prefix: string = "LW"
+): string {
+  return generateStaffNumber(existingCodes, startDateOrYear, prefix);
 }
 
 /**
@@ -787,6 +839,10 @@ export interface FleetDriver {
   residential_address?: string | null;
   address?: string | null;
 
+  // Driver Employment Contract & Start Date
+  contract_type?: DriverContractType | null;
+  date_of_joining?: string | null;
+
   assigned_vehicle?: string | null;
   source?: string | null;
   trakzee_driver_key?: string | null;
@@ -829,6 +885,8 @@ export function parseDriver(raw: any, index?: number): FleetDriver {
   let next_of_kin_2_nida: string | null = raw.next_of_kin_2_nida ?? null;
   let next_of_kin_2_photo_url: string | null = raw.next_of_kin_2_photo_url ?? null;
   let assigned_vehicle: string | null = raw.assigned_vehicle ?? null;
+  let contract_type: DriverContractType | null = raw.contract_type ?? null;
+  let date_of_joining: string | null = raw.date_of_joining ?? null;
   let source: string | null = raw.source ?? null;
   let trakzee_driver_key: string | null = raw.trakzee_driver_key ?? null;
   let manually_edited: boolean = Boolean(raw.manually_edited);
@@ -871,6 +929,8 @@ export function parseDriver(raw: any, index?: number): FleetDriver {
       if (parsed.next_of_kin_2_nida) next_of_kin_2_nida = parsed.next_of_kin_2_nida;
       if (parsed.next_of_kin_2_photo_url) next_of_kin_2_photo_url = parsed.next_of_kin_2_photo_url;
       if (parsed.assigned_vehicle) assigned_vehicle = parsed.assigned_vehicle;
+      if (parsed.contract_type) contract_type = parsed.contract_type as DriverContractType;
+      if (parsed.date_of_joining) date_of_joining = parsed.date_of_joining;
       if (parsed.source) source = parsed.source;
       if (parsed.trakzee_driver_key) trakzee_driver_key = normalizeTrakzeeDriverKey(parsed.trakzee_driver_key);
       if (typeof parsed.manually_edited === "boolean") manually_edited = parsed.manually_edited;
@@ -933,6 +993,8 @@ export function parseDriver(raw: any, index?: number): FleetDriver {
     next_of_kin_2_nida,
     next_of_kin_2_photo_url,
     assigned_vehicle,
+    contract_type,
+    date_of_joining,
     source,
     trakzee_driver_key,
     manually_edited,
@@ -1160,6 +1222,10 @@ export function serializeDriverPayload(data: {
   next_of_kin_2_address?: string | null;
   next_of_kin_2_nida?: string | null;
   next_of_kin_2_photo_url?: string | null;
+  // Driver Employment Contract & Start Date
+  contract_type?: DriverContractType | null;
+  date_of_joining?: string | null;
+
   assigned_vehicle?: string | null;
   source?: string | null;
   trakzee_driver_key?: string | null;
@@ -1195,6 +1261,8 @@ export function serializeDriverPayload(data: {
     next_of_kin_2_nida: data.next_of_kin_2_nida ?? null,
     next_of_kin_2_photo_url: data.next_of_kin_2_photo_url ?? null,
     assigned_vehicle: data.assigned_vehicle ?? null,
+    contract_type: data.contract_type ?? null,
+    date_of_joining: data.date_of_joining ?? null,
     source: data.source ?? null,
     trakzee_driver_key: normalizedTrakzeeKey,
     manually_edited: Boolean(data.manually_edited),

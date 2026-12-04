@@ -899,25 +899,44 @@ export async function getApArAging(organisationId: string): Promise<ApArAging> {
   return { receivables: ar, payables: ap };
 }
 
+export interface OrganisationFuelLedger {
+  machines: { id: string; name: string; plate_number?: string | null; current_odometer_km?: number | null }[];
+  logs: any[];
+  stats: FuelFinanceStats;
+}
+
 /**
- * Fuel finance, efficiency, and vendor station analysis.
+ * Single canonical fuel ledger loader shared by Fleet Operations (/fuel) and Finance (/finance/fuel)
+ * so both views display identical fill-ups, litres, and multi-currency TZS totals.
  */
-export async function getFuelFinanceStats(organisationId: string): Promise<FuelFinanceStats> {
-  const { data: machines } = await (supabase as any)
+export async function getOrganisationFuelLedger(organisationId: string): Promise<OrganisationFuelLedger> {
+  const { data: machinesData } = await (supabase as any)
     .from("machines")
     .select("id, name, plate_number, current_odometer_km")
-    .eq("organisation_id", organisationId);
+    .eq("organisation_id", organisationId)
+    .order("name");
 
-  const machineIds = (machines || []).map((m: any) => m.id);
+  const machines: { id: string; name: string; plate_number?: string | null; current_odometer_km?: number | null }[] =
+    machinesData || [];
+  const machineIds = machines.map((m) => m.id);
+  const machineById = new Map(machines.map((m) => [m.id, m]));
 
   let fuelLogs: any[] = [];
   if (machineIds.length > 0) {
     const { data } = await (supabase as any)
       .from("fuel_logs")
-      .select("id, machine_id, fuel_cost, fuel_litres, currency, station, odometer, recorded_at, notes")
+      .select("id, machine_id, fuel_cost, fuel_litres, currency, station, odometer, recorded_at, notes, created_at, created_by")
       .in("machine_id", machineIds)
-      .order("recorded_at", { ascending: false });
-    fuelLogs = data || [];
+      .order("recorded_at", { ascending: false })
+      .order("created_at", { ascending: false })
+      .limit(5000);
+    fuelLogs = (data || []).map((row: any) => {
+      const m = machineById.get(row.machine_id);
+      return {
+        ...row,
+        machines: m ? { name: m.name, plate_number: m.plate_number ?? null } : null,
+      };
+    });
   }
 
   let totalSpend = 0;
@@ -927,7 +946,7 @@ export async function getFuelFinanceStats(organisationId: string): Promise<FuelF
   const stationMap = new Map<string, { spend: number; litres: number }>();
   const vehicleMap = new Map<string, { plate: string; machineName: string; spend: number; litres: number; km: number; cpk: number }>();
 
-  (machines || []).forEach((m: any) => {
+  machines.forEach((m) => {
     vehicleMap.set(m.id, {
       plate: m.plate_number || m.name,
       machineName: m.name,
@@ -939,7 +958,7 @@ export async function getFuelFinanceStats(organisationId: string): Promise<FuelF
     totalKm += Number(m.current_odometer_km || 0);
   });
 
-  (fuelLogs || []).forEach((f: any) => {
+  fuelLogs.forEach((f: any) => {
     const cost = convertToTzs(Number(f.fuel_cost || 0), f.currency);
     const litres = Number(f.fuel_litres || 0);
     const station = f.station?.trim() || "Local Station";
@@ -974,12 +993,24 @@ export async function getFuelFinanceStats(organisationId: string): Promise<FuelF
     .sort((a, b) => b.spend - a.spend);
 
   return {
-    totalSpend,
-    totalLitres,
-    avgCostPerLitre,
-    totalKm,
-    avgCostPerKm,
-    byStation,
-    byVehicle,
+    machines,
+    logs: fuelLogs,
+    stats: {
+      totalSpend,
+      totalLitres,
+      avgCostPerLitre,
+      totalKm,
+      avgCostPerKm,
+      byStation,
+      byVehicle,
+    },
   };
+}
+
+/**
+ * Fuel finance, efficiency, and vendor station analysis.
+ */
+export async function getFuelFinanceStats(organisationId: string): Promise<FuelFinanceStats> {
+  const { stats } = await getOrganisationFuelLedger(organisationId);
+  return stats;
 }

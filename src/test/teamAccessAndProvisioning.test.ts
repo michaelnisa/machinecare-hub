@@ -6,6 +6,7 @@ import {
   resolveDepartmentScope,
   resolveEffectiveMemberRole,
   resolveRoleFromDepartment,
+  isRouteAllowedForScope,
 } from "@/core/permissions/usePermissions";
 import {
   acceptOrgInviteWithPassword,
@@ -104,9 +105,22 @@ describe("Team Role-Based Access Titles & Descriptions", () => {
   });
 
   it("resolves every Fleet Operations department to its dedicated isolated scope", () => {
-    // Executive / GM & Fleet Operations Manager
+    // Executive / GM only (owner) gets full executive scope
     expect(resolveDepartmentScope({ role: "owner", department: "Executive Management", isOwner: true })).toBe("executive");
-    expect(resolveDepartmentScope({ role: "manager", department: "Executive Management", isManager: true })).toBe("executive");
+    // Fleet Operations Manager (manager) is strictly isolated to fleet_manager scope (NOT GM/executive!)
+    expect(resolveDepartmentScope({ role: "manager", department: "Executive Management", isManager: true })).toBe("fleet_manager");
+    expect(resolveDepartmentScope({ role: "manager", department: "Fleet Operations", isManager: true })).toBe("fleet_manager");
+
+    // Fleet Manager route guard blocks Finance, HR, Team, Procurement, and Integrations
+    expect(isRouteAllowedForScope("/fleet/trips", "fleet_manager")).toBe(true);
+    expect(isRouteAllowedForScope("/fleet/vehicles", "fleet_manager")).toBe(true);
+    expect(isRouteAllowedForScope("/fuel", "fleet_manager")).toBe(true);
+    expect(isRouteAllowedForScope("/finance", "fleet_manager")).toBe(false);
+    expect(isRouteAllowedForScope("/finance/budgeting", "fleet_manager")).toBe(false);
+    expect(isRouteAllowedForScope("/hr", "fleet_manager")).toBe(false);
+    expect(isRouteAllowedForScope("/team", "fleet_manager")).toBe(false);
+    expect(isRouteAllowedForScope("/integrations", "fleet_manager")).toBe(false);
+    expect(isRouteAllowedForScope("/finance", "executive")).toBe(true);
 
     // HR Department (even if DB fell back to technician)
     expect(resolveDepartmentScope({ role: "technician", department: "Human Resources & Administration" })).toBe("hr");

@@ -1,7 +1,11 @@
 import { describe, it, expect } from "vitest";
 import { convertToTzs, DEFAULT_USD_TO_TZS_RATE } from "@/services/crossBorderCorridors";
 import { computeFuelPeriodRange, buildFuelCostReport } from "@/lib/fuelReportUtils";
-import { suggestExpenseCode, computeDailyBudgetSettlement } from "@/lib/dailyBudgetUtils";
+import {
+  suggestExpenseCode,
+  computeDailyBudgetSettlement,
+  buildDailyBudgetPeriodSummary,
+} from "@/lib/dailyBudgetUtils";
 
 describe("Multi-currency conversion to TZS", () => {
   it("keeps TZS/TSH unchanged and converts USD/ZMW/KES accurately", () => {
@@ -158,5 +162,64 @@ describe("Daily Budget Expenses Codes & Dual-Currency Settlement", () => {
     });
     expect(unpaid.balanceTzs).toBe(1000000);
     expect(unpaid.paidStatus).toBe("unpaid");
+  });
+
+  it("compiles Monthly and Yearly total reports directly from Daily Budget lines", () => {
+    const rows = [
+      {
+        id: "b1",
+        budget_date: "2026-12-01",
+        description: "Diesel top-up ASAS FUEL",
+        expenses_code: "EXP-FUEL",
+        amount_tzs: 1000000,
+        paid_tzs: 1000000,
+        amount_usd: 0,
+        paid_usd: 0,
+      },
+      {
+        id: "b2",
+        budget_date: "2026-12-04",
+        description: "Dar to SA Route Posho",
+        expenses_code: "EXP-POSHO",
+        amount_tzs: 300000,
+        paid_tzs: 300000,
+        amount_usd: 500,
+        paid_usd: 200,
+      },
+      {
+        id: "b3",
+        budget_date: "2026-06-15",
+        description: "Tunduma Border Clearance",
+        expenses_code: "EXP-BORDER",
+        amount_tzs: 0,
+        paid_tzs: 0,
+        amount_usd: 450,
+        paid_usd: 450,
+      },
+    ];
+
+    const decSummary = buildDailyBudgetPeriodSummary(rows, {
+      period: "monthly",
+      monthValue: "2026-12",
+    });
+    expect(decSummary.entryCount).toBe(2);
+    expect(decSummary.totals.amountTzs).toBe(1300000);
+    expect(decSummary.totals.paidTzs).toBe(1300000);
+    expect(decSummary.totals.balanceTzs).toBe(0);
+    expect(decSummary.totals.amountUsd).toBe(500);
+    expect(decSummary.totals.paidUsd).toBe(200);
+    expect(decSummary.totals.balanceUsd).toBe(300);
+    expect(decSummary.byTimeBucket.length).toBe(2);
+
+    const annualSummary = buildDailyBudgetPeriodSummary(rows, {
+      period: "yearly",
+      yearValue: "2026",
+    });
+    expect(annualSummary.entryCount).toBe(3);
+    expect(annualSummary.byTimeBucket.length).toBe(12); // Jan - Dec
+    expect(annualSummary.totals.amountTzs).toBe(1300000);
+    expect(annualSummary.totals.amountUsd).toBe(950);
+    expect(annualSummary.totals.paidUsd).toBe(650);
+    expect(annualSummary.totals.balanceUsd).toBe(300);
   });
 });

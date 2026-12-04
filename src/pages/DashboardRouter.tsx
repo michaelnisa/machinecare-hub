@@ -84,8 +84,8 @@ export default function DashboardRouter() {
     );
   }
 
-  // 1.9. Fleet Operations & Dispatch defaults to Fleet Dashboard
-  if (scope === "fleet_operations") {
+  // 1.9. Fleet Operations Manager & Dispatch default to Fleet Dashboard
+  if (scope === "fleet_manager" || scope === "fleet_operations") {
     return isFleetMode ? <FleetDashboard /> : <Dashboard />;
   }
 

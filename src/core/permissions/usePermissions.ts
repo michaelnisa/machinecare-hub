@@ -37,17 +37,11 @@ const ROLE_PERMISSIONS: Record<Role, string[]> = {
     "assets:*",
     "maintenance:*",
     "production:*",
-    "inventory:*",
     "fleet:*",
     "safety:*",
     "workshop:*",
     "connected_data:*",
     "reports:*",
-    "finance:*",
-    "integrations:read",
-    "integrations:test",
-    "integrations:sync",
-    "users:read",
   ],
   hr: [
     "hr:*",
@@ -113,6 +107,7 @@ const ROLE_PERMISSIONS: Record<Role, string[]> = {
 
 export type DepartmentScope =
   | "executive"
+  | "fleet_manager"
   | "safety"
   | "hr"
   | "finance"
@@ -153,7 +148,7 @@ export function resolveDepartmentScope(params: {
   const dept = String(params.department || "").toLowerCase().trim();
 
   if (isAdmin || isOwner || role === "owner") return "executive";
-  if (isManager || role === "manager") return "executive";
+  if (isManager || role === "manager") return "fleet_manager";
 
   // Dedicated department scopes always take priority over generic DB fallback roles ('technician'/'viewer')
   if (role === "hr" || dept === "hr" || dept.includes("human resource")) return "hr";
@@ -165,6 +160,52 @@ export function resolveDepartmentScope(params: {
   if (role === "technician" || role === "engineer" || dept.includes("workshop") || dept.includes("mechanic") || dept.includes("maintenance")) return "workshop";
 
   return "general";
+}
+
+export function getDefaultRouteForScope(scope: DepartmentScope): string {
+  switch (scope) {
+    case "hr":
+      return "/hr";
+    case "finance":
+      return "/finance";
+    case "safety":
+      return "/safety";
+    case "stores":
+      return "/inventory";
+    case "procurement":
+      return "/fleet/procurement";
+    case "workshop":
+      return "/fleet/workshop";
+    default:
+      return "/dashboard";
+  }
+}
+
+/**
+ * Enforces route-level isolation so restricted roles (like Fleet Manager)
+ * cannot directly navigate to GM-only, Finance, HR, Team, or Integration routes.
+ */
+export function isRouteAllowedForScope(pathname: string, scope: DepartmentScope): boolean {
+  const path = String(pathname || "/").toLowerCase();
+  if (scope === "executive" || scope === "general") return true;
+
+  if (scope === "fleet_manager") {
+    const blockedPrefixes = [
+      "/finance",
+      "/hr",
+      "/accounting",
+      "/team",
+      "/integrations",
+      "/fleet/procurement",
+      "/inventory",
+      "/vendors",
+      "/admin",
+      "/blog/manage",
+    ];
+    return !blockedPrefixes.some((prefix) => path === prefix || path.startsWith(`${prefix}/`));
+  }
+
+  return true;
 }
 
 export function resolveEffectiveMemberRole(

@@ -640,6 +640,7 @@ export function Sidebar() {
     isManager,
     isAdmin,
   });
+  const isFleetManagerRole = deptScope === "fleet_manager";
   const isSafetyDept = deptScope === "safety";
   const isHrRole = deptScope === "hr";
   const isAccountantRole = deptScope === "finance";
@@ -647,6 +648,62 @@ export function Sidebar() {
   const isProcurementRole = deptScope === "procurement";
   const isDispatcherRole = deptScope === "fleet_operations";
   const isTechnicianRole = deptScope === "workshop";
+
+  const fleetManagerRoleGroups: NavGroup[] = useMemo(
+    () => [
+      {
+        id: "fleet-overview",
+        label: "Overview",
+        items: [
+          { to: "/dashboard", label: "Fleet Dashboard", icon: LayoutDashboard },
+          { to: "/live", label: "Live TV", icon: Tv },
+          { to: "/notifications", label: t.nav.notifications, icon: Bell },
+        ],
+      },
+      {
+        id: "fm-fleet-ops",
+        label: "Fleet Operations",
+        items: [
+          { to: "/fleet/vehicles", label: "Vehicles & Assets", icon: Truck },
+          { to: "/fleet/drivers", label: "Drivers & Roster", icon: Contact },
+          { to: "/fleet/live-map", label: "Live Telematics & GPS", icon: MapPin },
+          { to: "/fleet/truck-alerts", label: "Truck Alerts Report", icon: AlertTriangle },
+          { to: "/fleet/trips", label: "Trips & Dispatch", icon: Route },
+          { to: "/fuel", label: "Fuel & Bowser Logs", icon: Fuel },
+          { to: "/fleet/inspections", label: "Pre-Trip Inspections", icon: CheckCircle2 },
+          { to: "/fleet/documents", label: "Fleet Compliance & Docs", icon: FileText },
+        ],
+      },
+      {
+        id: "fm-maintenance",
+        label: "Maintenance & Tyres",
+        items: [
+          { to: "/fleet/tyres", label: "Tyre & Axle Matrix", icon: CircleDot },
+          { to: "/work-orders", label: "Job Cards & Repairs", icon: ClipboardList },
+          { to: "/fault-reports", label: "Defects & Fault Reports", icon: AlertTriangle },
+          { to: "/maintenance/schedules", label: "Preventive Schedules", icon: ClipboardCheck },
+          { to: "/maintenance/calendar", label: "Maintenance Calendar", icon: Calendar },
+        ],
+      },
+      {
+        id: "fm-approvals",
+        label: "Fleet Approvals & Reports",
+        items: [
+          { to: "/fleet/approvals", label: "Fleet Approvals", icon: ShieldCheck },
+          { to: "/fleet/insights", label: "Fleet KPIs & Analytics", icon: Gauge },
+          { to: "/fleet/reports", label: "Fleet Reports", icon: FileBarChart },
+        ],
+      },
+      {
+        id: "system",
+        label: "Account",
+        items: [
+          { to: "/settings", label: t.nav.settings, icon: Settings },
+        ],
+      },
+    ],
+    [t],
+  );
 
   const safetyDeptGroups: NavGroup[] = useMemo(
     () => [
@@ -1063,6 +1120,7 @@ export function Sidebar() {
   // - Technician / Mechanic: Workshop Dashboard, Job Cards, Faults, Checklists, PM Schedules, Spares
   // Otherwise, respect organisation.enabled_modules or fallback to legacy industry profiles.
   const groups = useMemo(() => {
+    if (isFleetManagerRole) return fleetManagerRoleGroups;
     if (isSafetyDept) return safetyDeptGroups;
     if (isHrRole) return hrRoleGroups;
     if (isAccountantRole) return accountantRoleGroups;
@@ -1311,6 +1369,8 @@ export function Sidebar() {
       ? garageGroups
       : manufacturingGroups;
   }, [
+    isFleetManagerRole,
+    fleetManagerRoleGroups,
     isSafetyDept,
     isHrRole,
     hrRoleGroups,
@@ -1367,7 +1427,7 @@ export function Sidebar() {
   return (
     <div className="flex h-full flex-col">
       <div className="flex items-center justify-between gap-2 px-5 py-5">
-        <Link to="/settings" className="flex items-center gap-2.5 min-w-0 group" title="Account & Organization Settings">
+        <Link to={isOwner || isAdmin ? "/settings" : "/dashboard"} className="flex items-center gap-2.5 min-w-0 group" title={isOwner || isAdmin ? "Account & Organization Settings" : "Dashboard"}>
           <div className="h-10 w-10 shrink-0">
             <CompanyBrandLogo
               logoUrl={organisation?.logo_url}

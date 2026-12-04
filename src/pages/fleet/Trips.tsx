@@ -2971,6 +2971,7 @@ function CloseTripDialog({
         return toast.error(`Failed to log fuel: ${flErr.message}`);
       }
       fuelLogId = fl.id;
+      window.dispatchEvent(new Event("mc_fuel_updated"));
     }
 
     const existingFuel = Number(trip.fuel_used_l || 0);

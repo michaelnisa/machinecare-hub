@@ -7,6 +7,7 @@ import {
   SAFE_MACHINE_COLUMNS,
   parseDriver,
   parseMachine,
+  formatDriverContract,
   type FleetDriver,
   type FleetVehicle,
 } from "@/lib/fleet-metadata";
@@ -183,6 +184,18 @@ export default function DriverProfilePrint() {
                 <span className="w-28 font-semibold text-slate-600 shrink-0">Email:</span>
                 <span className="flex-1 border-b border-slate-300 font-medium text-slate-900 pb-0.5 truncate">
                   {driver.email || "—"}
+                </span>
+              </div>
+              <div className="flex items-baseline">
+                <span className="w-28 font-semibold text-slate-600 shrink-0">Contract Term:</span>
+                <span className="flex-1 border-b border-slate-300 font-semibold text-slate-900 pb-0.5">
+                  {formatDriverContract(driver.contract_type)}
+                </span>
+              </div>
+              <div className="flex items-baseline">
+                <span className="w-28 font-semibold text-slate-600 shrink-0">Start Date:</span>
+                <span className="flex-1 border-b border-slate-300 font-medium text-slate-900 pb-0.5">
+                  {driver.date_of_joining ? formatDate(driver.date_of_joining) : "—"}
                 </span>
               </div>
               <div className="col-span-2 flex items-baseline">

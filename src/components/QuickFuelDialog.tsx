@@ -210,6 +210,7 @@ export function QuickFuelDialog({ open, onOpenChange, machineId, initialTripId, 
 
     setBusy(false);
     if (error) return toast.error(error.message);
+    window.dispatchEvent(new Event("mc_fuel_updated"));
     toast.success(t.saved);
     onOpenChange(false);
     onSaved?.();

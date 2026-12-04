@@ -81,8 +81,9 @@ const CHANNEL_LABEL: Record<string, string> = { whatsapp: "WhatsApp", sms: "SMS"
 export default function Settings() {
   const { user, profile, organisation, refresh } = useAuth();
   const { isGarage, isMixed } = useIndustry();
-  const { isManager } = useUserRole();
+  const { isManager, isOwner } = useUserRole();
   const isAdmin = isPlatformAdmin(user?.email || profile?.email);
+  const canEditOrgSettings = isOwner || isAdmin;
   const [loading, setLoading] = useState(true);
   const [members, setMembers] = useState<any[]>([]);
   const [orgName, setOrgName] = useState("");
@@ -453,101 +454,105 @@ export default function Settings() {
       <div>
         <h1 className="text-2xl font-semibold tracking-tight">Settings</h1>
         <p className="text-sm text-muted-foreground">
-          Manage your organisation and account.
+          {canEditOrgSettings ? "Manage your organisation and account." : "Manage your personal profile and account preferences."}
         </p>
       </div>
 
-      <div className="rounded-lg border border-primary/20 bg-primary/5 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div className="flex items-start gap-3">
-          <div className="p-2.5 rounded-lg bg-primary/10 text-primary">
-            <Layers className="h-5 w-5" />
-          </div>
-          <div>
-            <div className="text-sm font-bold text-foreground flex items-center gap-2">
-              Integrations
-              <span className="rounded bg-emerald-500/10 text-emerald-600 px-1.5 py-0.2 text-[10px] font-bold border border-emerald-500/20">
-                ACTIVE
-              </span>
+      {canEditOrgSettings && (
+        <>
+          <div className="rounded-lg border border-primary/20 bg-primary/5 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="flex items-start gap-3">
+              <div className="p-2.5 rounded-lg bg-primary/10 text-primary">
+                <Layers className="h-5 w-5" />
+              </div>
+              <div>
+                <div className="text-sm font-bold text-foreground flex items-center gap-2">
+                  Integrations
+                  <span className="rounded bg-emerald-500/10 text-emerald-600 px-1.5 py-0.2 text-[10px] font-bold border border-emerald-500/20">
+                    ACTIVE
+                  </span>
+                </div>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  Connect MachineCare operational intelligence with Odoo, SAP Business One, Microsoft Dynamics 365, and IBM Maximo.
+                </p>
+              </div>
             </div>
-            <p className="text-xs text-muted-foreground mt-0.5">
-              Connect MachineCare operational intelligence with Odoo, SAP Business One, Microsoft Dynamics 365, and IBM Maximo.
-            </p>
-          </div>
-        </div>
-        <Link to="/integrations">
-          <Button size="sm" className="whitespace-nowrap text-xs gap-1.5 font-semibold">
-            Open Integration Hub →
-          </Button>
-        </Link>
-      </div>
-
-      <Section title="Organisation logo">
-        <div className="flex items-center gap-5">
-          {organisation?.logo_url ? (
-            <img
-              src={organisation.logo_url}
-              alt="Logo"
-              className="h-16 w-auto max-w-[160px] rounded border border-border object-contain"
-            />
-          ) : (
-            <div className="flex h-16 w-28 items-center justify-center rounded border border-dashed border-border text-xs text-muted-foreground">
-              No logo
-            </div>
-          )}
-          <div className="flex flex-col gap-2">
-            <label
-              className={`inline-flex cursor-pointer items-center gap-2 rounded-md border border-input bg-background px-3 py-2 text-sm hover:bg-accent ${logoUploading ? "pointer-events-none opacity-50" : ""}`}
-            >
-              {logoUploading ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
-              ) : (
-                <Upload className="h-4 w-4" />
-              )}
-              {logoUploading ? "Uploading…" : "Upload logo"}
-              <input
-                type="file"
-                accept="image/png,image/jpeg,image/webp,image/svg+xml"
-                className="hidden"
-                onChange={uploadLogo}
-                disabled={logoUploading}
-              />
-            </label>
-            {organisation?.logo_url && (
-              <Button
-                variant="ghost"
-                size="sm"
-                className="justify-start text-muted-foreground hover:text-destructive"
-                onClick={removeLogo}
-              >
-                <X className="mr-1.5 h-3.5 w-3.5" /> Remove logo
+            <Link to="/integrations">
+              <Button size="sm" className="whitespace-nowrap text-xs gap-1.5 font-semibold">
+                Open Integration Hub →
               </Button>
-            )}
-            <p className="text-xs text-muted-foreground">
-              PNG, JPG or SVG · max 2 MB · appears on printed work orders.
-            </p>
+            </Link>
           </div>
-        </div>
-      </Section>
 
-      <Section title="Organisation">
-        <div className="grid gap-4 sm:grid-cols-2">
-          <div className="space-y-1.5">
-            <Label>Name</Label>
-            <Input
-              value={orgName}
-              onChange={(e) => setOrgName(e.target.value)}
-              maxLength={100}
-            />
-          </div>
-        </div>
-        <div className="mt-4 flex justify-end">
-          <Button onClick={saveOrg} disabled={savingOrg}>
-            {savingOrg && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}Save
-          </Button>
-        </div>
-      </Section>
+          <Section title="Organisation logo">
+            <div className="flex items-center gap-5">
+              {organisation?.logo_url ? (
+                <img
+                  src={organisation.logo_url}
+                  alt="Logo"
+                  className="h-16 w-auto max-w-[160px] rounded border border-border object-contain"
+                />
+              ) : (
+                <div className="flex h-16 w-28 items-center justify-center rounded border border-dashed border-border text-xs text-muted-foreground">
+                  No logo
+                </div>
+              )}
+              <div className="flex flex-col gap-2">
+                <label
+                  className={`inline-flex cursor-pointer items-center gap-2 rounded-md border border-input bg-background px-3 py-2 text-sm hover:bg-accent ${logoUploading ? "pointer-events-none opacity-50" : ""}`}
+                >
+                  {logoUploading ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Upload className="h-4 w-4" />
+                  )}
+                  {logoUploading ? "Uploading…" : "Upload logo"}
+                  <input
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp,image/svg+xml"
+                    className="hidden"
+                    onChange={uploadLogo}
+                    disabled={logoUploading}
+                  />
+                </label>
+                {organisation?.logo_url && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="justify-start text-muted-foreground hover:text-destructive"
+                    onClick={removeLogo}
+                  >
+                    <X className="mr-1.5 h-3.5 w-3.5" /> Remove logo
+                  </Button>
+                )}
+                <p className="text-xs text-muted-foreground">
+                  PNG, JPG or SVG · max 2 MB · appears on printed work orders.
+                </p>
+              </div>
+            </div>
+          </Section>
 
-      {isManager && (
+          <Section title="Organisation">
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <Label>Name</Label>
+                <Input
+                  value={orgName}
+                  onChange={(e) => setOrgName(e.target.value)}
+                  maxLength={100}
+                />
+              </div>
+            </div>
+            <div className="mt-4 flex justify-end">
+              <Button onClick={saveOrg} disabled={savingOrg}>
+                {savingOrg && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}Save
+              </Button>
+            </div>
+          </Section>
+        </>
+      )}
+
+      {canEditOrgSettings && (
         <Section title="Industry profile">
           {!isAdmin ? (
             <div className="rounded-xl border border-border bg-card p-4 space-y-3">

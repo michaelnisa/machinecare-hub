@@ -4,11 +4,13 @@ import { useAuth } from "@/contexts/AuthContext";
 import { supabase } from "@/integrations/supabase/client";
 import { PageLoader } from "@/components/PageLoader";
 import { Button } from "@/components/ui/button";
-import { formatMoney, formatNumber } from "@/lib/format";
+import { Badge } from "@/components/ui/badge";
+import { formatDate, formatMoney, formatNumber } from "@/lib/format";
 import { FinanceNavHeader } from "./FinanceNavHeader";
 import { FuelCostReportDialog } from "@/components/fleet/FuelCostReportDialog";
+import { convertToTzs } from "@/services/crossBorderCorridors";
 import {
-  getFuelFinanceStats,
+  getOrganisationFuelLedger,
   type FuelFinanceStats,
 } from "@/services/financeService";
 import {
@@ -22,11 +24,14 @@ import {
   FileDown,
   ArrowRight,
   Droplet,
+  Receipt,
+  Calendar,
 } from "lucide-react";
 import { toast } from "sonner";
 
 export default function FinanceFuel() {
-  const { organisation } = useAuth();
+  const { organisation, profile } = useAuth();
+  const activeOrgId = organisation?.id || profile?.organisation_id || "";
   const [loading, setLoading] = useState(true);
   const [stats, setStats] = useState<FuelFinanceStats | null>(null);
   const [rawLogs, setRawLogs] = useState<any[]>([]);
@@ -34,33 +39,13 @@ export default function FinanceFuel() {
   const [reportOpen, setReportOpen] = useState(false);
 
   const loadData = async () => {
-    if (!organisation?.id) return;
+    if (!activeOrgId) return;
     setLoading(true);
     try {
-      const [data, { data: machRows }] = await Promise.all([
-        getFuelFinanceStats(organisation.id),
-        supabase
-          .from("machines")
-          .select("id, name, plate_number")
-          .eq("organisation_id", organisation.id)
-          .order("name"),
-      ]);
-      setStats(data);
-      const mList = machRows || [];
-      setMachines(mList);
-
-      const mIds = mList.map((m) => m.id);
-      if (mIds.length > 0) {
-        const { data: logsData } = await supabase
-          .from("fuel_logs")
-          .select("id, machine_id, recorded_at, fuel_litres, fuel_cost, currency, odometer, station, notes, machines(name, plate_number)")
-          .in("machine_id", mIds)
-          .order("recorded_at", { ascending: false })
-          .limit(2000);
-        setRawLogs(logsData || []);
-      } else {
-        setRawLogs([]);
-      }
+      const ledger = await getOrganisationFuelLedger(activeOrgId);
+      setStats(ledger.stats);
+      setMachines(ledger.machines);
+      setRawLogs(ledger.logs);
     } catch (err) {
       console.error("Failed to load fuel finance:", err);
       toast.error("Failed to load fuel finance statistics");
@@ -70,24 +55,54 @@ export default function FinanceFuel() {
   };
 
   useEffect(() => {
-    loadData();
-  }, [organisation?.id]);
+    if (!activeOrgId) return;
+    void loadData();
+
+    const handleSync = () => void loadData();
+    window.addEventListener("mc_fuel_updated", handleSync);
+    window.addEventListener("focus", handleSync);
+
+    let channel: any = null;
+    try {
+      channel = supabase
+        .channel(`fuel-logs-finance-${activeOrgId}`)
+        .on("postgres_changes", { event: "*", schema: "public", table: "fuel_logs" }, () => {
+          void loadData();
+        })
+        .subscribe();
+    } catch {
+      // non-fatal if realtime unavailable
+    }
+
+    return () => {
+      window.removeEventListener("mc_fuel_updated", handleSync);
+      window.removeEventListener("focus", handleSync);
+      if (channel) supabase.removeChannel(channel);
+    };
+  }, [activeOrgId]);
 
   const handleExportCSV = () => {
-    if (!stats || !stats.byVehicle.length) {
+    if (!rawLogs.length) {
       toast.info("No fuel data to export.");
       return;
     }
 
-    const headers = ["Plate Number", "Vehicle Model", "Total Spend (TZS)", "Total Litres", "KM Driven", "Cost / KM (TZS)"];
-    const rows = stats.byVehicle.map((v) => [
-      `"${v.plate}"`,
-      `"${v.machineName.replace(/"/g, '""')}"`,
-      v.spend,
-      v.litres,
-      v.km,
-      v.cpk,
-    ]);
+    const headers = ["Date", "Plate / Vehicle", "Station", "Litres", "Original Cost", "Currency", "Total Cost (TZS)", "Odometer (km)", "Notes"];
+    const rows = rawLogs.map((l) => {
+      const costTzs = convertToTzs(Number(l.fuel_cost || 0), l.currency);
+      const veh = l.machines?.plate_number ? `${l.machines.plate_number} (${l.machines.name})` : l.machines?.name || "Vehicle";
+      return [
+        String(l.recorded_at || "").slice(0, 10),
+        `"${veh.replace(/"/g, '""')}"`,
+        `"${String(l.station || "Local Station").replace(/"/g, '""')}"`,
+        Number(l.fuel_litres || 0),
+        Number(l.fuel_cost || 0),
+        l.currency || "TZS",
+        costTzs,
+        l.odometer ?? "",
+        `"${String(l.notes || "").replace(/"/g, '""')}"`,
+      ];
+    });
 
     const csvContent = "data:text/csv;charset=utf-8," + [headers.join(","), ...rows.map((r) => r.join(","))].join("\n");
     const encodedUri = encodeURI(csvContent);
@@ -112,11 +127,13 @@ export default function FinanceFuel() {
     byVehicle: [],
   };
 
+  const vehiclesWithFuel = s.byVehicle.filter((v) => v.spend > 0 || v.litres > 0);
+
   return (
     <div className="space-y-6 p-6">
       <FinanceNavHeader
         title="Fuel Finance & Consumption Audit"
-        subtitle="Fuel procurement budgets, pump prices, station ledger, and Cost-Per-Kilometer efficiency."
+        subtitle="Live synchronized with Fleet Operations Fuel Logs — identical fill-ups, litres, stations, and TZS totals."
         actions={
           <>
             <Button
@@ -142,7 +159,7 @@ export default function FinanceFuel() {
         }
       />
 
-      {/* KPI Cards */}
+      {/* KPI Cards (100% matched with /fuel Operations Fuel Logs) */}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <div className="rounded-xl border border-border bg-card p-4 shadow-sm">
           <div className="flex items-center justify-between text-muted-foreground">
@@ -153,7 +170,7 @@ export default function FinanceFuel() {
             {formatMoney(s.totalSpend)}
           </p>
           <p className="text-xs text-muted-foreground mt-1">
-            Across {s.byVehicle.length} operational fleet units
+            {formatNumber(rawLogs.length)} fill-up records synced from Operations
           </p>
         </div>
 
@@ -166,7 +183,7 @@ export default function FinanceFuel() {
             {formatNumber(s.totalLitres)} <span className="text-sm font-normal text-muted-foreground">Litres</span>
           </p>
           <p className="text-xs text-muted-foreground mt-1">
-            Diesel & petrol volume dispensed
+            Across {vehiclesWithFuel.length} fueled fleet unit(s)
           </p>
         </div>
 
@@ -179,7 +196,7 @@ export default function FinanceFuel() {
             {formatMoney(s.avgCostPerLitre)} <span className="text-xs font-normal text-muted-foreground">/ L</span>
           </p>
           <p className="text-xs text-muted-foreground mt-1">
-            Average pump procurement price
+            Weighted pump procurement average
           </p>
         </div>
 
@@ -204,7 +221,7 @@ export default function FinanceFuel() {
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
               <Building2 className="h-4 w-4 text-primary" />
-              <h3 className="font-semibold text-sm">Station & Vendor Share</h3>
+              <h3 className="font-semibold text-sm">Station &amp; Vendor Share</h3>
             </div>
             <span className="text-xs text-muted-foreground">
               {s.byStation.length} stations
@@ -242,24 +259,24 @@ export default function FinanceFuel() {
           )}
         </div>
 
-        {/* Right Column: Fuel Economics by Vehicle (2 columns wide) */}
+        {/* Right Column: Fuel Economics by Vehicle */}
         <div className="lg:col-span-2 rounded-xl border border-border bg-card p-5 shadow-sm space-y-4">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
               <Truck className="h-4 w-4 text-primary" />
-              <h3 className="font-semibold text-sm">Vehicle Fuel Economics & CPK</h3>
+              <h3 className="font-semibold text-sm">Vehicle Fuel Economics &amp; CPK</h3>
             </div>
             <Link
               to="/fuel"
               className="text-xs text-primary hover:underline flex items-center gap-1 font-medium"
             >
-              Open Fuel Logs <ArrowRight className="h-3 w-3" />
+              Open Operations Fuel Logs <ArrowRight className="h-3 w-3" />
             </Link>
           </div>
 
-          {s.byVehicle.length === 0 ? (
+          {vehiclesWithFuel.length === 0 ? (
             <p className="text-xs text-muted-foreground py-6 text-center">
-              No fleet vehicles linked to fuel logs.
+              No fuel logs recorded for fleet vehicles yet.
             </p>
           ) : (
             <div className="overflow-x-auto">
@@ -274,7 +291,7 @@ export default function FinanceFuel() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border">
-                  {s.byVehicle.map((v, i) => (
+                  {vehiclesWithFuel.map((v, i) => (
                     <tr key={i} className="hover:bg-muted/20 transition-colors">
                       <td className="py-3 px-3">
                         <div className="font-medium text-foreground">{v.plate}</div>
@@ -301,6 +318,84 @@ export default function FinanceFuel() {
             </div>
           )}
         </div>
+      </div>
+
+      {/* Live Itemized Operations Fuel Fill-up Register (Exact 1:1 Match with /fuel) */}
+      <div className="rounded-xl border border-border bg-card p-5 shadow-sm space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Receipt className="h-4 w-4 text-primary" />
+            <h3 className="font-semibold text-sm">
+              Operations Fuel Fill-up Ledger ({rawLogs.length} records)
+            </h3>
+          </div>
+          <Badge variant="outline" className="text-[11px] font-semibold bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30">
+            Live Synced with Fleet Operations
+          </Badge>
+        </div>
+
+        {rawLogs.length === 0 ? (
+          <p className="text-xs text-muted-foreground py-8 text-center">
+            No fuel fill-ups logged in Operations yet. Any fuel added in Trips or Fuel Logs appears here automatically.
+          </p>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="border-b border-border bg-muted/40 text-[11px] uppercase tracking-wider text-muted-foreground">
+                <tr>
+                  <th className="py-2.5 px-3 font-semibold">Date</th>
+                  <th className="py-2.5 px-3 font-semibold">Vehicle</th>
+                  <th className="py-2.5 px-3 font-semibold">Fuel Station</th>
+                  <th className="py-2.5 px-3 font-semibold text-right">Litres</th>
+                  <th className="py-2.5 px-3 font-semibold text-right">Cost (TZS)</th>
+                  <th className="py-2.5 px-3 font-semibold text-right">Odometer</th>
+                  <th className="py-2.5 px-3 font-semibold">Trip / Notes</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border">
+                {rawLogs.map((l) => {
+                  const costTzs = convertToTzs(Number(l.fuel_cost || 0), l.currency);
+                  const cur = String(l.currency || "TZS").toUpperCase();
+                  return (
+                    <tr key={l.id} className="hover:bg-muted/20 transition-colors">
+                      <td className="py-2.5 px-3 whitespace-nowrap font-mono">
+                        <span className="inline-flex items-center gap-1">
+                          <Calendar className="h-3 w-3 text-muted-foreground" />
+                          {formatDate(l.recorded_at)}
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-3 font-semibold text-foreground whitespace-nowrap">
+                        {l.machines?.plate_number
+                          ? `${l.machines.plate_number} (${l.machines.name})`
+                          : l.machines?.name || "Vehicle"}
+                      </td>
+                      <td className="py-2.5 px-3 font-medium">
+                        {l.station || "Local Station"}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono font-semibold">
+                        {l.fuel_litres != null ? `${formatNumber(l.fuel_litres)} L` : "—"}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono font-bold text-amber-700 dark:text-amber-400 whitespace-nowrap">
+                        {formatMoney(costTzs)}
+                        {cur !== "TZS" && (
+                          <span className="block text-[10px] font-normal text-muted-foreground">
+                            ({Number(l.fuel_cost || 0).toLocaleString()} {cur})
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono text-muted-foreground whitespace-nowrap">
+                        {l.odometer != null ? `${formatNumber(l.odometer)} km` : "—"}
+                      </td>
+                      <td className="py-2.5 px-3 text-muted-foreground max-w-[260px] truncate">
+                        {l.notes || "—"}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
       </div>
 
       <FuelCostReportDialog

@@ -15,6 +15,7 @@ import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { FuelStationSelect } from "@/components/fleet/FuelStationSelect";
 import { FuelCostReportDialog } from "@/components/fleet/FuelCostReportDialog";
 import { convertToTzs } from "@/services/crossBorderCorridors";
+import { getOrganisationFuelLedger } from "@/services/financeService";
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from "recharts";
 import { format, parseISO } from "date-fns";
 
@@ -31,22 +32,55 @@ export default function FuelLogs() {
   const [reportOpen, setReportOpen] = useState(false);
   const [confirm, setConfirm] = useState<string | null>(null);
 
+  const activeOrgId = organisation?.id || profile?.organisation_id || "";
+
   const load = async () => {
+    if (!activeOrgId) return;
     setLoading(true);
-    const [{ data: l }, { data: m }, { data: t }] = await Promise.all([
-      supabase.from("fuel_logs").select("*, machines(name, plate_number)").order("recorded_at", { ascending: false }).limit(500),
-      supabase.from("machines").select("id, name, plate_number").order("name"),
-      supabase.from("trips").select("id, machine_id, origin, destination, status, client_name, client_order_no, cargo_description, created_at").order("created_at", { ascending: false }).limit(200),
-    ]);
-    setLogs(l ?? []);
-    setMachines(m ?? []);
-    setTrips(t ?? []);
-    setLoading(false);
+    try {
+      const [ledger, { data: t }] = await Promise.all([
+        getOrganisationFuelLedger(activeOrgId),
+        supabase
+          .from("trips")
+          .select("id, machine_id, origin, destination, status, client_name, client_order_no, cargo_description, created_at")
+          .eq("organisation_id", activeOrgId)
+          .order("created_at", { ascending: false })
+          .limit(200),
+      ]);
+      setLogs(ledger.logs);
+      setMachines(ledger.machines);
+      setTrips(t ?? []);
+    } finally {
+      setLoading(false);
+    }
   };
 
   useEffect(() => {
-    if (profile) load();
-  }, [profile]);
+    if (!activeOrgId) return;
+    void load();
+
+    const handleSync = () => void load();
+    window.addEventListener("mc_fuel_updated", handleSync);
+    window.addEventListener("focus", handleSync);
+
+    let channel: any = null;
+    try {
+      channel = supabase
+        .channel(`fuel-logs-ops-${activeOrgId}`)
+        .on("postgres_changes", { event: "*", schema: "public", table: "fuel_logs" }, () => {
+          void load();
+        })
+        .subscribe();
+    } catch {
+      // non-fatal if realtime unavailable
+    }
+
+    return () => {
+      window.removeEventListener("mc_fuel_updated", handleSync);
+      window.removeEventListener("focus", handleSync);
+      if (channel) supabase.removeChannel(channel);
+    };
+  }, [activeOrgId]);
 
   const filtered = useMemo(() => {
     return logs.filter((l) => {
@@ -92,6 +126,7 @@ export default function FuelLogs() {
     if (error) return toast.error(error.message);
     toast.success("Deleted");
     setConfirm(null);
+    window.dispatchEvent(new Event("mc_fuel_updated"));
     load();
   };
 
@@ -428,6 +463,7 @@ function FuelDialog({ open, onOpenChange, machines, trips = [], userId, onSaved 
 
     setSubmitting(false);
     if (error) return toast.error(error.message);
+    window.dispatchEvent(new Event("mc_fuel_updated"));
     toast.success("Fuel record added successfully");
     onOpenChange(false);
     onSaved();

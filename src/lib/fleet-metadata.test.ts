@@ -7,6 +7,11 @@ import {
   hashDriverPin,
   verifyDriverPin,
   verifyDriverIdentitySecret,
+  generateStaffNumber,
+  updateStaffNumberYear,
+  formatDriverContract,
+  parseDriver,
+  serializeDriverPayload,
 } from "./fleet-metadata";
 
 describe("fleet-metadata cargo and corridor parser", () => {
@@ -129,5 +134,36 @@ describe("driver portal PIN & recovery security", () => {
     expect(parsed.trailer_id).toBe("trl-1");
     expect(parsed.trailer_number).toBe("T 882 EFG");
     expect(parsed.raw_cargo).toBe("40ft Container");
+  });
+
+  it("generates LW/{YEAR}/{0000N} staff and driver numbers and updates year when start date changes", () => {
+    expect(generateStaffNumber([], "2026-03-10")).toBe("LW/2026/00001");
+    expect(
+      generateStaffNumber(["LW/2026/00001", "LW/2025/00007"], "2026-12-04")
+    ).toBe("LW/2026/00008");
+    expect(
+      generateStaffNumber(["LW/2026/00007"], "2024-06-01")
+    ).toBe("LW/2024/00008");
+    expect(updateStaffNumberYear("LW/2026/00008", "2023-08-15")).toBe("LW/2023/00008");
+    expect(updateStaffNumberYear("CUSTOM-99", "2023-08-15")).toBe("CUSTOM-99");
+  });
+
+  it("serializes and parses 1-year, 2-year, and 3-year driver contracts and start working date", () => {
+    expect(formatDriverContract("1_year")).toBe("1 Year Contract");
+    expect(formatDriverContract("2_year")).toBe("2 Year Contract");
+    expect(formatDriverContract("3_year")).toBe("3 Year Contract");
+
+    const serialized = serializeDriverPayload({
+      driver_code: "LW/2026/00008",
+      full_name: "Hassan Mwinyi",
+      phone: "+255754999111",
+      status: "active",
+      contract_type: "2_year",
+      date_of_joining: "2026-01-15",
+    });
+    const parsed = parseDriver({ id: "drv-test-1", ...serialized });
+    expect(parsed.driver_code).toBe("LW/2026/00008");
+    expect(parsed.contract_type).toBe("2_year");
+    expect(parsed.date_of_joining).toBe("2026-01-15");
   });
 });

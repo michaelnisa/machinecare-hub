@@ -1,6 +1,12 @@
 import { useEffect, useState } from "react";
 import { Outlet, useNavigate, useLocation, Link } from "react-router-dom";
 import { useAuth } from "@/contexts/AuthContext";
+import { useUserRole } from "@/hooks/useUserRole";
+import {
+  resolveDepartmentScope,
+  isRouteAllowedForScope,
+  getDefaultRouteForScope,
+} from "@/core/permissions/usePermissions";
 import { PageLoader } from "@/components/PageLoader";
 import { Sidebar } from "@/components/Sidebar";
 import { Menu, X, ShieldCheck, Search, QrCode, Sparkles } from "lucide-react";
@@ -21,6 +27,7 @@ import { CompanyBrandLogo } from "@/components/CompanyBrandLogo";
 
 export default function AppLayout() {
   const { user, profile, loading, organisation, refresh } = useAuth();
+  const { role, isOwner, isManager, loading: roleLoading } = useUserRole();
   const navigate = useNavigate();
   const location = useLocation();
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -28,6 +35,14 @@ export default function AppLayout() {
   const [qrOpen, setQrOpen] = useState(false);
 
   const isAdmin = isPlatformAdmin(user?.email);
+  const dept = (profile?.department || (user?.user_metadata?.department as string) || "").toLowerCase().trim();
+  const deptScope = resolveDepartmentScope({
+    role,
+    department: dept,
+    isOwner,
+    isManager,
+    isAdmin,
+  });
   const activeOrgId = organisation?.id || profile?.organisation_id || "";
   const companyDisplayName =
     (organisation?.name && organisation.name !== "MachineCare" && organisation.name !== "My Company")
@@ -112,6 +127,14 @@ export default function AppLayout() {
       navigate("/login", { replace: true });
     }
   }, [user, loading, navigate]);
+
+  // Enforce route-level department/role isolation (e.g. Fleet Manager cannot open Finance, HR, Team, or Integrations)
+  useEffect(() => {
+    if (loading || roleLoading || !user || !profile) return;
+    if (!isRouteAllowedForScope(location.pathname, deptScope)) {
+      navigate(getDefaultRouteForScope(deptScope), { replace: true });
+    }
+  }, [loading, roleLoading, user, profile, location.pathname, deptScope, navigate]);
 
   useEffect(() => setMobileOpen(false), [location.pathname]);
 

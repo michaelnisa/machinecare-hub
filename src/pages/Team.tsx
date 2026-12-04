@@ -124,7 +124,8 @@ export default function Team() {
       return isFleetMode ? "Workshop & Maintenance" : "Maintenance & Engineering";
     }
     if (r === "viewer") return isFleetMode ? "Fleet Operations & Dispatch" : "Production & Operations";
-    if (r === "manager") return isFleetMode ? "Executive Management" : "Management & Leadership";
+    if (r === "manager") return isFleetMode ? "Fleet Operations" : "Management & Leadership";
+    if (r === "owner") return "Executive Management";
     return "Operations";
   };
 

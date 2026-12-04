@@ -95,3 +95,230 @@ export function computeDailyBudgetSettlement(input: {
     paidStatus,
   };
 }
+
+export type DailyBudgetReportPeriod = "monthly" | "yearly";
+
+export interface DailyBudgetEntryLike {
+  id: string;
+  budget_date: string;
+  description: string;
+  expenses_code?: string | null;
+  requested_by?: string | null;
+  category?: string | null;
+  truck_no?: string | null;
+  amount_tzs?: number | null;
+  paid_tzs?: number | null;
+  balance_tzs?: number | null;
+  amount_usd?: number | null;
+  paid_usd?: number | null;
+  balance_usd?: number | null;
+  received_by?: string | null;
+}
+
+export interface BudgetTotalsBucket {
+  key: string;
+  label: string;
+  count: number;
+  amountTzs: number;
+  paidTzs: number;
+  balanceTzs: number;
+  amountUsd: number;
+  paidUsd: number;
+  balanceUsd: number;
+}
+
+export interface DailyBudgetPeriodSummary {
+  period: DailyBudgetReportPeriod;
+  startDate: string;
+  endDate: string;
+  periodLabel: string;
+  fileSlug: string;
+  entryCount: number;
+  paidCount: number;
+  partialCount: number;
+  unpaidCount: number;
+  totals: {
+    amountTzs: number;
+    paidTzs: number;
+    balanceTzs: number;
+    amountUsd: number;
+    paidUsd: number;
+    balanceUsd: number;
+  };
+  byTimeBucket: BudgetTotalsBucket[]; // Days for monthly, Months (Jan-Dec) for yearly
+  byExpenseCode: BudgetTotalsBucket[];
+  entries: DailyBudgetEntryLike[];
+}
+
+const REPORT_MONTH_NAMES = [
+  "January", "February", "March", "April", "May", "June",
+  "July", "August", "September", "October", "November", "December",
+];
+
+function pad2(n: number): string {
+  return String(n).padStart(2, "0");
+}
+
+export function getDailyBudgetReportRange(
+  period: DailyBudgetReportPeriod,
+  reference: { monthValue?: string; yearValue?: string }
+): { startDate: string; endDate: string; periodLabel: string; fileSlug: string } {
+  const now = new Date();
+  if (period === "monthly") {
+    const raw = (reference.monthValue || `${now.getFullYear()}-${pad2(now.getMonth() + 1)}`).slice(0, 7);
+    const [yStr, mStr] = raw.split("-");
+    const year = Number(yStr) || now.getFullYear();
+    const month = Math.min(12, Math.max(1, Number(mStr) || now.getMonth() + 1));
+    const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+    return {
+      startDate: `${year}-${pad2(month)}-01`,
+      endDate: `${year}-${pad2(month)}-${pad2(lastDay)}`,
+      periodLabel: `${REPORT_MONTH_NAMES[month - 1]} ${year}`,
+      fileSlug: `monthly_${year}-${pad2(month)}`,
+    };
+  }
+
+  const year = Number(reference.yearValue) || now.getFullYear();
+  return {
+    startDate: `${year}-01-01`,
+    endDate: `${year}-12-31`,
+    periodLabel: `Annual ${year} (Jan – Dec ${year})`,
+    fileSlug: `yearly_${year}`,
+  };
+}
+
+/**
+ * Aggregates Daily Budget rows into Monthly (broken down by Day & Expense Code)
+ * or Yearly (broken down by Month & Expense Code) summaries in both Tsh and USD.
+ */
+export function buildDailyBudgetPeriodSummary(
+  allEntries: DailyBudgetEntryLike[],
+  options: {
+    period: DailyBudgetReportPeriod;
+    monthValue?: string;
+    yearValue?: string;
+  }
+): DailyBudgetPeriodSummary {
+  const range = getDailyBudgetReportRange(options.period, options);
+  const filtered = (allEntries || [])
+    .filter((e) => {
+      const d = String(e.budget_date || "").slice(0, 10);
+      return Boolean(d) && d >= range.startDate && d <= range.endDate;
+    })
+    .sort((a, b) => String(a.budget_date || "").localeCompare(String(b.budget_date || "")));
+
+  const totals = {
+    amountTzs: 0,
+    paidTzs: 0,
+    balanceTzs: 0,
+    amountUsd: 0,
+    paidUsd: 0,
+    balanceUsd: 0,
+  };
+
+  let paidCount = 0;
+  let partialCount = 0;
+  let unpaidCount = 0;
+
+  const timeMap = new Map<string, BudgetTotalsBucket>();
+  const codeMap = new Map<string, BudgetTotalsBucket>();
+
+  // Pre-seed all 12 months for yearly report so full Jan–Dec table is always neat
+  if (options.period === "yearly") {
+    const yearStr = range.startDate.slice(0, 4);
+    for (let m = 1; m <= 12; m++) {
+      const mKey = `${yearStr}-${pad2(m)}`;
+      timeMap.set(mKey, {
+        key: mKey,
+        label: `${REPORT_MONTH_NAMES[m - 1]} ${yearStr}`,
+        count: 0,
+        amountTzs: 0,
+        paidTzs: 0,
+        balanceTzs: 0,
+        amountUsd: 0,
+        paidUsd: 0,
+        balanceUsd: 0,
+      });
+    }
+  }
+
+  for (const row of filtered) {
+    const s = computeDailyBudgetSettlement(row);
+    totals.amountTzs += s.amountTzs;
+    totals.paidTzs += s.paidTzs;
+    totals.balanceTzs += s.balanceTzs;
+    totals.amountUsd = Number((totals.amountUsd + s.amountUsd).toFixed(2));
+    totals.paidUsd = Number((totals.paidUsd + s.paidUsd).toFixed(2));
+    totals.balanceUsd = Number((totals.balanceUsd + s.balanceUsd).toFixed(2));
+
+    if (s.paidStatus === "paid") paidCount += 1;
+    else if (s.paidStatus === "partial") partialCount += 1;
+    else unpaidCount += 1;
+
+    const dateStr = String(row.budget_date || "").slice(0, 10);
+    const tKey = options.period === "monthly" ? dateStr : dateStr.slice(0, 7);
+    if (!timeMap.has(tKey)) {
+      timeMap.set(tKey, {
+        key: tKey,
+        label: tKey,
+        count: 0,
+        amountTzs: 0,
+        paidTzs: 0,
+        balanceTzs: 0,
+        amountUsd: 0,
+        paidUsd: 0,
+        balanceUsd: 0,
+      });
+    }
+    const tb = timeMap.get(tKey)!;
+    tb.count += 1;
+    tb.amountTzs += s.amountTzs;
+    tb.paidTzs += s.paidTzs;
+    tb.balanceTzs += s.balanceTzs;
+    tb.amountUsd = Number((tb.amountUsd + s.amountUsd).toFixed(2));
+    tb.paidUsd = Number((tb.paidUsd + s.paidUsd).toFixed(2));
+    tb.balanceUsd = Number((tb.balanceUsd + s.balanceUsd).toFixed(2));
+
+    const code = String(row.expenses_code || "").trim().toUpperCase() || suggestExpenseCode(row.category);
+    if (!codeMap.has(code)) {
+      const preset = EXPENSE_CODE_PRESETS.find((p) => p.code === code);
+      codeMap.set(code, {
+        key: code,
+        label: preset ? `${code} — ${preset.label}` : code,
+        count: 0,
+        amountTzs: 0,
+        paidTzs: 0,
+        balanceTzs: 0,
+        amountUsd: 0,
+        paidUsd: 0,
+        balanceUsd: 0,
+      });
+    }
+    const cb = codeMap.get(code)!;
+    cb.count += 1;
+    cb.amountTzs += s.amountTzs;
+    cb.paidTzs += s.paidTzs;
+    cb.balanceTzs += s.balanceTzs;
+    cb.amountUsd = Number((cb.amountUsd + s.amountUsd).toFixed(2));
+    cb.paidUsd = Number((cb.paidUsd + s.paidUsd).toFixed(2));
+    cb.balanceUsd = Number((cb.balanceUsd + s.balanceUsd).toFixed(2));
+  }
+
+  const byTimeBucket = Array.from(timeMap.values()).sort((a, b) => a.key.localeCompare(b.key));
+  const byExpenseCode = Array.from(codeMap.values()).sort(
+    (a, b) => b.amountTzs + b.amountUsd * 2600 - (a.amountTzs + a.amountUsd * 2600)
+  );
+
+  return {
+    period: options.period,
+    ...range,
+    entryCount: filtered.length,
+    paidCount,
+    partialCount,
+    unpaidCount,
+    totals,
+    byTimeBucket,
+    byExpenseCode,
+    entries: filtered,
+  };
+}

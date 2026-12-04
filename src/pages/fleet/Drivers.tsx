@@ -54,11 +54,14 @@ import {
   serializeDriverPayload,
   generateDriverCode,
   getGuaranteedUniqueDriverCode,
+  updateStaffNumberYear,
+  formatDriverContract,
   normalizeTrakzeeDriverKey,
   saveDriverPin,
   TANZANIA_DRIVING_CLASSES,
   type TanzaniaDrivingClassOption,
   type FleetDriver,
+  type DriverContractType,
 } from "@/lib/fleet-metadata";
 import {
   syncTrakzeeDrivers,
@@ -97,6 +100,8 @@ const EMPTY_FORM = {
   full_name: "",
   phone: "",
   email: "",
+  date_of_joining: new Date().toISOString().slice(0, 10),
+  contract_type: "1_year" as DriverContractType,
   login_pin: "",
   licence_number: "",
   licence_class: "",
@@ -651,6 +656,15 @@ export default function Drivers() {
                     <span className="italic">—</span>
                   )}
                 </div>
+
+                {d.contract_type && (
+                  <div className="flex items-center justify-between">
+                    <span className="text-muted-foreground">Contract:</span>
+                    <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-blue-500/10 text-blue-700 dark:text-blue-300 border border-blue-500/20">
+                      {formatDriverContract(d.contract_type)}
+                    </span>
+                  </div>
+                )}
               </div>
 
               <div className="flex items-center justify-between gap-2 pt-2 border-t border-border/60">
@@ -921,6 +935,8 @@ function DriverDialog({ open, onOpenChange, driver, onSaved, existingDrivers = [
           full_name: driver.full_name,
           phone: driver.phone ?? "",
           email: driver.email ?? "",
+          date_of_joining: driver.date_of_joining ?? new Date().toISOString().slice(0, 10),
+          contract_type: (driver.contract_type as DriverContractType) || "1_year",
           login_pin: driver.login_pin ?? "",
           licence_number: driver.licence_number ?? "",
           licence_class: driver.licence_class ?? "",
@@ -949,9 +965,12 @@ function DriverDialog({ open, onOpenChange, driver, onSaved, existingDrivers = [
         });
       } else {
         setCustomLicenceClass(false);
+        const todayIso = new Date().toISOString().slice(0, 10);
         setForm({
           ...EMPTY_FORM,
-          driver_code: getGuaranteedUniqueDriverCode(existingCodes),
+          date_of_joining: todayIso,
+          contract_type: "1_year",
+          driver_code: getGuaranteedUniqueDriverCode(existingCodes, todayIso),
         });
       }
       setDriverPhotoFile(null);
@@ -1070,6 +1089,8 @@ function DriverDialog({ open, onOpenChange, driver, onSaved, existingDrivers = [
         full_name: form.full_name.trim(),
         phone: form.phone.trim() || null,
         email: form.email.trim() || null,
+        date_of_joining: form.date_of_joining || null,
+        contract_type: form.contract_type || "1_year",
         login_pin: form.login_pin.trim() || null,
         licence_number: form.licence_number.trim() || null,
         licence_class: form.licence_class.trim() || null,
@@ -1202,7 +1223,10 @@ function DriverDialog({ open, onOpenChange, driver, onSaved, existingDrivers = [
                 <button
                   type="button"
                   onClick={() => {
-                    const nextCode = getGuaranteedUniqueDriverCode(existingDrivers.map((d) => d.driver_code));
+                    const nextCode = getGuaranteedUniqueDriverCode(
+                      existingDrivers.map((d) => d.driver_code),
+                      form.date_of_joining
+                    );
                     setForm((prev) => ({ ...prev, driver_code: nextCode }));
                   }}
                   className="text-[10px] text-primary hover:underline flex items-center gap-0.5 cursor-pointer font-medium"
@@ -1214,7 +1238,7 @@ function DriverDialog({ open, onOpenChange, driver, onSaved, existingDrivers = [
               <Input
                 value={form.driver_code}
                 onChange={(e) => setForm({ ...form, driver_code: e.target.value.toUpperCase() })}
-                placeholder="DRV-001"
+                placeholder="LW/2026/00008"
                 className={`font-mono font-bold text-foreground tracking-wider uppercase h-10 ${
                   duplicateDriver ? "border-destructive focus-visible:ring-destructive" : ""
                 }`}
@@ -1229,12 +1253,47 @@ function DriverDialog({ open, onOpenChange, driver, onSaved, existingDrivers = [
                   </span>
                 </div>
               ) : (
-                <p className="text-[10px] text-muted-foreground">Unique ID across fleet (e.g. DRV-001, EMP-024)</p>
+                <p className="text-[10px] text-muted-foreground">Format: LW/YYYY/00001 (YYYY = year driver started working)</p>
               )}
             </div>
           </div>
 
           <div className="grid gap-4 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <Label>Start Working Date *</Label>
+              <Input
+                type="date"
+                value={form.date_of_joining}
+                onChange={(e) => {
+                  const newDate = e.target.value;
+                  setForm((prev) => ({
+                    ...prev,
+                    date_of_joining: newDate,
+                    driver_code: !driver
+                      ? updateStaffNumberYear(prev.driver_code, newDate, "LW")
+                      : prev.driver_code,
+                  }));
+                }}
+              />
+              <p className="text-[10px] text-muted-foreground">Sets the year in Driver ID (e.g. LW/2026/00008)</p>
+            </div>
+
+            <div className="space-y-1.5">
+              <Label>Driver Contract Duration *</Label>
+              <Select
+                value={form.contract_type}
+                onValueChange={(v) => setForm({ ...form, contract_type: v as DriverContractType })}
+              >
+                <SelectTrigger><SelectValue placeholder="Select contract..." /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="1_year">1 Year Contract</SelectItem>
+                  <SelectItem value="2_year">2 Year Contract</SelectItem>
+                  <SelectItem value="3_year">3 Year Contract</SelectItem>
+                </SelectContent>
+              </Select>
+              <p className="text-[10px] text-muted-foreground">Employment contract term (1 Year, 2 Year, or 3 Year)</p>
+            </div>
+
             <div className="space-y-1.5">
               <Label>Phone number *</Label>
               <Input
@@ -1860,6 +1919,16 @@ function DriverDetailModal({
                   <span className="text-[10px] font-sans uppercase font-bold text-muted-foreground">ID</span>
                   <span>{driver.driver_code}</span>
                 </div>
+                {driver.contract_type && (
+                  <Badge className="bg-blue-500/15 text-blue-700 dark:text-blue-300 border border-blue-500/30 text-xs font-semibold">
+                    {formatDriverContract(driver.contract_type)}
+                  </Badge>
+                )}
+                {driver.date_of_joining && (
+                  <Badge variant="outline" className="text-xs font-mono">
+                    Started: {formatDate(driver.date_of_joining)}
+                  </Badge>
+                )}
                 <Button
                   type="button"
                   variant="outline"
