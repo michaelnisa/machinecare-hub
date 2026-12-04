@@ -1069,9 +1069,24 @@ export default function FleetVehicleDetail() {
                 );
               })()}
               <div className="text-[11px] text-muted-foreground truncate">
-                {vehicle.telematics_battery_volt != null && <span>Battery: {vehicle.telematics_battery_volt}V • </span>}
+                {vehicle.telematics_battery_volt != null && (
+                  <span>
+                    Power: {vehicle.telematics_battery_volt}V
+                    {vehicle.telematics_battery_pct != null ? ` (${Math.round(vehicle.telematics_battery_pct)}%)` : ""} •{" "}
+                  </span>
+                )}
+                {vehicle.telematics_today_distance_km != null && (
+                  <span>Today: {vehicle.telematics_today_distance_km.toFixed(1)} km • </span>
+                )}
+                {vehicle.telematics_fuel_level != null && <span>Fuel: {vehicle.telematics_fuel_level} • </span>}
+                {vehicle.telematics_temperature_c != null && <span>Temp: {vehicle.telematics_temperature_c}°C • </span>}
                 {vehicle.telematics_imei ? `IMEI: ${vehicle.telematics_imei}` : "No IMEI set"}
               </div>
+              {vehicle.telematics_location && (
+                <div className="text-[11px] text-muted-foreground truncate" title={vehicle.telematics_location}>
+                  Loc: {vehicle.telematics_location}
+                </div>
+              )}
             </div>
             {vehicle.telematics_latitude != null && vehicle.telematics_longitude != null ? (
               <a
@@ -2620,7 +2635,7 @@ export default function FleetVehicleDetail() {
             <div className="rounded-lg bg-muted/40 p-3 border border-border">
               <div className="font-semibold text-sm text-foreground">{selectedScheduleForLog?.name}</div>
               <div className="text-xs text-muted-foreground mt-0.5">
-                Service Interval: {Number(selectedScheduleForLog?.interval_hours || 10000).toLocaleString()} km
+                Service Interval: {Number(selectedScheduleForLog?.interval_hours || 2500).toLocaleString()} km
               </div>
             </div>
 
@@ -2634,7 +2649,7 @@ export default function FleetVehicleDetail() {
                 required
               />
               <p className="text-[11px] text-muted-foreground">
-                Next service will automatically be scheduled at {logOdo ? `${(Number(logOdo) + Number(selectedScheduleForLog?.interval_hours || 10000)).toLocaleString()} km` : "..."}
+                Next service will automatically be scheduled at {logOdo ? `${(Number(logOdo) + Number(selectedScheduleForLog?.interval_hours || 2500)).toLocaleString()} km` : "..."}
               </p>
             </div>
 

@@ -66,12 +66,21 @@ export default function GpsAlerts() {
     setSyncing(true);
     try {
       const res = await syncTrakzeeAlerts(organisation.id);
-      if (res.synced > 0) {
-        toast.success(`Synced ${res.synced} new Trakzee truck alert${res.synced === 1 ? "" : "s"}`);
-        await loadData();
-      } else {
-        toast.info("Trakzee sync complete. No new alerts detected.");
+      if (!res.success) {
+        toast.error(res.error || "Failed to sync Trakzee alerts");
+        return;
       }
+      const checked = res.diagnostics?.vehicles_live_count ?? 0;
+      if (res.alerts_inserted > 0) {
+        toast.success(
+          `Synced ${res.alerts_inserted} new Trakzee alert${res.alerts_inserted === 1 ? "" : "s"}${checked > 0 ? ` across ${checked} live trucks` : ""}`
+        );
+      } else {
+        toast.info(
+          `Trakzee sync complete${checked > 0 ? ` (${checked} live trucks scanned)` : ""}. No new alerts detected.`
+        );
+      }
+      await loadData();
     } catch (err: any) {
       toast.error(err?.message || "Failed to sync Trakzee alerts");
     } finally {

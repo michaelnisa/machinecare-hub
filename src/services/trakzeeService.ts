@@ -400,6 +400,11 @@ export interface TrakzeeSyncResult {
   vehicles_returned?: number;
   vehicles_updated?: number;
   last_synced_at?: string;
+  alerts_detected?: number;
+  alerts_inserted?: number;
+  available_fields?: string[];
+  pm_work_orders_created?: number;
+  pm_details?: string[];
   error?: string;
   rate_limited?: boolean;
   details?: Array<{
@@ -1206,15 +1211,14 @@ export async function syncTrakzeeFleet(
     });
 
     if (error) {
-      console.info("[Trakzee] Edge function offline or not deployed, using direct client sync...");
-      return await directClientSyncTrakzeeFleet(organisationId, shouldAutoImport);
+      const msg = await extractEdgeFunctionError(error);
+      return {
+        success: false,
+        error: msg || "Failed to reach trakzee-telematics Edge Function",
+      };
     }
 
     if (!data?.success) {
-      if (data?.code === "NOT_FOUND" || data?.error?.includes?.("offline") || data?.error?.includes?.("not yet deployed")) {
-        console.info("[Trakzee] Edge function returned not found, using direct client sync...");
-        return await directClientSyncTrakzeeFleet(organisationId, shouldAutoImport);
-      }
       return {
         success: false,
         error: data?.error || "Failed to sync fleet",
@@ -1229,10 +1233,18 @@ export async function syncTrakzeeFleet(
       vehicles_returned: data.vehicles_returned ?? 0,
       vehicles_updated: data.vehicles_updated ?? 0,
       last_synced_at: data.last_synced_at,
+      alerts_detected: data.alerts_detected ?? 0,
+      alerts_inserted: data.alerts_inserted ?? 0,
+      available_fields: Array.isArray(data.available_fields) ? data.available_fields : [],
+      pm_work_orders_created: data.pm_work_orders_created ?? 0,
+      pm_details: Array.isArray(data.pm_details) ? data.pm_details : [],
       details: data.details,
     };
-  } catch {
-    return await directClientSyncTrakzeeFleet(organisationId, shouldAutoImport);
+  } catch (err: any) {
+    return {
+      success: false,
+      error: err?.message || "Failed to sync fleet telematics",
+    };
   }
 }
 
@@ -1248,6 +1260,8 @@ export interface TrakzeeTruckAlert {
   title: string;
   message: string;
   speed_kmh?: number | null;
+  voltage?: number | null;
+  battery_pct?: number | null;
   latitude?: number | null;
   longitude?: number | null;
   location?: string | null;
@@ -1259,57 +1273,166 @@ export interface TrakzeeTruckAlert {
   notes?: string | null;
 }
 
+export interface TrakzeeLiveVehicleTelemetry {
+  vehicle_id: string | null;
+  plate: string;
+  vehicle_name: string;
+  imei?: string | null;
+  status: TelematicsStatus | string;
+  speed_kmh: number;
+  ignition: boolean;
+  odometer_km?: number | null;
+  today_distance_km?: number | null;
+  battery_volt?: number | null;
+  battery_pct?: number | null;
+  fuel_level?: number | null;
+  temperature_c?: number | null;
+  ac_status?: boolean | null;
+  gps_fix?: boolean | null;
+  satellites?: number | null;
+  heading?: number | null;
+  latitude?: number | null;
+  longitude?: number | null;
+  location?: string | null;
+  poi?: string | null;
+  driver_name?: string | null;
+  idle_duration?: string | null;
+  stop_duration?: string | null;
+  status_duration?: string | null;
+  device_model?: string | null;
+  gps_time?: string | null;
+}
+
+export interface TrakzeeAlertSyncDiagnostics {
+  synced_at: string;
+  vehicles_live_count: number;
+  available_fields: string[];
+  alert_api_status: "ok" | "empty" | "unsupported_or_error";
+  alert_api_message: string;
+  alert_api_http_status: number;
+  alert_api_endpoint: string;
+  alert_api_count: number;
+  historical_alerts_matched: number;
+  live_alerts_detected: number;
+  live_api_error?: string | null;
+}
+
+export interface TrakzeeAlertSyncResult {
+  success: boolean;
+  alerts: TrakzeeTruckAlert[];
+  alerts_inserted: number;
+  alerts_skipped_duplicates?: number;
+  live_vehicles?: TrakzeeLiveVehicleTelemetry[];
+  diagnostics?: TrakzeeAlertSyncDiagnostics;
+  error?: string;
+}
+
 /**
  * Normalizes Trakzee alert type strings into clean system category and severity.
  */
-function classifyTrakzeeAlert(rawType: string, speed?: number, volt?: number): {
+export function classifyTrakzeeAlert(
+  rawType: string,
+  speed?: number,
+  volt?: number,
+  batteryPct?: number,
+  message?: string
+): {
   alertType: string;
   severity: "critical" | "warning" | "info";
   title: string;
 } {
-  const norm = (rawType || "").toLowerCase().trim();
+  const norm = `${rawType || ""} ${message || ""}`.toLowerCase().trim();
   const spd = Number(speed || 0);
 
-  if (norm.includes("sos") || norm.includes("panic")) {
-    return { alertType: "sos", severity: "critical", title: "SOS Emergency Panic Trigger" };
+  if (norm.includes("sos") || norm.includes("panic") || norm.includes("emergency")) {
+    return { alertType: "sos", severity: "critical", title: "SOS Emergency Panic Alert" };
   }
-  if (norm.includes("power") || norm.includes("battery cut") || norm.includes("disconnect") || (volt !== undefined && volt === 0)) {
+  if (
+    norm.includes("power cut") ||
+    norm.includes("powercut") ||
+    norm.includes("battery cut") ||
+    norm.includes("main power") ||
+    norm.includes("power disconnect") ||
+    norm.includes("external power") ||
+    norm.includes("disconnect") ||
+    (volt !== undefined && volt === 0)
+  ) {
     return { alertType: "power_cut", severity: "critical", title: "Tracker Power Disconnection / Cut" };
   }
-  if (norm.includes("tamper") || norm.includes("tamp")) {
-    return { alertType: "tampering", severity: "critical", title: "GPS Hardware Tampering Detected" };
+  if (
+    norm.includes("tamper") ||
+    norm.includes("tamp") ||
+    norm.includes("jamming") ||
+    norm.includes("antenna cut") ||
+    norm.includes("tow") ||
+    norm.includes("theft")
+  ) {
+    return { alertType: "tampering", severity: "critical", title: "GPS Hardware Tampering / Anti-Theft Alert" };
   }
-  if (norm.includes("over speed") || norm.includes("overspeed") || spd > 80) {
-    const isSevere = spd >= 95;
+  if (norm.includes("fuel drop") || norm.includes("fuel theft") || norm.includes("fuel drain") || norm.includes("siphon")) {
+    return { alertType: "fuel_drop", severity: "critical", title: "Sudden Fuel Drop / Theft Alert" };
+  }
+  if (
+    norm.includes("fatigue") ||
+    norm.includes("drows") ||
+    norm.includes("distract") ||
+    norm.includes("seatbelt") ||
+    norm.includes("collision")
+  ) {
+    return { alertType: "fatigue_dms", severity: "critical", title: `Driver Safety / DMS Alert: ${rawType || "Violation"}` };
+  }
+  if (norm.includes("over speed") || norm.includes("overspeed") || norm.includes("speeding") || spd > 80) {
+    const isSevere = spd >= 95 || norm.includes("severe") || norm.includes("critical");
     return {
       alertType: "overspeed",
       severity: isSevere ? "critical" : "warning",
-      title: `Over Speed Violation (${Math.round(spd > 0 ? spd : 85)} km/h)`,
+      title: spd > 0 ? `Over Speed Violation (${Math.round(spd)} km/h)` : "Over Speed Violation",
     };
   }
-  if (norm.includes("harsh brak") || norm.includes("sudden brak")) {
+  if (norm.includes("harsh brak") || norm.includes("sudden brak") || norm.includes("hard brak")) {
     return { alertType: "harsh_braking", severity: "warning", title: "Harsh Braking Event" };
   }
-  if (norm.includes("harsh accel") || norm.includes("rapid accel")) {
+  if (norm.includes("harsh accel") || norm.includes("rapid accel") || norm.includes("hard accel")) {
     return { alertType: "harsh_acceleration", severity: "warning", title: "Harsh Acceleration / Aggressive Throttle" };
   }
-  if (norm.includes("geofence exit") || norm.includes("geo exit") || norm.includes("boundary")) {
-    return { alertType: "geofence_exit", severity: "warning", title: "Geofence Route Deviation / Exit" };
+  if (norm.includes("harsh corner") || norm.includes("sharp turn") || norm.includes("harsh turn")) {
+    return { alertType: "harsh_cornering", severity: "warning", title: "Harsh Cornering / Sharp Turn" };
   }
-  if (norm.includes("geofence entry") || norm.includes("geo enter")) {
-    return { alertType: "geofence_entry", severity: "info", title: "Geofence Depot Entry" };
+  if (norm.includes("temp") || norm.includes("reefer") || norm.includes("overheat")) {
+    return { alertType: "temperature_alert", severity: "warning", title: "Temperature Threshold Breach" };
+  }
+  if (norm.includes("geofence exit") || norm.includes("geo exit") || norm.includes("route deviation") || norm.includes("boundary")) {
+    return { alertType: "geofence_exit", severity: "warning", title: "Geofence / Route Deviation Exit" };
+  }
+  if (norm.includes("geofence entry") || norm.includes("geo enter") || norm.includes("zone enter")) {
+    return { alertType: "geofence_entry", severity: "info", title: "Geofence / Depot Entry" };
   }
   if (norm.includes("idle") || norm.includes("idling")) {
     return { alertType: "idling", severity: "info", title: "Excessive Engine Idling" };
   }
-  if (norm.includes("low batt") || (volt !== undefined && volt > 0 && volt < 11.5)) {
-    return { alertType: "low_battery", severity: "info", title: "Low Battery Voltage Warning" };
+  if (
+    norm.includes("low batt") ||
+    norm.includes("low volt") ||
+    (volt !== undefined && volt > 0 && volt < 11.5) ||
+    (batteryPct !== undefined && batteryPct > 0 && batteryPct <= 15)
+  ) {
+    const isLowWarn = (volt !== undefined && volt > 0 && volt < 11.0) || (batteryPct !== undefined && batteryPct > 0 && batteryPct <= 10);
+    return { alertType: "low_battery", severity: isLowWarn ? "warning" : "info", title: "Low Battery / Voltage Warning" };
+  }
+  if (norm.includes("gps lost") || norm.includes("no gps") || norm.includes("gps signal")) {
+    return { alertType: "gps_signal_lost", severity: "warning", title: "GPS Signal Lost While Engine ON" };
+  }
+  if (norm.includes("offline") || norm.includes("inactive") || norm.includes("no data")) {
+    return { alertType: "device_offline", severity: "info", title: "GPS Tracker Offline (>24h)" };
+  }
+  if (norm.includes("ignition") || norm.includes("night driv") || norm.includes("unauthor")) {
+    return { alertType: "ignition_alert", severity: "info", title: rawType || "Ignition / Movement Notice" };
   }
 
   return {
     alertType: "general_alert",
     severity: "warning",
-    title: rawType || "Telematics Telemetry Alert",
+    title: rawType || "Telematics Safety Alert",
   };
 }
 
@@ -1686,13 +1809,12 @@ export async function directClientSyncTrakzeeAlerts(
 }
 
 /**
- * Triggers Trakzee alert synchronization.
- * Tries Supabase Edge Function first, then seamlessly falls back to direct client sync.
+ * Triggers Trakzee live telematics & safety alert synchronization via the authenticated Edge Function.
  */
 export async function syncTrakzeeAlerts(
   organisationId: string,
   options?: { from?: string; to?: string; vehiclePlate?: string }
-): Promise<{ success: boolean; alerts: TrakzeeTruckAlert[]; alerts_inserted: number; error?: string }> {
+): Promise<TrakzeeAlertSyncResult> {
   try {
     const { data, error } = await supabase.functions.invoke("trakzee-telematics", {
       body: {
@@ -1704,17 +1826,46 @@ export async function syncTrakzeeAlerts(
       },
     });
 
-    if (error || !data?.success) {
-      return await directClientSyncTrakzeeAlerts(organisationId, options);
+    if (error) {
+      const msg = await extractEdgeFunctionError(error);
+      return {
+        success: false,
+        alerts: [],
+        alerts_inserted: 0,
+        error: msg || "Failed to reach trakzee-telematics Edge Function",
+      };
     }
+
+    if (!data?.success) {
+      return {
+        success: false,
+        alerts: [],
+        alerts_inserted: 0,
+        error: data?.error || "Failed to sync Trakzee alerts",
+      };
+    }
+
+    const hydratedAlerts: TrakzeeTruckAlert[] = Array.isArray(data.alerts) ? data.alerts : [];
+    try {
+      const cacheKey = `mc_trakzee_truck_alerts_${organisationId}`;
+      localStorage.setItem(cacheKey, JSON.stringify(hydratedAlerts.slice(0, 250)));
+    } catch { /* non-fatal */ }
 
     return {
       success: true,
-      alerts: data.alerts || [],
+      alerts: hydratedAlerts,
       alerts_inserted: data.alerts_inserted ?? 0,
+      alerts_skipped_duplicates: data.alerts_skipped_duplicates ?? 0,
+      live_vehicles: Array.isArray(data.live_vehicles) ? data.live_vehicles : [],
+      diagnostics: data.diagnostics,
     };
-  } catch {
-    return await directClientSyncTrakzeeAlerts(organisationId, options);
+  } catch (err: any) {
+    return {
+      success: false,
+      alerts: [],
+      alerts_inserted: 0,
+      error: err?.message || "Failed to sync Trakzee alerts",
+    };
   }
 }
 
@@ -1744,7 +1895,7 @@ export async function getTrakzeeTruckAlerts(organisationId: string): Promise<Tra
       `)
       .eq("organisation_id", organisationId)
       .order("event_time", { ascending: false })
-      .limit(200);
+      .limit(250);
 
     if (!error && data && data.length > 0) {
       const mapped: TrakzeeTruckAlert[] = data.map((d: any) => {
@@ -1766,6 +1917,8 @@ export async function getTrakzeeTruckAlerts(organisationId: string): Promise<Tra
           title: d.title,
           message: d.message,
           speed_kmh: parsedNotes.speed_kmh ?? null,
+          voltage: parsedNotes.voltage ?? null,
+          battery_pct: parsedNotes.battery_pct ?? null,
           latitude: d.latitude ? Number(d.latitude) : null,
           longitude: d.longitude ? Number(d.longitude) : null,
           location: parsedNotes.location || null,

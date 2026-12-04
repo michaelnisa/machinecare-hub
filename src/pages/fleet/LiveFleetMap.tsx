@@ -749,11 +749,44 @@ export default function LiveFleetMap() {
                 <div>
                   <span className="text-muted-foreground block text-[10px] uppercase">Battery</span>
                   <span className="font-mono text-foreground">
-                    {selectedVehicle.telematics_battery_volt
-                      ? `${selectedVehicle.telematics_battery_volt} V`
+                    {selectedVehicle.telematics_battery_volt != null
+                      ? `${selectedVehicle.telematics_battery_volt} V${(selectedVehicle as any).telematics_battery_pct != null ? ` (${Math.round((selectedVehicle as any).telematics_battery_pct)}%)` : ""}`
+                      : (selectedVehicle as any).telematics_battery_pct != null
+                      ? `${Math.round((selectedVehicle as any).telematics_battery_pct)}%`
                       : "—"}
                   </span>
                 </div>
+                {(selectedVehicle as any).telematics_driver_name && (
+                  <div className="col-span-2">
+                    <span className="text-muted-foreground block text-[10px] uppercase">Driver</span>
+                    <span className="font-semibold text-foreground truncate block">
+                      {(selectedVehicle as any).telematics_driver_name}
+                    </span>
+                  </div>
+                )}
+                {(selectedVehicle as any).telematics_location && (
+                  <div className="col-span-2">
+                    <span className="text-muted-foreground block text-[10px] uppercase">Location</span>
+                    <span className="text-foreground text-[11px] line-clamp-2">
+                      {(selectedVehicle as any).telematics_location}
+                    </span>
+                  </div>
+                )}
+                {((selectedVehicle as any).telematics_today_distance_km != null ||
+                  (selectedVehicle as any).telematics_fuel_level != null ||
+                  (selectedVehicle as any).telematics_temperature_c != null) && (
+                  <div className="col-span-2 flex flex-wrap gap-3 pt-1 border-t border-border/50 text-[10px] font-mono text-muted-foreground">
+                    {(selectedVehicle as any).telematics_today_distance_km != null && (
+                      <span>Today: {Number((selectedVehicle as any).telematics_today_distance_km).toFixed(1)} km</span>
+                    )}
+                    {(selectedVehicle as any).telematics_fuel_level != null && (
+                      <span>Fuel: {(selectedVehicle as any).telematics_fuel_level}</span>
+                    )}
+                    {(selectedVehicle as any).telematics_temperature_c != null && (
+                      <span>Temp: {(selectedVehicle as any).telematics_temperature_c}°C</span>
+                    )}
+                  </div>
+                )}
               </div>
 
               {/* Action Buttons */}

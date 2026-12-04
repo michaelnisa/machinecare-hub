@@ -104,7 +104,19 @@ export interface FleetVehicle {
   telematics_latitude?: number | null;
   telematics_longitude?: number | null;
   telematics_last_at?: string | null;
+  telematics_gps_time?: string | null;
+  telematics_gps_fix?: boolean | null;
+  telematics_today_distance_km?: number | null;
+  telematics_fuel_level?: number | null;
+  telematics_temperature_c?: number | null;
+  telematics_ac_status?: boolean | null;
+  telematics_satellites?: number | null;
+  telematics_poi?: string | null;
+  telematics_idle_duration?: string | null;
+  telematics_stop_duration?: string | null;
+  telematics_status_duration?: string | null;
   telematics_status?: TelematicsStatus | null;
+  telematics_raw?: any;
 
   // Rich metadata attributes (stored safely in notes)
   vehicle_type: string; // 'prime_mover' | 'rigid_truck' | 'tanker' | 'trailer' | 'van' | 'pickup' | 'bus' | 'other'
@@ -294,6 +306,17 @@ export function parseMachine(raw: any, index?: number): FleetVehicle {
   let telematics_latitude: number | null = (raw as any).telematics_latitude != null ? Number((raw as any).telematics_latitude) : null;
   let telematics_longitude: number | null = (raw as any).telematics_longitude != null ? Number((raw as any).telematics_longitude) : null;
   let telematics_last_at: string | null = (raw as any).telematics_last_at ?? null;
+  let telematics_gps_time: string | null = null;
+  let telematics_gps_fix: boolean | null = null;
+  let telematics_today_distance_km: number | null = null;
+  let telematics_fuel_level: number | null = null;
+  let telematics_temperature_c: number | null = null;
+  let telematics_ac_status: boolean | null = null;
+  let telematics_satellites: number | null = null;
+  let telematics_poi: string | null = null;
+  let telematics_idle_duration: string | null = null;
+  let telematics_stop_duration: string | null = null;
+  let telematics_status_duration: string | null = null;
   let telematics_raw: any = (raw as any).telematics_raw ?? null;
   let telematics_obj: any = null;
 
@@ -337,6 +360,17 @@ export function parseMachine(raw: any, index?: number): FleetVehicle {
         if (telematics_latitude == null && t.latitude != null) telematics_latitude = Number(t.latitude);
         if (telematics_longitude == null && t.longitude != null) telematics_longitude = Number(t.longitude);
         if (telematics_last_at == null && t.last_at != null) telematics_last_at = String(t.last_at);
+        if (t.gps_time != null) telematics_gps_time = String(t.gps_time);
+        if (t.gps_fix != null) telematics_gps_fix = Boolean(t.gps_fix);
+        if (t.today_distance_km != null && Number.isFinite(Number(t.today_distance_km))) telematics_today_distance_km = Number(t.today_distance_km);
+        if (t.fuel_level != null && Number.isFinite(Number(t.fuel_level))) telematics_fuel_level = Number(t.fuel_level);
+        if (t.temperature_c != null && Number.isFinite(Number(t.temperature_c))) telematics_temperature_c = Number(t.temperature_c);
+        if (t.ac_status != null) telematics_ac_status = Boolean(t.ac_status);
+        if (t.satellites != null && Number.isFinite(Number(t.satellites))) telematics_satellites = Number(t.satellites);
+        if (t.poi != null && String(t.poi).trim() && t.poi !== "--") telematics_poi = String(t.poi);
+        if (t.idle_duration != null && String(t.idle_duration).trim() && t.idle_duration !== "--") telematics_idle_duration = String(t.idle_duration);
+        if (t.stop_duration != null && String(t.stop_duration).trim() && t.stop_duration !== "--") telematics_stop_duration = String(t.stop_duration);
+        if (t.status_duration != null && String(t.status_duration).trim() && t.status_duration !== "--") telematics_status_duration = String(t.status_duration);
         if (telematics_raw == null && t.raw != null) telematics_raw = t.raw;
 
         // Clean driver name from telematics or raw GPS data
@@ -354,6 +388,25 @@ export function parseMachine(raw: any, index?: number): FleetVehicle {
         if (!telematics_location && t.raw?.Location && t.raw.Location !== "--") telematics_location = String(t.raw.Location);
         if (telematics_battery_pct == null && t.raw?.battery_percentage != null && t.raw.battery_percentage !== "--") {
           telematics_battery_pct = Number(t.raw.battery_percentage);
+        }
+        const rawFuel = t.raw?.Fuel ?? t.raw?.FuelLevel;
+        if (telematics_fuel_level == null && rawFuel != null && rawFuel !== "--" && rawFuel !== "NA" && !isNaN(Number(rawFuel))) {
+          telematics_fuel_level = Number(rawFuel);
+        }
+        const rawTemp = t.raw?.Temperature ?? t.raw?.Temp;
+        if (telematics_temperature_c == null && rawTemp != null && rawTemp !== "--" && rawTemp !== "NA" && !isNaN(Number(rawTemp))) {
+          telematics_temperature_c = Number(rawTemp);
+        }
+        const rawTodayDist = t.raw?.TodayDistance ?? t.raw?.TodaysDistance ?? t.raw?.Distance;
+        if (telematics_today_distance_km == null && rawTodayDist != null && rawTodayDist !== "--" && rawTodayDist !== "NA" && !isNaN(Number(rawTodayDist))) {
+          telematics_today_distance_km = Number(rawTodayDist);
+        }
+        if (telematics_gps_fix == null && t.raw?.GPS && t.raw.GPS !== "--") {
+          telematics_gps_fix = String(t.raw.GPS).toUpperCase() === "ON";
+        }
+        if (!telematics_poi && (t.raw?.POI || t.raw?.Geofence)) {
+          const p = String(t.raw?.POI || t.raw?.Geofence).trim();
+          if (p && p !== "--" && p !== "NA") telematics_poi = p;
         }
       }
       if (telematics_imei == null && parsed.telematics_imei != null) telematics_imei = String(parsed.telematics_imei);
@@ -435,6 +488,17 @@ export function parseMachine(raw: any, index?: number): FleetVehicle {
     telematics_latitude,
     telematics_longitude,
     telematics_last_at,
+    telematics_gps_time,
+    telematics_gps_fix,
+    telematics_today_distance_km,
+    telematics_fuel_level,
+    telematics_temperature_c,
+    telematics_ac_status,
+    telematics_satellites,
+    telematics_poi,
+    telematics_idle_duration,
+    telematics_stop_duration,
+    telematics_status_duration,
     telematics_status,
     telematics_raw,
     telematics_obj,

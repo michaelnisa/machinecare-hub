@@ -4,11 +4,15 @@ import { useAuth } from "@/contexts/AuthContext";
 import { isLogistixwareAccount } from "@/services/customerService";
 import {
   syncTrakzeeAlerts,
+  syncTrakzeeFleet,
   getTrakzeeTruckAlerts,
   type TrakzeeTruckAlert,
+  type TrakzeeLiveVehicleTelemetry,
+  type TrakzeeAlertSyncDiagnostics,
 } from "@/services/trakzeeService";
+import { SAFE_MACHINE_COLUMNS, parseMachine, normalizeTelematicsStatus } from "@/lib/fleet-metadata";
 import { acknowledgeGpsAlert } from "@/services/gpsService";
-import { PageLoader, EmptyState } from "@/components/PageLoader";
+import { PageLoader } from "@/components/PageLoader";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
@@ -44,13 +48,14 @@ import {
   CheckCircle2,
   ExternalLink,
   ShieldAlert,
-  FileSpreadsheet,
   FileText,
   Calendar,
-  AlertOctagon,
-  Building2,
   Radio,
-  Check,
+  BatteryCharging,
+  Power,
+  Activity,
+  Fuel,
+  Thermometer,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 
@@ -62,7 +67,9 @@ export default function TruckAlertsReport() {
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
   const [alerts, setAlerts] = useState<TrakzeeTruckAlert[]>([]);
-  const [viewMode, setViewMode] = useState<"dashboard" | "document">("dashboard");
+  const [liveVehicles, setLiveVehicles] = useState<TrakzeeLiveVehicleTelemetry[]>([]);
+  const [diagnostics, setDiagnostics] = useState<TrakzeeAlertSyncDiagnostics | null>(null);
+  const [viewMode, setViewMode] = useState<"dashboard" | "telematics" | "document">("dashboard");
 
   // Filters - default to "all" so active and historical violations are immediately visible
   const [timePeriod, setTimePeriod] = useState<"today" | "yesterday" | "7days" | "30days" | "all">("all");
@@ -81,17 +88,89 @@ export default function TruckAlertsReport() {
   // Print Container Ref
   const printRef = useRef<HTMLDivElement>(null);
 
-  // Sync Live Alerts from Trakzee API
+  const loadStoredLiveVehicles = async () => {
+    if (!orgId) return;
+    try {
+      const { data } = await supabase
+        .from("machines")
+        .select(SAFE_MACHINE_COLUMNS)
+        .eq("organisation_id", orgId)
+        .in("category", ["Vehicle", "Trailer"])
+        .order("plate_number");
+
+      const mapped: TrakzeeLiveVehicleTelemetry[] = (data || []).map((raw: any, idx: number) => {
+        const m = parseMachine(raw, idx);
+        const hasGps = m.telematics_latitude != null && m.telematics_longitude != null;
+        const status = normalizeTelematicsStatus(
+          m.telematics_status,
+          m.telematics_speed,
+          m.telematics_ignition,
+          m.telematics_gps_time || m.telematics_last_at,
+          hasGps
+        );
+        return {
+          vehicle_id: m.id,
+          plate: m.plate_number || m.name,
+          vehicle_name: m.name,
+          imei: m.telematics_imei,
+          status,
+          speed_kmh: Number(m.telematics_speed || 0),
+          ignition: Boolean(m.telematics_ignition),
+          odometer_km: m.current_odometer_km,
+          today_distance_km: m.telematics_today_distance_km,
+          battery_volt: m.telematics_battery_volt,
+          battery_pct: m.telematics_battery_pct,
+          fuel_level: m.telematics_fuel_level,
+          temperature_c: m.telematics_temperature_c,
+          ac_status: m.telematics_ac_status,
+          gps_fix: m.telematics_gps_fix,
+          satellites: m.telematics_satellites,
+          heading: m.telematics_heading,
+          latitude: m.telematics_latitude,
+          longitude: m.telematics_longitude,
+          location: m.telematics_location,
+          poi: m.telematics_poi,
+          driver_name: m.telematics_driver_name,
+          idle_duration: m.telematics_idle_duration,
+          stop_duration: m.telematics_stop_duration,
+          status_duration: m.telematics_status_duration,
+          device_model: m.telematics_device_model,
+          gps_time: m.telematics_gps_time || m.telematics_last_at,
+        };
+      });
+      setLiveVehicles(mapped);
+    } catch {
+      // non-fatal
+    }
+  };
+
+  // Sync Live Truck Telematics + Safety Alerts from Trakzee API
   const handleSyncAlerts = async (silent = false) => {
     if (!orgId) return;
     setSyncing(true);
     try {
-      if (!silent) toast.info("Connecting to Trakzee API to fetch latest truck alerts...");
+      if (!silent) toast.info("Connecting to Trakzee API for live truck telematics & safety alerts...");
+
+      // 1. Refresh live fleet telematics first (updates odometers, coordinates, sensors & PM triggers)
+      await syncTrakzeeFleet(orgId, true).catch(() => null);
+
+      // 2. Pull historical getAlertData (24h) + real-time safety violations from Trakzee
       const res = await syncTrakzeeAlerts(orgId);
       if (res.success) {
         setAlerts(res.alerts);
+        if (res.live_vehicles && res.live_vehicles.length > 0) {
+          setLiveVehicles(res.live_vehicles);
+        } else {
+          await loadStoredLiveVehicles();
+        }
+        if (res.diagnostics) setDiagnostics(res.diagnostics);
         setLastSyncedAt(new Date().toLocaleTimeString());
-        if (!silent) toast.success(`Trakzee sync complete: ${res.alerts.length} truck alerts recorded.`);
+        if (!silent) {
+          const liveCount = res.diagnostics?.vehicles_live_count ?? res.live_vehicles?.length ?? 0;
+          toast.success(
+            `Trakzee synced: ${liveCount} live truck${liveCount === 1 ? "" : "s"} scanned · ${res.alerts_inserted} new alert${res.alerts_inserted === 1 ? "" : "s"} recorded (${res.alerts.length} total).`
+          );
+        }
       } else if (!silent) {
         toast.error(res.error || "Failed to sync Trakzee alerts");
       }
@@ -102,14 +181,17 @@ export default function TruckAlertsReport() {
     }
   };
 
-  // Load Alerts for this account only
+  // Load Alerts and stored live vehicle telematics for this account only
   const loadAlerts = async () => {
     if (!orgId) return;
     setLoading(true);
     try {
-      const data = await getTrakzeeTruckAlerts(orgId);
+      const [data] = await Promise.all([
+        getTrakzeeTruckAlerts(orgId),
+        loadStoredLiveVehicles(),
+      ]);
       setAlerts(data);
-      if (data.length === 0) {
+      if (data.length === 0 && isLogistix) {
         handleSyncAlerts(true);
       }
     } catch (err: any) {
@@ -124,9 +206,15 @@ export default function TruckAlertsReport() {
     loadAlerts();
   }, [orgId]);
 
-  // Distinct trucks for selector
+  // Distinct trucks for selector (union of alert vehicles + live telematics vehicles)
   const availableTrucks = useMemo(() => {
     const map = new Map<string, string>();
+    liveVehicles.forEach((v) => {
+      const key = v.plate || v.vehicle_name;
+      if (key && !map.has(key)) {
+        map.set(key, v.vehicle_name || key);
+      }
+    });
     alerts.forEach((a) => {
       const key = a.vehicle_plate || a.vehicle_name;
       if (key && !map.has(key)) {
@@ -134,7 +222,7 @@ export default function TruckAlertsReport() {
       }
     });
     return Array.from(map.entries()).map(([plate, name]) => ({ plate, name }));
-  }, [alerts]);
+  }, [alerts, liveVehicles]);
 
   // Filtered Alert List
   const filteredAlerts = useMemo(() => {
@@ -372,7 +460,17 @@ export default function TruckAlertsReport() {
                 viewMode === "dashboard" ? "bg-background text-foreground shadow-xs font-bold" : "text-muted-foreground hover:text-foreground"
               )}
             >
-              <Gauge className="h-3.5 w-3.5" /> Dashboard
+              <AlertTriangle className="h-3.5 w-3.5" /> Safety Alerts
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode("telematics")}
+              className={cn(
+                "px-3 py-1.5 rounded-md transition-all flex items-center gap-1.5",
+                viewMode === "telematics" ? "bg-background text-foreground shadow-xs font-bold" : "text-muted-foreground hover:text-foreground"
+              )}
+            >
+              <Activity className="h-3.5 w-3.5" /> Live Telematics ({liveVehicles.length})
             </button>
             <button
               type="button"
@@ -410,15 +508,50 @@ export default function TruckAlertsReport() {
 
           <Button
             size="sm"
-            onClick={handleSyncAlerts}
+            onClick={() => handleSyncAlerts(false)}
             disabled={syncing}
             className="h-8 text-xs font-bold gap-1.5 bg-primary text-primary-foreground shadow-xs"
           >
             <RefreshCw className={cn("h-3.5 w-3.5", syncing && "animate-spin")} />
-            {syncing ? "Syncing API..." : "Sync Trakzee Alerts"}
+            {syncing ? "Syncing Trakzee..." : "Sync Live Telematics & Alerts"}
           </Button>
         </div>
       </div>
+
+      {/* Live Trakzee API Diagnostics Strip */}
+      {(diagnostics || lastSyncedAt) && (
+        <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/5 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-700 dark:text-emerald-400">
+              <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
+              Trakzee Live Feed Connected
+            </span>
+            {diagnostics && (
+              <>
+                <span className="text-muted-foreground">
+                  Live Stream: <strong className="text-foreground">{diagnostics.vehicles_live_count} truck(s)</strong>
+                </span>
+                <span className="text-muted-foreground">
+                  Historical Alert API (24h):{" "}
+                  <strong className="text-foreground">
+                    {diagnostics.alert_api_status === "ok"
+                      ? `${diagnostics.alert_api_count} alert(s)`
+                      : diagnostics.alert_api_status === "empty"
+                      ? "Connected (0 in 24h)"
+                      : diagnostics.alert_api_message || "Live stream monitoring active"}
+                  </strong>
+                </span>
+                <span className="text-muted-foreground">
+                  Live Telemetry Checks: <strong className="text-foreground">{diagnostics.live_alerts_detected} event(s)</strong>
+                </span>
+              </>
+            )}
+          </div>
+          {lastSyncedAt && (
+            <span className="font-mono text-[11px] text-muted-foreground">Last synced: {lastSyncedAt}</span>
+          )}
+        </div>
+      )}
 
       {/* KPI Cards */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
@@ -529,11 +662,18 @@ export default function TruckAlertsReport() {
               <SelectItem value="all">All Alert Types</SelectItem>
               <SelectItem value="overspeed">Over Speed</SelectItem>
               <SelectItem value="power_cut">Power Cut / Disconnect</SelectItem>
+              <SelectItem value="tampering">Hardware Tampering</SelectItem>
+              <SelectItem value="low_battery">Low Battery / Voltage</SelectItem>
               <SelectItem value="harsh_braking">Harsh Braking</SelectItem>
               <SelectItem value="harsh_acceleration">Harsh Acceleration</SelectItem>
+              <SelectItem value="harsh_cornering">Harsh Cornering</SelectItem>
+              <SelectItem value="fuel_drop">Sudden Fuel Drop</SelectItem>
+              <SelectItem value="fatigue_dms">Driver Fatigue / DMS</SelectItem>
               <SelectItem value="geofence_exit">Geofence Exit</SelectItem>
               <SelectItem value="sos">Emergency SOS</SelectItem>
               <SelectItem value="idling">Excessive Idling</SelectItem>
+              <SelectItem value="gps_signal_lost">GPS Signal Lost</SelectItem>
+              <SelectItem value="device_offline">Tracker Offline (&gt;24h)</SelectItem>
             </SelectContent>
           </Select>
 
@@ -705,6 +845,211 @@ export default function TruckAlertsReport() {
                       </tr>
                     );
                   })
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* LIVE TELEMATICS VIEW: Real-time Truck Sensor & Safety Health Feed */}
+      {viewMode === "telematics" && (
+        <div className="rounded-xl border border-border bg-card shadow-xs overflow-hidden">
+          <div className="px-4 py-3 border-b border-border bg-muted/30 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-bold text-foreground flex items-center gap-2">
+                <Radio className="h-4 w-4 text-emerald-600" />
+                Live Truck Telematics Stream (Trakzee API)
+              </h2>
+              <p className="text-[11px] text-muted-foreground">
+                Real-time speed, ignition, odometer, power voltage, backup battery, sensors, and location across all tracked fleet trucks.
+              </p>
+            </div>
+            {diagnostics?.available_fields && diagnostics.available_fields.length > 0 && (
+              <div className="text-[10px] text-muted-foreground font-mono">
+                {diagnostics.available_fields.length} live Trakzee telemetry fields active
+              </div>
+            )}
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs text-left border-collapse">
+              <thead className="bg-muted/50 border-b border-border text-[10px] font-bold text-muted-foreground uppercase tracking-wider">
+                <tr>
+                  <th className="py-3 px-3">Truck / Plate</th>
+                  <th className="py-3 px-3">Status</th>
+                  <th className="py-3 px-3 text-right">Speed</th>
+                  <th className="py-3 px-3 text-center">Ignition</th>
+                  <th className="py-3 px-3 text-right">Odometer</th>
+                  <th className="py-3 px-3">Power &amp; Sensors</th>
+                  <th className="py-3 px-3">Driver</th>
+                  <th className="py-3 px-3">Live Location</th>
+                  <th className="py-3 px-3">Safety Health</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border">
+                {liveVehicles
+                  .filter((v) => {
+                    if (truckFilter !== "all" && v.plate.toLowerCase() !== truckFilter.toLowerCase()) return false;
+                    if (search.trim()) {
+                      const q = search.toLowerCase();
+                      return (
+                        v.plate.toLowerCase().includes(q) ||
+                        (v.vehicle_name || "").toLowerCase().includes(q) ||
+                        (v.driver_name || "").toLowerCase().includes(q) ||
+                        (v.location || "").toLowerCase().includes(q)
+                      );
+                    }
+                    return true;
+                  })
+                  .map((v, idx) => {
+                    const isOverSpeed = v.speed_kmh > 80;
+                    const isPowerCut = v.battery_volt !== null && v.battery_volt !== undefined && v.battery_volt === 0;
+                    const isLowVolt = v.battery_volt != null && v.battery_volt > 0 && v.battery_volt < 11.5;
+                    const isInactive = String(v.status) === "Inactive";
+                    const healthBadge = isPowerCut
+                      ? { label: "POWER CUT (0V)", cls: "bg-rose-500/10 text-rose-600 border-rose-500/20" }
+                      : isOverSpeed
+                      ? { label: `OVERSPEED (${Math.round(v.speed_kmh)})`, cls: "bg-rose-500/10 text-rose-600 border-rose-500/20" }
+                      : isLowVolt
+                      ? { label: "LOW VOLTAGE", cls: "bg-amber-500/10 text-amber-600 border-amber-500/20" }
+                      : isInactive
+                      ? { label: "OFFLINE >24H", cls: "bg-slate-500/10 text-slate-500 border-slate-500/20" }
+                      : { label: "SAFE / NORMAL", cls: "bg-emerald-500/10 text-emerald-600 border-emerald-500/20" };
+
+                    return (
+                      <tr key={v.vehicle_id || `${v.plate}-${idx}`} className="hover:bg-muted/30 transition-colors">
+                        <td className="py-2.5 px-3">
+                          <div className="font-mono font-bold text-foreground flex items-center gap-1.5">
+                            <Truck className="h-3.5 w-3.5 text-primary shrink-0" />
+                            <span>{v.plate}</span>
+                          </div>
+                          <div className="text-[10px] text-muted-foreground ml-5">
+                            {v.device_model || "GPS"} {v.imei ? `· ${v.imei}` : ""}
+                          </div>
+                        </td>
+
+                        <td className="py-2.5 px-3 whitespace-nowrap">
+                          <Badge
+                            variant="outline"
+                            className={cn(
+                              "text-[10px] font-bold uppercase",
+                              v.status === "Running"
+                                ? "bg-emerald-500/10 text-emerald-600 border-emerald-500/20"
+                                : v.status === "Idle"
+                                ? "bg-amber-500/10 text-amber-600 border-amber-500/20"
+                                : v.status === "Inactive"
+                                ? "bg-slate-500/10 text-slate-500 border-slate-500/20"
+                                : "bg-sky-500/10 text-sky-600 border-sky-500/20"
+                            )}
+                          >
+                            {v.status}
+                          </Badge>
+                          {v.gps_time && (
+                            <div className="text-[10px] text-muted-foreground font-mono mt-0.5">
+                              {new Date(v.gps_time).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+                            </div>
+                          )}
+                        </td>
+
+                        <td className="py-2.5 px-3 text-right font-mono font-bold whitespace-nowrap">
+                          <span className={cn(isOverSpeed ? "text-rose-600 font-extrabold" : "text-foreground")}>
+                            {Math.round(v.speed_kmh)} km/h
+                          </span>
+                        </td>
+
+                        <td className="py-2.5 px-3 text-center whitespace-nowrap">
+                          <span
+                            className={cn(
+                              "inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full",
+                              v.ignition ? "bg-emerald-500/10 text-emerald-600" : "bg-muted text-muted-foreground"
+                            )}
+                          >
+                            <Power className="h-2.5 w-2.5" />
+                            {v.ignition ? "ON" : "OFF"}
+                          </span>
+                        </td>
+
+                        <td className="py-2.5 px-3 text-right font-mono whitespace-nowrap">
+                          <div className="font-semibold text-foreground">
+                            {v.odometer_km != null && v.odometer_km > 0 ? `${Math.round(v.odometer_km).toLocaleString()} km` : "—"}
+                          </div>
+                          {v.today_distance_km != null && (
+                            <div className="text-[10px] text-muted-foreground">
+                              Today: {v.today_distance_km.toFixed(1)} km
+                            </div>
+                          )}
+                        </td>
+
+                        <td className="py-2.5 px-3 whitespace-nowrap">
+                          <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono">
+                            {v.battery_volt != null && (
+                              <span
+                                className={cn(
+                                  "inline-flex items-center gap-0.5",
+                                  isPowerCut ? "text-rose-600 font-bold" : isLowVolt ? "text-amber-600 font-bold" : "text-foreground"
+                                )}
+                              >
+                                <BatteryCharging className="h-3 w-3" /> {v.battery_volt}V
+                              </span>
+                            )}
+                            {v.battery_pct != null && (
+                              <span className="text-muted-foreground">({Math.round(v.battery_pct)}%)</span>
+                            )}
+                            {v.fuel_level != null && (
+                              <span className="inline-flex items-center gap-0.5 text-sky-600">
+                                <Fuel className="h-3 w-3" /> {v.fuel_level}
+                              </span>
+                            )}
+                            {v.temperature_c != null && (
+                              <span className="inline-flex items-center gap-0.5 text-amber-600">
+                                <Thermometer className="h-3 w-3" /> {v.temperature_c}°C
+                              </span>
+                            )}
+                            {v.battery_volt == null && v.battery_pct == null && v.fuel_level == null && v.temperature_c == null && (
+                              <span className="text-muted-foreground">—</span>
+                            )}
+                          </div>
+                        </td>
+
+                        <td className="py-2.5 px-3 font-medium text-foreground">
+                          {v.driver_name || <span className="text-muted-foreground">--</span>}
+                        </td>
+
+                        <td className="py-2.5 px-3">
+                          <div className="flex items-center gap-1 text-muted-foreground">
+                            <MapPin className="h-3 w-3 shrink-0" />
+                            <span className="max-w-[220px] truncate" title={v.location || v.poi || ""}>
+                              {v.location || v.poi || (v.latitude && v.longitude ? `${v.latitude.toFixed(4)}, ${v.longitude.toFixed(4)}` : "No GPS fix")}
+                            </span>
+                          </div>
+                          {v.latitude != null && v.longitude != null && !(v.latitude === 0 && v.longitude === 0) && (
+                            <a
+                              href={`https://www.google.com/maps?q=${v.latitude},${v.longitude}`}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="text-[10px] text-primary hover:underline ml-4 inline-flex items-center gap-0.5 mt-0.5"
+                            >
+                              Map <ExternalLink className="h-2.5 w-2.5" />
+                            </a>
+                          )}
+                        </td>
+
+                        <td className="py-2.5 px-3 whitespace-nowrap">
+                          <Badge variant="outline" className={cn("text-[10px] font-bold uppercase", healthBadge.cls)}>
+                            {healthBadge.label}
+                          </Badge>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                {liveVehicles.length === 0 && (
+                  <tr>
+                    <td colSpan={9} className="py-12 text-center text-muted-foreground">
+                      <Radio className="h-8 w-8 mx-auto text-muted-foreground/40 mb-2" />
+                      <p className="font-semibold text-foreground">No live truck telematics loaded yet.</p>
+                      <p className="text-xs mt-1">Click &ldquo;Sync Live Telematics &amp; Alerts&rdquo; above to pull live truck feeds from Trakzee API.</p>
+                    </td>
+                  </tr>
                 )}
               </tbody>
             </table>

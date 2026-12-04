@@ -63,7 +63,7 @@ export function ScheduleFormDialog({ open, onOpenChange, machineId, machines, sc
   useEffect(() => {
     if (open) {
       const metric = isVehicle ? "km" : "hours";
-      const initialInterval = schedule?.interval_hours ?? (isVehicle ? 10000 : 250);
+      const initialInterval = schedule?.interval_hours ?? (isVehicle ? 2500 : 250);
       const currentOdo = currentMachine?.current_odometer_km || 0;
       const initialLast = schedule?.last_service_hours ?? (isVehicle ? currentOdo : 0);
       const initialNext = schedule?.next_due_hours ?? (initialLast + initialInterval);
@@ -219,7 +219,7 @@ export function ScheduleFormDialog({ open, onOpenChange, machineId, machines, sc
 
           <div className="space-y-1.5">
             <Label htmlFor="sname">Schedule Name *</Label>
-            <Input id="sname" placeholder="e.g. Service A: Oil & Filter (10,000 km)" {...register("name")} />
+            <Input id="sname" placeholder="e.g. Service A: Oil & Filter (2,500 km)" {...register("name")} />
             {errors.name && <p className="text-xs text-destructive">{errors.name.message}</p>}
           </div>
 
@@ -252,7 +252,7 @@ export function ScheduleFormDialog({ open, onOpenChange, machineId, machines, sc
               <Input
                 type="number"
                 step="any"
-                placeholder={selectedMetric === "km" ? "10000" : "250"}
+                placeholder={selectedMetric === "km" ? "2500" : "250"}
                 {...register("interval_metric")}
               />
               {errors.interval_metric && <p className="text-xs text-destructive">{errors.interval_metric.message}</p>}

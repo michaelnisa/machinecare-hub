@@ -154,7 +154,7 @@ const EMPTY_FORM = {
   telematics_imei: "",
   auto_pm_enabled: false,
   auto_pm_hours_interval: "250",
-  auto_pm_km_interval: "10000",
+  auto_pm_km_interval: "2500",
   home_depot: "",
   status: "active",
   user_notes: "",
@@ -1385,7 +1385,7 @@ export function VehicleDialog({
           current_hours: machine.current_hours != null ? String(machine.current_hours) : "",
           auto_pm_enabled: Boolean(machine.auto_pm_enabled),
           auto_pm_hours_interval: machine.auto_pm_hours_interval != null ? String(machine.auto_pm_hours_interval) : "250",
-          auto_pm_km_interval: machine.auto_pm_km_interval != null ? String(machine.auto_pm_km_interval) : "10000",
+          auto_pm_km_interval: machine.auto_pm_km_interval != null ? String(machine.auto_pm_km_interval) : "2500",
           home_depot: machine.installation_bay || machine.home_depot || "",
           status: machine.status,
           user_notes: machine.user_notes ?? "",
@@ -1603,45 +1603,55 @@ export function VehicleDialog({
       }
 
       // Auto-create or sync Preventive Maintenance (PM) Schedule if enabled
-      if (savedMachineId && form.auto_pm_enabled && form.auto_pm_hours_interval) {
-        const intervalHours = Number(form.auto_pm_hours_interval);
-        const curHours = form.current_hours ? Number(form.current_hours) : 0;
-        const nextDueHours = curHours + intervalHours;
+      if (savedMachineId && form.auto_pm_enabled) {
+        const useDistanceKm = !isWsAsset;
+        const intervalValue = useDistanceKm
+          ? Number(form.auto_pm_km_interval || 2500)
+          : Number(form.auto_pm_hours_interval || 250);
 
-        // Check if an auto-PM schedule already exists for this machine
-        const { data: existingSchedules } = await supabase
-          .from("service_schedules")
-          .select("id")
-          .eq("machine_id", savedMachineId)
-          .eq("name", "Automated PM Interval Service")
-          .limit(1);
+        if (intervalValue > 0) {
+          const curMeter = useDistanceKm
+            ? (form.current_odometer_km ? Number(form.current_odometer_km) : 0)
+            : (form.current_hours ? Number(form.current_hours) : 0);
+          const nextDueMeter = curMeter + intervalValue;
 
-        const pmInstructions = isWsAsset
-          ? `Automated PM alert for ${form.name}: triggered every ${intervalHours} operating runtime hours. Inspect filters, engine oil/coolant, electrical connections, drive belts, and safety cutouts.`
-          : `Automated PM alert: triggered after ${intervalHours} operating hours or scheduled interval. Inspect fluids, filters, and safety systems.`;
+          // Check if an auto-PM schedule already exists for this machine
+          const { data: existingSchedules } = await supabase
+            .from("service_schedules")
+            .select("id")
+            .eq("machine_id", savedMachineId)
+            .eq("name", "Automated PM Interval Service")
+            .limit(1);
 
-        if (existingSchedules && existingSchedules.length > 0) {
-          await supabase.from("service_schedules").update({
-            interval_hours: intervalHours,
-            next_due_hours: nextDueHours,
-            instructions: pmInstructions,
-            status: "active",
-          }).eq("id", existingSchedules[0].id);
-        } else {
-          const estDate = new Date();
-          estDate.setDate(estDate.getDate() + 90);
-          await supabase.from("service_schedules").insert({
-            organisation_id: profile.organisation_id,
-            machine_id: savedMachineId,
-            name: "Automated PM Interval Service",
-            service_type: "small_service",
-            interval_hours: intervalHours,
-            next_due_hours: nextDueHours,
-            interval_days: 90,
-            next_due_date: estDate.toISOString().slice(0, 10),
-            status: "active",
-            instructions: pmInstructions,
-          });
+          const pmInstructions = isWsAsset
+            ? `Automated PM alert for ${form.name}: triggered every ${intervalValue.toLocaleString()} operating runtime hours. Inspect filters, engine oil/coolant, electrical connections, drive belts, and safety cutouts.`
+            : `Automated distance PM service for ${form.plate_number || form.name}: triggered every ${intervalValue.toLocaleString()} km moved. Replace engine oil & filters, drain fuel water separator, check brakes, tyres, and safety systems.`;
+
+          if (existingSchedules && existingSchedules.length > 0) {
+            await supabase.from("service_schedules").update({
+              interval_hours: intervalValue,
+              last_service_hours: curMeter,
+              next_due_hours: nextDueMeter,
+              instructions: pmInstructions,
+              status: "ok",
+            }).eq("id", existingSchedules[0].id);
+          } else {
+            const estDate = new Date();
+            estDate.setDate(estDate.getDate() + (useDistanceKm ? 45 : 90));
+            await supabase.from("service_schedules").insert({
+              organisation_id: profile.organisation_id,
+              machine_id: savedMachineId,
+              name: "Automated PM Interval Service",
+              service_type: "small",
+              interval_hours: intervalValue,
+              last_service_hours: curMeter,
+              next_due_hours: nextDueMeter,
+              interval_days: useDistanceKm ? 45 : 90,
+              next_due_date: estDate.toISOString().slice(0, 10),
+              status: "ok",
+              instructions: pmInstructions,
+            });
+          }
         }
       }
 
@@ -2396,7 +2406,7 @@ export function VehicleDialog({
                           step="any"
                           value={form.auto_pm_km_interval}
                           onChange={(e) => setForm({ ...form, auto_pm_km_interval: e.target.value })}
-                          placeholder="e.g. 10000 or 15000"
+                          placeholder="e.g. 2500 or 5000"
                         />
                         <span className="text-[10px] text-muted-foreground">Optional distance interval for highway hauls</span>
                       </div>
