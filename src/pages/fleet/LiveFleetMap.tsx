@@ -16,7 +16,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { syncTrakzeeFleet } from "@/services/trakzeeService";
-import { SAFE_MACHINE_COLUMNS, parseMachine, normalizeTelematicsStatus, type TelematicsStatus } from "@/lib/fleet-metadata";
+import { SAFE_MACHINE_COLUMNS, parseMachine, normalizeTelematicsStatus, isWorkshopAssetCategory, type TelematicsStatus } from "@/lib/fleet-metadata";
 import { formatNumber } from "@/lib/format";
 import { toast } from "sonner";
 import {
@@ -146,11 +146,12 @@ export default function LiveFleetMap() {
         .from("machines")
         .select(SAFE_MACHINE_COLUMNS)
         .eq("organisation_id", orgId)
-        .in("category", ["Vehicle", "Trailer"])
         .order("name");
 
       if (error) throw error;
-      const parsed = (data || []).map((m, idx) => parseMachine(m, idx));
+      const parsed = (data || [])
+        .filter((m) => !isWorkshopAssetCategory(m.category, m.notes))
+        .map((m, idx) => parseMachine(m, idx));
       setVehicles(parsed as any as TrackedVehicle[]);
 
       if (followingVehicleId) {

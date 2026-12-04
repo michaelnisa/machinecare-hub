@@ -11,6 +11,7 @@
  */
 
 import { supabase } from "@/integrations/supabase/client";
+import { SAFE_MACHINE_COLUMNS, parseMachine, isWorkshopAssetCategory } from "@/lib/fleet-metadata";
 
 export interface GpsDevice {
   id: string;
@@ -181,9 +182,8 @@ export async function getLiveGpsFleet(organisationId: string): Promise<LiveTrack
     const [{ data: machines }, { data: positions }] = await Promise.all([
       (supabase as any)
         .from("machines")
-        .select("id, name, plate_number, make, model, status, current_odometer_km, telematics_latitude, telematics_longitude, telematics_speed, telematics_ignition, telematics_battery_volt, telematics_last_at")
+        .select(`${SAFE_MACHINE_COLUMNS}, telematics_latitude, telematics_longitude, telematics_speed, telematics_ignition, telematics_battery_volt, telematics_last_at`)
         .eq("organisation_id", organisationId)
-        .in("category", ["Vehicle", "Trailer", "Fleet", "Truck", "heavy_equipment"])
         .order("name"),
       (supabase as any)
         .from("latest_vehicle_positions")
@@ -191,58 +191,72 @@ export async function getLiveGpsFleet(organisationId: string): Promise<LiveTrack
         .eq("organisation_id", organisationId),
     ]);
 
+    let resolvedMachines = machines || [];
+    if (!machines) {
+      const { data: fallbackMachines } = await (supabase as any)
+        .from("machines")
+        .select(SAFE_MACHINE_COLUMNS)
+        .eq("organisation_id", organisationId)
+        .order("name");
+      resolvedMachines = fallbackMachines || [];
+    }
+
     const posMap = new Map<string, any>();
     (positions || []).forEach((p: any) => {
       posMap.set(p.vehicle_id, p);
     });
 
     const now = Date.now();
-    const result: LiveTrackedVehicle[] = (machines || []).map((m: any) => {
-      const p = posMap.get(m.id);
+    const result: LiveTrackedVehicle[] = resolvedMachines
+      .filter((m: any) => !isWorkshopAssetCategory(m.category, m.notes))
+      .map((rawM: any, idx: number) => {
+        const m = parseMachine(rawM, idx);
+        const p = posMap.get(m.id);
 
-      const lat = p ? Number(p.latitude) : m.telematics_latitude ? Number(m.telematics_latitude) : null;
-      const lng = p ? Number(p.longitude) : m.telematics_longitude ? Number(m.telematics_longitude) : null;
-      const speed = p ? Number(p.speed_kmh || 0) : Number(m.telematics_speed || 0);
-      const ignition = p ? Boolean(p.ignition) : Boolean(m.telematics_ignition);
-      const recordedAt = p ? p.recorded_at : m.telematics_last_at;
+        const lat = p?.latitude != null ? Number(p.latitude) : m.telematics_latitude != null ? Number(m.telematics_latitude) : null;
+        const lng = p?.longitude != null ? Number(p.longitude) : m.telematics_longitude != null ? Number(m.telematics_longitude) : null;
+        const speed = p?.speed_kmh != null ? Number(p.speed_kmh) : Number(m.telematics_speed || 0);
+        const ignition = p?.ignition != null ? Boolean(p.ignition) : Boolean(m.telematics_ignition);
+        const recordedAt = p?.recorded_at || m.telematics_gps_time || m.telematics_last_at;
 
-      // Determine motion status
-      let motionStatus: "moving" | "idling" | "stopped" | "offline" = "offline";
-      const isRecent = recordedAt && (now - new Date(recordedAt).getTime()) < 24 * 3600 * 1000;
+        // Determine motion status
+        let motionStatus: "moving" | "idling" | "stopped" | "offline" = "offline";
+        const isRecent = recordedAt && (now - new Date(recordedAt).getTime()) < 24 * 3600 * 1000;
 
-      if (!isRecent || !lat || !lng) {
-        motionStatus = "offline";
-      } else if (speed > 3) {
-        motionStatus = "moving";
-      } else if (ignition) {
-        motionStatus = "idling";
-      } else {
-        motionStatus = "stopped";
-      }
+        if (!isRecent || !lat || !lng) {
+          motionStatus = "offline";
+        } else if (speed > 3) {
+          motionStatus = "moving";
+        } else if (ignition) {
+          motionStatus = "idling";
+        } else {
+          motionStatus = "stopped";
+        }
 
-      return {
-        vehicleId: m.id,
-        name: m.name,
-        plateNumber: m.plate_number,
-        make: m.make,
-        model: m.model,
-        status: m.status,
-        currentOdometerKm: p?.odometer_km ?? m.current_odometer_km ?? 0,
-        deviceId: p?.device_id,
-        latitude: lat,
-        longitude: lng,
-        speedKmh: speed,
-        heading: p ? Number(p.heading || 0) : 0,
-        altitude: p ? Number(p.altitude || 0) : 0,
-        ignition,
-        batteryVoltage: p?.battery_voltage ?? m.telematics_battery_volt,
-        motionStatus,
-        satelliteCount: p ? Number(p.satellite_count || 0) : 0,
-        accuracyM: p?.accuracy_m,
-        recordedAt,
-        address: p?.address,
-      };
-    });
+        return {
+          vehicleId: m.id,
+          name: m.name,
+          plateNumber: m.plate_number,
+          make: m.make,
+          model: m.model,
+          status: m.status,
+          currentOdometerKm: p?.odometer_km ?? m.current_odometer_km ?? 0,
+          deviceId: p?.device_id,
+          deviceImei: m.telematics_imei,
+          latitude: lat,
+          longitude: lng,
+          speedKmh: speed,
+          heading: p?.heading != null ? Number(p.heading) : Number(m.telematics_heading || 0),
+          altitude: p?.altitude != null ? Number(p.altitude) : 0,
+          ignition,
+          batteryVoltage: p?.battery_voltage ?? m.telematics_battery_volt,
+          motionStatus,
+          satelliteCount: p?.satellite_count != null ? Number(p.satellite_count) : Number(m.telematics_satellites || 0),
+          accuracyM: p?.accuracy_m,
+          recordedAt,
+          address: p?.address || m.telematics_location,
+        };
+      });
 
     return result;
   } catch (err) {
@@ -487,7 +501,9 @@ export async function getGpsAlerts(
             if (!lng && parsed.telematics.longitude) lng = Number(parsed.telematics.longitude);
             if (parsed.telematics.last_at) lastAt = parsed.telematics.last_at;
           }
-        } catch (_) {}
+        } catch {
+          // Ignore malformed JSON in legacy notes
+        }
       }
 
       if (spd > 80) {

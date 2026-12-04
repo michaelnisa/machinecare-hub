@@ -52,6 +52,7 @@ import {
   type DriverComplaintRecord,
 } from "@/services/complaintsService";
 import { isEnterpriseFleet } from "@/lib/fleetTiers";
+import { SAFE_MACHINE_COLUMNS, parseMachine, isWorkshopAssetCategory } from "@/lib/fleet-metadata";
 import { toast } from "sonner";
 import { ExecutiveReportDocument } from "./ExecutiveReportDocument";
 
@@ -77,7 +78,7 @@ export default function ExecutiveReports() {
     try {
       const orgId = organisation?.id || profile.organisation_id || "";
       const [
-        { data: vechs },
+        { data: vechs, error: vechsErr },
         { data: wos },
         { data: fuels },
         spares,
@@ -85,16 +86,40 @@ export default function ExecutiveReports() {
         complaintsList,
         { data: vendorList },
       ] = await Promise.all([
-        supabase.from("machines").select("id, name, plate_number, make, model, current_odometer_km, status, category, warranty_expiry, warranty_provider"),
-        supabase.from("work_orders").select("id, wo_number, wo_year, title, description, status, priority, created_at, vendor_cost, proposed_remedy, is_outsourced, machine_id, vendor_id"),
-        supabase.from("fuel_logs").select("machine_id, recorded_at, fuel_cost"),
+        supabase
+          .from("machines")
+          .select(`${SAFE_MACHINE_COLUMNS}, warranty_expiry, warranty_provider`)
+          .eq("organisation_id", orgId)
+          .order("plate_number"),
+        supabase
+          .from("work_orders")
+          .select("id, wo_number, wo_year, title, description, status, priority, created_at, vendor_cost, proposed_remedy, is_outsourced, machine_id, vendor_id")
+          .eq("organisation_id", orgId),
+        supabase
+          .from("fuel_logs")
+          .select("machine_id, recorded_at, fuel_cost")
+          .eq("organisation_id", orgId),
         getSmartSpares(orgId),
         getPartsIssuanceHistory(orgId),
         getDriverComplaints(orgId),
-        supabase.from("vendors").select("id, name, specialization, phone, notes"),
+        supabase.from("vendors").select("id, name, specialization, phone, notes").eq("organisation_id", orgId),
       ]);
 
-      setVehicles(vechs || []);
+      let resolvedVehicles: any[] = vechs || [];
+      if (vechsErr || !vechs) {
+        const { data: safeVechs } = await supabase
+          .from("machines")
+          .select(SAFE_MACHINE_COLUMNS)
+          .eq("organisation_id", orgId)
+          .order("name");
+        resolvedVehicles = safeVechs || [];
+      }
+
+      const parsedVehicles = resolvedVehicles
+        .filter((v) => !isWorkshopAssetCategory(v.category, v.notes))
+        .map((v, idx) => ({ ...v, ...parseMachine(v, idx) }));
+
+      setVehicles(parsedVehicles);
       setWorkOrders(wos || []);
       setFuelLogs(fuels || []);
       setSmartSpares(spares || []);
@@ -754,7 +779,7 @@ export default function ExecutiveReports() {
                   </td>
                 </tr>
               ) : (
-                cpkVehicleAnalytics.slice(0, 10).map((item) => (
+                cpkVehicleAnalytics.map((item) => (
                 <tr key={item.id} className="hover:bg-muted/30 transition-colors">
                   <td className="p-3 font-mono font-bold text-foreground">
                     <Link to={`/fleet/vehicles/${item.id}`} className="hover:underline text-primary">

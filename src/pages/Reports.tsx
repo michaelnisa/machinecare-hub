@@ -30,15 +30,23 @@ export default function Reports() {
   const load = async () => {
     if (!profile) return;
     setLoading(true);
+    const orgId = organisation?.id || profile.organisation_id;
     const { startISO, endISO } = monthBounds(month);
     const [{ data: wo }, { data: sl }, { data: mn }, { data: oeeData }, { data: mach }] = await Promise.all([
-      supabase.from("work_orders").select("*").gte("created_at", startISO).lt("created_at", endISO),
-      supabase.from("service_logs").select("*, machines(name)").gte("performed_at", startISO).lt("performed_at", endISO),
-      supabase.from("maintenance_notifications").select("*").gte("created_at", startISO).lt("created_at", endISO),
-      supabase.from("oee_records").select("*, machines(name)").gte("record_date", startISO).lt("record_date", endISO),
-      supabase.from("machines").select("id, name"),
+      supabase.from("work_orders").select("*").eq("organisation_id", orgId).gte("created_at", startISO).lt("created_at", endISO),
+      supabase.from("service_logs").select("*, machines(name, plate_number)").eq("organisation_id", orgId).gte("performed_at", startISO).lt("performed_at", endISO),
+      supabase.from("maintenance_notifications").select("*").eq("organisation_id", orgId).gte("created_at", startISO).lt("created_at", endISO),
+      supabase.from("oee_records").select("*, machines(name)").eq("organisation_id", orgId).gte("record_date", startISO).lt("record_date", endISO),
+      supabase.from("machines").select("id, name, plate_number, category, status, current_odometer_km").eq("organisation_id", orgId).order("name"),
     ]);
-    const machineMap = new Map((mach ?? []).map((machine) => [machine.id, machine.name]));
+    const machineMap = new Map(
+      (mach ?? []).map((machine: any) => [
+        machine.id,
+        machine.plate_number && machine.plate_number !== machine.name
+          ? `${machine.plate_number} (${machine.name})`
+          : machine.plate_number || machine.name,
+      ])
+    );
     setWorkOrders((wo ?? []).map((order) => ({
       ...order,
       machine_name: machineMap.get(order.machine_id) ?? null,
@@ -50,7 +58,7 @@ export default function Reports() {
     setLoading(false);
   };
 
-  useEffect(() => { load(); }, [profile, month]);
+  useEffect(() => { load(); }, [profile, organisation?.id, month]);
 
   const stats = useMemo(() => {
     const completed = workOrders.filter((w) => w.status === "completed").length;
@@ -61,8 +69,25 @@ export default function Reports() {
   }, [workOrders, services, notifications]);
 
   const perMachine = useMemo(() => {
-    const map: Record<string, { name: string; services: number; workOrders: number; cost: number; oeeAvg: number; oeeN: number }> = {};
-    machines.forEach((m) => { map[m.id] = { name: m.name, services: 0, workOrders: 0, cost: 0, oeeAvg: 0, oeeN: 0 }; });
+    const map: Record<string, { id: string; name: string; plate: string | null; odoKm: number | null; status: string; services: number; workOrders: number; cost: number; oeeAvg: number; oeeN: number }> = {};
+    machines.forEach((m: any) => {
+      const displayName =
+        m.plate_number && m.plate_number !== m.name
+          ? `${m.plate_number} (${m.name})`
+          : m.plate_number || m.name;
+      map[m.id] = {
+        id: m.id,
+        name: displayName,
+        plate: m.plate_number ?? null,
+        odoKm: m.current_odometer_km ?? null,
+        status: m.status || "active",
+        services: 0,
+        workOrders: 0,
+        cost: 0,
+        oeeAvg: 0,
+        oeeN: 0,
+      };
+    });
     services.forEach((s) => { if (map[s.machine_id]) { map[s.machine_id].services++; map[s.machine_id].cost += Number(s.cost) || 0; } });
     workOrders.forEach((w) => { if (map[w.machine_id]) map[w.machine_id].workOrders++; });
     oee.forEach((r) => {
@@ -73,7 +98,9 @@ export default function Reports() {
         m.oeeN++;
       }
     });
-    return Object.values(map).filter((r) => r.services + r.workOrders + r.oeeN > 0);
+    return Object.values(map).sort(
+      (a, b) => (b.services + b.workOrders) - (a.services + a.workOrders) || a.name.localeCompare(b.name)
+    );
   }, [machines, services, workOrders, oee]);
 
   const exportCSV = () => {

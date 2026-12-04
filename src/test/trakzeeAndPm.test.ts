@@ -93,43 +93,43 @@ describe("Trakzee extended live telematics extraction", () => {
   });
 });
 
-describe("2,500 km vehicle maintenance service interval", () => {
-  it("uses 2,500 km as the standard default and Service A routine interval", () => {
-    expect(DEFAULT_VEHICLE_SERVICE_INTERVAL_KM).toBe(2500);
+describe("4,500 km vehicle maintenance service interval", () => {
+  it("uses 4,500 km as the standard default and Service A routine interval", () => {
+    expect(DEFAULT_VEHICLE_SERVICE_INTERVAL_KM).toBe(4500);
     const serviceA = STANDARD_FLEET_PM_PACKAGES.find((p) => p.id === "service_a_oil_filter");
     expect(serviceA).toBeDefined();
-    expect(serviceA?.intervalKm).toBe(2500);
-    expect(serviceA?.description).toContain("2,500 km");
+    expect(serviceA?.intervalKm).toBe(4500);
+    expect(serviceA?.description).toContain("4,500 km");
   });
 
-  it("computes scaled due-soon (500 km) and auto-WO (250 km) thresholds for 2,500 km service", () => {
-    expect(getPmDueSoonThresholdKm(2500)).toBe(500);
-    expect(getPmAutoWoThresholdKm(2500)).toBe(250);
+  it("computes scaled due-soon (500 km) and auto-WO (450 km) thresholds for 4,500 km service", () => {
+    expect(getPmDueSoonThresholdKm(4500)).toBe(500);
+    expect(getPmAutoWoThresholdKm(4500)).toBe(450);
   });
 
-  it("correctly computes ok, due_soon, and overdue PM status on a 2,500 km move distance", () => {
+  it("correctly computes ok, due_soon, and overdue PM status on a 4,500 km move distance", () => {
     const baseSchedule = {
       id: "sched-1",
       machine_id: "veh-1",
       name: "Service A: Engine Oil & Filter Service",
       service_type: "small",
-      interval_hours: null, // tests fallback to 2,500 km
+      interval_hours: null, // tests fallback to 4,500 km
       last_service_hours: 10000,
-      next_due_hours: 12500,
+      next_due_hours: 14500,
     };
 
-    const ok = computeOdoPmStatus(baseSchedule, 10500);
-    expect(ok.intervalKm).toBe(2500);
-    expect(ok.remainingKm).toBe(2000);
+    const ok = computeOdoPmStatus(baseSchedule, 10900);
+    expect(ok.intervalKm).toBe(4500);
+    expect(ok.remainingKm).toBe(3600);
     expect(ok.progressPct).toBe(20);
     expect(ok.status).toBe("ok");
 
-    const dueSoon = computeOdoPmStatus(baseSchedule, 12100);
+    const dueSoon = computeOdoPmStatus(baseSchedule, 14100);
     expect(dueSoon.remainingKm).toBe(400);
-    expect(dueSoon.progressPct).toBe(84);
+    expect(dueSoon.progressPct).toBe(91);
     expect(dueSoon.status).toBe("due_soon");
 
-    const overdue = computeOdoPmStatus(baseSchedule, 12650);
+    const overdue = computeOdoPmStatus(baseSchedule, 14650);
     expect(overdue.remainingKm).toBe(-150);
     expect(overdue.progressPct).toBe(100);
     expect(overdue.status).toBe("overdue");

@@ -154,7 +154,7 @@ const EMPTY_FORM = {
   telematics_imei: "",
   auto_pm_enabled: false,
   auto_pm_hours_interval: "250",
-  auto_pm_km_interval: "2500",
+  auto_pm_km_interval: "4500",
   home_depot: "",
   status: "active",
   user_notes: "",
@@ -1385,7 +1385,7 @@ export function VehicleDialog({
           current_hours: machine.current_hours != null ? String(machine.current_hours) : "",
           auto_pm_enabled: Boolean(machine.auto_pm_enabled),
           auto_pm_hours_interval: machine.auto_pm_hours_interval != null ? String(machine.auto_pm_hours_interval) : "250",
-          auto_pm_km_interval: machine.auto_pm_km_interval != null ? String(machine.auto_pm_km_interval) : "2500",
+          auto_pm_km_interval: machine.auto_pm_km_interval != null ? String(machine.auto_pm_km_interval) : "4500",
           home_depot: machine.installation_bay || machine.home_depot || "",
           status: machine.status,
           user_notes: machine.user_notes ?? "",
@@ -1606,7 +1606,7 @@ export function VehicleDialog({
       if (savedMachineId && form.auto_pm_enabled) {
         const useDistanceKm = !isWsAsset;
         const intervalValue = useDistanceKm
-          ? Number(form.auto_pm_km_interval || 2500)
+          ? Number(form.auto_pm_km_interval || 4500)
           : Number(form.auto_pm_hours_interval || 250);
 
         if (intervalValue > 0) {
@@ -1637,7 +1637,7 @@ export function VehicleDialog({
             }).eq("id", existingSchedules[0].id);
           } else {
             const estDate = new Date();
-            estDate.setDate(estDate.getDate() + (useDistanceKm ? 45 : 90));
+            estDate.setDate(estDate.getDate() + (useDistanceKm ? 60 : 90));
             await supabase.from("service_schedules").insert({
               organisation_id: profile.organisation_id,
               machine_id: savedMachineId,
@@ -1646,7 +1646,7 @@ export function VehicleDialog({
               interval_hours: intervalValue,
               last_service_hours: curMeter,
               next_due_hours: nextDueMeter,
-              interval_days: useDistanceKm ? 45 : 90,
+              interval_days: useDistanceKm ? 60 : 90,
               next_due_date: estDate.toISOString().slice(0, 10),
               status: "ok",
               instructions: pmInstructions,
@@ -2406,7 +2406,7 @@ export function VehicleDialog({
                           step="any"
                           value={form.auto_pm_km_interval}
                           onChange={(e) => setForm({ ...form, auto_pm_km_interval: e.target.value })}
-                          placeholder="e.g. 2500 or 5000"
+                          placeholder="e.g. 4500 or 9000"
                         />
                         <span className="text-[10px] text-muted-foreground">Optional distance interval for highway hauls</span>
                       </div>

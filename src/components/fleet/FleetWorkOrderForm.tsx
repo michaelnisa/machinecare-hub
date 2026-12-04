@@ -158,7 +158,7 @@ const STANDARD_PM_TASKS = [
 
 const QUICK_TITLE_SUGGESTIONS: Record<string, string[]> = {
   preventive: [
-    "Scheduled 2,500 km A-Service (Oil & Filters)",
+    "Scheduled 4,500 km A-Service (Oil & Filters)",
     "Scheduled 25,000 km B-Service (Full Fluids & Greasing)",
     "Engine Oil & Full Filter Service",
     "Chassis & Axle Greasing Service",
@@ -695,7 +695,7 @@ export function FleetWorkOrderForm({
             <Input
               value={title}
               onChange={(e) => setTitle(e.target.value)}
-              placeholder="e.g. 2,500 km A-Service / Replace Brake Linings"
+              placeholder="e.g. 4,500 km A-Service / Replace Brake Linings"
               className="h-10 text-sm font-medium"
               required
             />

@@ -86,10 +86,10 @@ function parseOdometerKm(rawOdo: string | number | undefined): number | null {
   return Math.round(num);
 }
 
-const DEFAULT_VEHICLE_SERVICE_INTERVAL_KM = 2500;
+const DEFAULT_VEHICLE_SERVICE_INTERVAL_KM = 4500;
 
 function getPmAutoWoThresholdKm(intervalKm: number): number {
-  if (!intervalKm || intervalKm <= 0) return 250;
+  if (!intervalKm || intervalKm <= 0) return 450;
   return Math.min(500, Math.max(200, Math.round(intervalKm * 0.1)));
 }
 
@@ -1820,7 +1820,7 @@ serve(async (req) => {
         } catch (_) {}
       }
 
-      // Automated Odometer PM Trigger: Strictly scoped to targetOrgId's machines (2,500 km default interval)
+      // Automated Odometer PM Trigger: Strictly scoped to targetOrgId's machines (4,500 km default interval)
       let pmTriggerCount = 0;
       const pmTriggerDetails: string[] = [];
       try {
