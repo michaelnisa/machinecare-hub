@@ -1,10 +1,12 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { useAuth } from "@/contexts/AuthContext";
+import { supabase } from "@/integrations/supabase/client";
 import { PageLoader } from "@/components/PageLoader";
 import { Button } from "@/components/ui/button";
 import { formatMoney, formatNumber } from "@/lib/format";
 import { FinanceNavHeader } from "./FinanceNavHeader";
+import { FuelCostReportDialog } from "@/components/fleet/FuelCostReportDialog";
 import {
   getFuelFinanceStats,
   type FuelFinanceStats,
@@ -17,6 +19,7 @@ import {
   Truck,
   Plus,
   FileSpreadsheet,
+  FileDown,
   ArrowRight,
   Droplet,
 } from "lucide-react";
@@ -26,13 +29,38 @@ export default function FinanceFuel() {
   const { organisation } = useAuth();
   const [loading, setLoading] = useState(true);
   const [stats, setStats] = useState<FuelFinanceStats | null>(null);
+  const [rawLogs, setRawLogs] = useState<any[]>([]);
+  const [machines, setMachines] = useState<{ id: string; name: string; plate_number?: string | null }[]>([]);
+  const [reportOpen, setReportOpen] = useState(false);
 
   const loadData = async () => {
     if (!organisation?.id) return;
     setLoading(true);
     try {
-      const data = await getFuelFinanceStats(organisation.id);
+      const [data, { data: machRows }] = await Promise.all([
+        getFuelFinanceStats(organisation.id),
+        supabase
+          .from("machines")
+          .select("id, name, plate_number")
+          .eq("organisation_id", organisation.id)
+          .order("name"),
+      ]);
       setStats(data);
+      const mList = machRows || [];
+      setMachines(mList);
+
+      const mIds = mList.map((m) => m.id);
+      if (mIds.length > 0) {
+        const { data: logsData } = await supabase
+          .from("fuel_logs")
+          .select("id, machine_id, recorded_at, fuel_litres, fuel_cost, currency, odometer, station, notes, machines(name, plate_number)")
+          .in("machine_id", mIds)
+          .order("recorded_at", { ascending: false })
+          .limit(2000);
+        setRawLogs(logsData || []);
+      } else {
+        setRawLogs([]);
+      }
     } catch (err) {
       console.error("Failed to load fuel finance:", err);
       toast.error("Failed to load fuel finance statistics");
@@ -91,6 +119,15 @@ export default function FinanceFuel() {
         subtitle="Fuel procurement budgets, pump prices, station ledger, and Cost-Per-Kilometer efficiency."
         actions={
           <>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setReportOpen(true)}
+              className="gap-1.5 border-primary/40 text-primary hover:bg-primary/5 font-semibold"
+            >
+              <FileDown className="h-4 w-4" />
+              Fuel Cost Report (PDF)
+            </Button>
             <Button variant="outline" size="sm" onClick={handleExportCSV} className="gap-1.5">
               <FileSpreadsheet className="h-4 w-4" />
               Export Audit CSV
@@ -265,6 +302,14 @@ export default function FinanceFuel() {
           )}
         </div>
       </div>
+
+      <FuelCostReportDialog
+        open={reportOpen}
+        onOpenChange={setReportOpen}
+        logs={rawLogs}
+        machines={machines}
+        organisationName={organisation?.name}
+      />
     </div>
   );
 }

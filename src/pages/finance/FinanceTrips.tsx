@@ -14,6 +14,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { formatMoney, formatDate, formatNumber } from "@/lib/format";
+import { convertToTzs } from "@/services/crossBorderCorridors";
 import {
   parseCargoMeta,
   extractCleanCargo,
@@ -139,9 +140,8 @@ export default function FinanceTrips() {
 
         (supabase as any)
           .from("finance_invoices")
-          .select("trip_id, total_amount, paid_amount")
-          .eq("organisation_id", organisation.id)
-          .not("trip_id", "is", null),
+          .select("trip_id, total_amount, paid_amount, notes")
+          .eq("organisation_id", organisation.id),
 
         supabase
           .from("machines")
@@ -160,12 +160,11 @@ export default function FinanceTrips() {
       setMachines((machRows ?? []).map(parseMachine));
       setDrivers((drvRows ?? []).map(parseDriver));
 
-      // Map trip expenses with dual currency conversion (USD -> TZS)
+      // Map trip expenses with multi-currency conversion (-> TZS)
       const expenseMap = new Map<string, number>();
       (tripExps || []).forEach((e: any) => {
         if (e.trip_id) {
-          const isUsd = (e.currency || "").toUpperCase() === "USD";
-          const amtTzs = isUsd ? Number(e.amount || 0) * 2600 : Number(e.amount || 0);
+          const amtTzs = convertToTzs(Number(e.amount || 0), e.currency);
           expenseMap.set(e.trip_id, (expenseMap.get(e.trip_id) || 0) + amtTzs);
         }
       });
@@ -227,26 +226,23 @@ export default function FinanceTrips() {
           }
         }
 
-        // Fuel cost calculation (avoid double counting when closed)
+        // Fuel cost calculation (synced from QuickFuelDialog / FuelLogs / Trip Close)
         const fuelL = Number(t.fuel_used_l || 0);
         let fuelCost = 0;
-        if (fuelL > 0) {
-          fuelCost = Number(t.cost || 0) > 0 ? Number(t.cost) : fuelL * 3100;
-        } else if (t.status === "completed" && Number(t.cost || 0) > 0) {
+        if (Number(t.cost || 0) > 0) {
           fuelCost = Number(t.cost);
+        } else if (fuelL > 0) {
+          fuelCost = fuelL * 3100;
         }
 
         // Total operational expenses
         const totalExpenses = Math.round(fuelCost + subExpenses);
 
-        // Revenue: linked invoice, contracted price, or corridor baseline
+        // Revenue: linked invoice or contracted client freight price (no artificial estimates)
         let revenue = invoiceRevMap.get(t.id) || 0;
         if (!revenue && meta?.client_billing_amount) {
-          const isUsd = (meta.billing_currency || meta.currency || "").toUpperCase() === "USD";
-          revenue = isUsd ? Math.round(Number(meta.client_billing_amount) * rate) : Number(meta.client_billing_amount);
-        }
-        if (!revenue && totalExpenses > 0) {
-          revenue = Math.round(totalExpenses * 1.35);
+          const cur = meta.billing_currency || meta.currency || "TZS";
+          revenue = convertToTzs(Number(meta.client_billing_amount), cur, rate);
         }
 
         const km = (t.end_odo && t.start_odo && t.end_odo > t.start_odo) ? (t.end_odo - t.start_odo) : 0;

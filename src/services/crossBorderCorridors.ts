@@ -83,6 +83,23 @@ export function convertTzsToUsd(tzs: number, rate = DEFAULT_USD_TO_TZS_RATE): nu
   return Number((tzs / rate).toFixed(2));
 }
 
+export function convertToTzs(
+  amount: number,
+  currencyCode?: string | null,
+  usdToTzsRate = DEFAULT_USD_TO_TZS_RATE
+): number {
+  const num = Number(amount) || 0;
+  if (num === 0) return 0;
+  const code = String(currencyCode || "TZS").trim().toUpperCase();
+  if (code === "TZS" || code === "TSH") return Math.round(num);
+  if (code === "USD") return Math.round(num * usdToTzsRate);
+  const cfg = REGIONAL_CURRENCIES[code];
+  if (cfg && cfg.defaultRateToUsd > 0) {
+    return Math.round((num / cfg.defaultRateToUsd) * usdToTzsRate);
+  }
+  return Math.round(num);
+}
+
 export function convertUsdToLocal(
   usd: number,
   currencyCode: string,

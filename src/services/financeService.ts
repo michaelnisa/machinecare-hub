@@ -7,6 +7,7 @@
 
 import { supabase } from "@/integrations/supabase/client";
 import { parseCargoMeta } from "@/lib/fleet-metadata";
+import { convertToTzs } from "@/services/crossBorderCorridors";
 
 export type InvoiceStatus = "draft" | "sent" | "partially_paid" | "paid" | "overdue" | "cancelled";
 export type BillStatus = "pending" | "approved" | "paid" | "partially_paid" | "overdue" | "rejected";
@@ -188,7 +189,7 @@ export async function getFinancialOverview(organisationId: string): Promise<Fina
   if (machineIds.length > 0) {
     fuelPromise = (supabase as any)
       .from("fuel_logs")
-      .select("fuel_cost, fuel_litres, recorded_at, machine_id")
+      .select("fuel_cost, fuel_litres, currency, recorded_at, machine_id")
       .in("machine_id", machineIds);
   }
 
@@ -216,6 +217,17 @@ export async function getFinancialOverview(organisationId: string): Promise<Fina
 
   for (const inv of allInvoices) {
     if (inv.trip_id) invoicedTripIds.add(inv.trip_id);
+    if (inv.notes?.includes("[CONSOLIDATED_TRIPS:")) {
+      try {
+        const match = inv.notes.match(/\[CONSOLIDATED_TRIPS:(.*?)\]/);
+        if (match && match[1]) {
+          const ids = JSON.parse(match[1]);
+          if (Array.isArray(ids)) ids.forEach((id: string) => invoicedTripIds.add(id));
+        }
+      } catch {
+        // Ignore malformed consolidated trip metadata
+      }
+    }
     if (inv.status === "paid") {
       invoiceRevenue += Number(inv.total_amount || 0);
     } else if (inv.status !== "cancelled") {
@@ -224,7 +236,7 @@ export async function getFinancialOverview(organisationId: string): Promise<Fina
     }
   }
 
-  // Calculate uninvoiced trips ready for commercial billing
+  // Calculate uninvoiced trips with explicit contracted freight billing amounts
   let uninvoicedTripsCount = 0;
   let uninvoicedFreightAmount = 0;
 
@@ -234,10 +246,8 @@ export async function getFinancialOverview(organisationId: string): Promise<Fina
       const meta = parseCargoMeta(t.cargo_description);
       let freight = Number(meta?.client_billing_amount || 0);
       if (freight > 0) {
-        const isUsd = (meta?.billing_currency || meta?.currency || "").toUpperCase() === "USD";
-        if (isUsd) freight = freight * (Number(meta?.exchange_rate) || 2600);
-      } else if (Number(t.cost) > 0) {
-        freight = Number(t.cost) * 1.35;
+        const cur = meta?.billing_currency || meta?.currency || "TZS";
+        freight = convertToTzs(freight, cur, Number(meta?.exchange_rate) || 2600);
       }
       uninvoicedFreightAmount += freight;
     }
@@ -245,10 +255,10 @@ export async function getFinancialOverview(organisationId: string): Promise<Fina
 
   const totalRevenue = invoiceRevenue > 0 ? invoiceRevenue : Math.round(uninvoicedFreightAmount);
 
-  // 2. Expenses by category
+  // 2. Expenses by category (normalized to TZS across currencies)
   let fuelTotalCost = 0;
   (fuelLogs || []).forEach((f: any) => {
-    fuelTotalCost += Number(f.fuel_cost || 0);
+    fuelTotalCost += convertToTzs(Number(f.fuel_cost || 0), f.currency);
   });
 
   let maintenanceTotalCost = 0;
@@ -258,9 +268,7 @@ export async function getFinancialOverview(organisationId: string): Promise<Fina
 
   let tripExpensesTotal = 0;
   (tripExps || []).forEach((e: any) => {
-    const isUsd = (e.currency || "").toUpperCase() === "USD";
-    const amtTzs = isUsd ? Number(e.amount || 0) * 2600 : Number(e.amount || 0);
-    tripExpensesTotal += amtTzs;
+    tripExpensesTotal += convertToTzs(Number(e.amount || 0), e.currency);
   });
 
   let supplierBillsPaid = 0;
@@ -310,13 +318,24 @@ export async function getFinancialOverview(organisationId: string): Promise<Fina
     }
   });
 
-  // Aggregate fuel costs into months
+  // Aggregate fuel costs into months (converted to TZS)
   (fuelLogs || []).forEach((f: any) => {
     if (f.recorded_at) {
       const d = new Date(f.recorded_at);
       const mKey = d.toLocaleString("default", { month: "short", year: "2-digit" });
       if (monthMap.has(mKey)) {
-        monthMap.get(mKey)!.expenses += Number(f.fuel_cost || 0);
+        monthMap.get(mKey)!.expenses += convertToTzs(Number(f.fuel_cost || 0), f.currency);
+      }
+    }
+  });
+
+  // Aggregate trip road & Posho expenses into months (converted to TZS)
+  (tripExps || []).forEach((e: any) => {
+    if (e.occurred_at) {
+      const d = new Date(e.occurred_at);
+      const mKey = d.toLocaleString("default", { month: "short", year: "2-digit" });
+      if (monthMap.has(mKey)) {
+        monthMap.get(mKey)!.expenses += convertToTzs(Number(e.amount || 0), e.currency);
       }
     }
   });
@@ -714,7 +733,7 @@ export async function getVehicleProfitability(organisationId: string): Promise<V
   if (machineIds.length > 0) {
     fuelPromise = (supabase as any)
       .from("fuel_logs")
-      .select("machine_id, fuel_cost, fuel_litres")
+      .select("machine_id, fuel_cost, fuel_litres, currency")
       .in("machine_id", machineIds);
   }
 
@@ -794,10 +813,10 @@ export async function getVehicleProfitability(organisationId: string): Promise<V
     }
   });
 
-  // Aggregate fuel
+  // Aggregate fuel (normalized to TZS)
   (fuelLogs || []).forEach((f: any) => {
     if (f.machine_id && map.has(f.machine_id)) {
-      map.get(f.machine_id)!.fuelCost += Number(f.fuel_cost || 0);
+      map.get(f.machine_id)!.fuelCost += convertToTzs(Number(f.fuel_cost || 0), f.currency);
     }
   });
 
@@ -808,12 +827,10 @@ export async function getVehicleProfitability(organisationId: string): Promise<V
     }
   });
 
-  // Aggregate trip expenses
+  // Aggregate trip expenses (normalized to TZS)
   (tripExps || []).forEach((t: any) => {
     if (t.machine_id && map.has(t.machine_id)) {
-      const isUsd = (t.currency || "").toUpperCase() === "USD";
-      const amtTzs = isUsd ? Number(t.amount || 0) * 2600 : Number(t.amount || 0);
-      map.get(t.machine_id)!.tripExpenses += amtTzs;
+      map.get(t.machine_id)!.tripExpenses += convertToTzs(Number(t.amount || 0), t.currency);
     }
   });
 
@@ -897,8 +914,9 @@ export async function getFuelFinanceStats(organisationId: string): Promise<FuelF
   if (machineIds.length > 0) {
     const { data } = await (supabase as any)
       .from("fuel_logs")
-      .select("machine_id, fuel_cost, fuel_litres, station, odometer")
-      .in("machine_id", machineIds);
+      .select("id, machine_id, fuel_cost, fuel_litres, currency, station, odometer, recorded_at, notes")
+      .in("machine_id", machineIds)
+      .order("recorded_at", { ascending: false });
     fuelLogs = data || [];
   }
 
@@ -922,7 +940,7 @@ export async function getFuelFinanceStats(organisationId: string): Promise<FuelF
   });
 
   (fuelLogs || []).forEach((f: any) => {
-    const cost = Number(f.fuel_cost || 0);
+    const cost = convertToTzs(Number(f.fuel_cost || 0), f.currency);
     const litres = Number(f.fuel_litres || 0);
     const station = f.station?.trim() || "Local Station";
 

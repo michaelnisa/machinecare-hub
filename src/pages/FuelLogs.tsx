@@ -7,17 +7,19 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { PageLoader, EmptyState } from "@/components/PageLoader";
-import { Fuel, Plus, Trash2, Loader2, Truck, Calendar, MapPin, Search } from "lucide-react";
+import { Fuel, Plus, Trash2, Loader2, Truck, Calendar, MapPin, Search, FileDown } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { toast } from "sonner";
 import { formatDate, formatMoney, formatNumber } from "@/lib/format";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { FuelStationSelect } from "@/components/fleet/FuelStationSelect";
+import { FuelCostReportDialog } from "@/components/fleet/FuelCostReportDialog";
+import { convertToTzs } from "@/services/crossBorderCorridors";
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from "recharts";
 import { format, parseISO } from "date-fns";
 
 export default function FuelLogs() {
-  const { profile, user } = useAuth();
+  const { profile, user, organisation } = useAuth();
   const { isManager } = useUserRole();
   const [loading, setLoading] = useState(true);
   const [logs, setLogs] = useState<any[]>([]);
@@ -26,6 +28,7 @@ export default function FuelLogs() {
   const [machineFilter, setMachineFilter] = useState<string>("all");
   const [search, setSearch] = useState("");
   const [open, setOpen] = useState(false);
+  const [reportOpen, setReportOpen] = useState(false);
   const [confirm, setConfirm] = useState<string | null>(null);
 
   const load = async () => {
@@ -78,7 +81,7 @@ export default function FuelLogs() {
     let litres = 0, cost = 0;
     filtered.forEach((l) => {
       litres += Number(l.fuel_litres ?? 0);
-      cost += Number(l.fuel_cost ?? 0);
+      cost += convertToTzs(Number(l.fuel_cost ?? 0), l.currency);
     });
     return { litres, cost };
   }, [filtered]);
@@ -134,6 +137,9 @@ export default function FuelLogs() {
               </option>
             ))}
           </select>
+          <Button variant="outline" onClick={() => setReportOpen(true)} className="gap-1.5 h-9 text-xs font-semibold border-primary/30 text-primary hover:bg-primary/5">
+            <FileDown className="h-4 w-4" /> Fuel Cost Report (PDF)
+          </Button>
           <Button onClick={() => setOpen(true)} className="gap-1.5 h-9 text-xs">
             <Plus className="h-4 w-4" /> Add Fuel
           </Button>
@@ -246,6 +252,14 @@ export default function FuelLogs() {
         trips={trips}
         userId={user?.id}
         onSaved={load}
+      />
+
+      <FuelCostReportDialog
+        open={reportOpen}
+        onOpenChange={setReportOpen}
+        logs={logs}
+        machines={machines}
+        organisationName={organisation?.name}
       />
 
       <ConfirmDialog
@@ -373,7 +387,11 @@ function FuelDialog({ open, onOpenChange, machines, trips = [], userId, onSaved 
       created_by: userId,
     };
 
-    const { error } = await supabase.from("fuel_logs").insert(payload);
+    const { data: insertedLog, error } = await supabase
+      .from("fuel_logs")
+      .insert(payload)
+      .select("id")
+      .single();
 
     // Update machine current odometer / hours if provided
     if (!error && payload.odometer != null) {
@@ -381,6 +399,31 @@ function FuelDialog({ open, onOpenChange, machines, trips = [], userId, onSaved 
         .from("machines")
         .update({ current_hours: payload.odometer, current_odometer_km: payload.odometer })
         .eq("id", payload.machine_id);
+    }
+
+    // Keep linked trip's fuel_used_l and cost (in TZS) synchronized across Fleet Ops & Finance
+    if (!error && selectedTripId !== "none") {
+      try {
+        const { data: tripRow } = await supabase
+          .from("trips")
+          .select("fuel_used_l, cost")
+          .eq("id", selectedTripId)
+          .maybeSingle();
+        const addedLitres = Number(payload.fuel_litres) || 0;
+        const addedCostTzs = convertToTzs(payload.fuel_cost, payload.currency);
+        const nextFuelL = Number(tripRow?.fuel_used_l || 0) + addedLitres;
+        const nextCostTzs = Number(tripRow?.cost || 0) + addedCostTzs;
+        await supabase
+          .from("trips")
+          .update({
+            fuel_used_l: nextFuelL > 0 ? nextFuelL : null,
+            cost: nextCostTzs > 0 ? nextCostTzs : null,
+            fuel_log_id: insertedLog?.id ?? null,
+          })
+          .eq("id", selectedTripId);
+      } catch (syncErr) {
+        console.warn("Trip fuel sync notice:", syncErr);
+      }
     }
 
     setSubmitting(false);

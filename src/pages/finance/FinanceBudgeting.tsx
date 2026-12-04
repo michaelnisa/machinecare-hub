@@ -257,8 +257,8 @@ export default function FinanceBudgeting() {
 
   const [loading, setLoading] = useState(true);
   const [currencyMode, setCurrencyMode] = useState<"TZS" | "USD">("TZS");
-  // Default to 'all' so that clicking budget shows ALL budgets right away
-  const [activeTab, setActiveTab] = useState<BudgetFilter>("all");
+  // Default to 'daily' so Finance sees the Daily Budget (Tsh & USD) right away
+  const [activeTab, setActiveTab] = useState<BudgetFilter>("daily");
   const [viewMode, setViewMode] = useState<"cards" | "table">("cards");
   const [selectedDate, setSelectedDate] = useState<string>(() => new Date().toISOString().slice(0, 10));
   const [search, setSearch] = useState("");
@@ -1069,9 +1069,24 @@ export default function FinanceBudgeting() {
         }
       />
 
-      {/* Primary Period View Switcher: Shows 'All Budgets' first! */}
+      {/* Primary Period View Switcher: Opens directly on Daily Budgeting */}
       <div className="flex flex-wrap items-center justify-between gap-3 bg-muted/30 border border-border p-2 rounded-xl">
-        <div className="flex items-center gap-1.5 bg-background border border-border rounded-lg p-1">
+        <div className="flex items-center gap-1.5 bg-background border border-border rounded-lg p-1 flex-wrap">
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab("daily");
+              setRiskFilter("all");
+            }}
+            className={cn(
+              "flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-xs font-bold transition-all cursor-pointer",
+              activeTab === "daily"
+                ? "bg-primary text-primary-foreground shadow-xs"
+                : "text-muted-foreground hover:text-foreground"
+            )}
+          >
+            <Clock className="h-3.5 w-3.5" /> Daily Budget
+          </button>
           <button
             type="button"
             onClick={() => {
@@ -1079,7 +1094,7 @@ export default function FinanceBudgeting() {
               setRiskFilter("all");
             }}
             className={cn(
-              "flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-xs font-bold transition-all",
+              "flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-xs font-bold transition-all cursor-pointer",
               activeTab === "all"
                 ? "bg-primary text-primary-foreground shadow-xs"
                 : "text-muted-foreground hover:text-foreground"
@@ -1090,26 +1105,11 @@ export default function FinanceBudgeting() {
           <button
             type="button"
             onClick={() => {
-              setActiveTab("daily");
-              setRiskFilter("all");
-            }}
-            className={cn(
-              "flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-xs font-bold transition-all",
-              activeTab === "daily"
-                ? "bg-primary text-primary-foreground shadow-xs"
-                : "text-muted-foreground hover:text-foreground"
-            )}
-          >
-            <Clock className="h-3.5 w-3.5" /> Daily Budgeting
-          </button>
-          <button
-            type="button"
-            onClick={() => {
               setActiveTab("monthly");
               setRiskFilter("all");
             }}
             className={cn(
-              "flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-xs font-bold transition-all",
+              "flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-xs font-bold transition-all cursor-pointer",
               activeTab === "monthly"
                 ? "bg-primary text-primary-foreground shadow-xs"
                 : "text-muted-foreground hover:text-foreground"
@@ -1124,13 +1124,13 @@ export default function FinanceBudgeting() {
               setRiskFilter("all");
             }}
             className={cn(
-              "flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-xs font-bold transition-all",
+              "flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-xs font-bold transition-all cursor-pointer",
               activeTab === "annual"
                 ? "bg-primary text-primary-foreground shadow-xs"
                 : "text-muted-foreground hover:text-foreground"
             )}
           >
-            <Building2 className="h-3.5 w-3.5" /> Full Year (2026)
+            <Building2 className="h-3.5 w-3.5" /> Full Year ({new Date().getFullYear()})
           </button>
         </div>
 
@@ -1296,6 +1296,14 @@ export default function FinanceBudgeting() {
           />
         </div>
       </div>
+
+      {/* In Daily Mode: Primary Daily Budget Ledger (Tsh & USD) right up front */}
+      {activeTab === "daily" && (
+        <DailyBudgetLedger
+          selectedDate={selectedDate}
+          onDateChange={setSelectedDate}
+        />
+      )}
 
       {/* Cost Center Allocations List */}
       <div className="space-y-3">
@@ -1571,15 +1579,9 @@ export default function FinanceBudgeting() {
         )}
       </div>
 
-      {/* In Daily Mode: Today's Actual Expenses Breakdown & Exact 10-Column Disbursement Ledger */}
+      {/* In Daily Mode: Automated Fleet Telematics & Trip Expenses */}
       {activeTab === "daily" && (
         <div className="space-y-6 pt-2">
-          {/* Exact 10-Column Daily Budget Ledger */}
-          <DailyBudgetLedger
-            selectedDate={selectedDate}
-            onDateChange={setSelectedDate}
-          />
-
           <div className="space-y-3 pt-4 border-t border-border">
             <div className="flex items-center justify-between">
               <div>

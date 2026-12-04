@@ -1271,17 +1271,23 @@ export interface SafariFloatReceipt {
   receipt_no?: string;
   notes?: string;
   occurred_at?: string;
+  created_at?: string;
 }
 
 export interface SafariFloatRecord {
   dispatched_amount: number;
   currency: "TZS" | "USD";
-  payment_method: "mpesa" | "tigo_pesa" | "airtel_money" | "cash" | "bank_transfer";
+  payment_method: "mpesa" | "m_pesa" | "tigo_pesa" | "airtel_money" | "cash" | "bank_transfer";
   reference_no?: string;
+  payment_ref?: string;
   disbursed_at?: string;
   driver_id?: string | null;
   driver_name?: string | null;
   posho_amount?: number;
+  posho_route_label?: string;
+  posho_corridor_id?: string;
+  posho_days?: number;
+  daily_posho_rate?: number;
   emergency_float?: number;
   notes?: string;
   surrendered?: boolean;
@@ -1290,7 +1296,9 @@ export interface SafariFloatRecord {
   total_receipts_amount?: number;
   balance_amount?: number;
   receipts?: SafariFloatReceipt[];
+  verified_receipts?: SafariFloatReceipt[];
   surrender_notes?: string;
+  reconciliation_notes?: string;
 }
 
 /**

@@ -7,11 +7,13 @@ import { useI18n } from "@/i18n/I18nProvider";
 import { toast } from "sonner";
 import { Fuel, Truck } from "lucide-react";
 import { FuelStationSelect } from "@/components/fleet/FuelStationSelect";
+import { convertToTzs } from "@/services/crossBorderCorridors";
 
 interface Props {
   open: boolean;
   onOpenChange: (v: boolean) => void;
   machineId: string;
+  initialTripId?: string;
   onSaved?: () => void;
 }
 
@@ -48,7 +50,7 @@ const T = {
   },
 };
 
-export function QuickFuelDialog({ open, onOpenChange, machineId, onSaved }: Props) {
+export function QuickFuelDialog({ open, onOpenChange, machineId, initialTripId, onSaved }: Props) {
   const { user } = useAuth();
   const { lang } = useI18n();
   const t = T[lang] || T.en;
@@ -56,7 +58,7 @@ export function QuickFuelDialog({ open, onOpenChange, machineId, onSaved }: Prop
   const [busy, setBusy] = useState(false);
   const [currentOdo, setCurrentOdo] = useState<number | null>(null);
   const [trips, setTrips] = useState<any[]>([]);
-  const [selectedTripId, setSelectedTripId] = useState<string>("none");
+  const [selectedTripId, setSelectedTripId] = useState<string>(initialTripId || "none");
   const [unitPrice, setUnitPrice] = useState<string>("");
 
   useEffect(() => {
@@ -71,7 +73,7 @@ export function QuickFuelDialog({ open, onOpenChange, machineId, onSaved }: Prop
         notes: "",
       });
       setUnitPrice("");
-      setSelectedTripId("none");
+      setSelectedTripId(initialTripId || "none");
 
       // Load current vehicle odometer
       supabase
@@ -98,7 +100,7 @@ export function QuickFuelDialog({ open, onOpenChange, machineId, onSaved }: Prop
           setTrips(data || []);
         });
     }
-  }, [open, machineId]);
+  }, [open, machineId, initialTripId]);
 
   const handleUnitPriceChange = (val: string) => {
     setUnitPrice(val);
@@ -168,12 +170,42 @@ export function QuickFuelDialog({ open, onOpenChange, machineId, onSaved }: Prop
       created_by: user?.id ?? null,
     };
 
-    const { error } = await supabase.from("fuel_logs").insert(payload);
+    const { data: insertedLog, error } = await supabase
+      .from("fuel_logs")
+      .insert(payload)
+      .select("id")
+      .single();
+
     if (!error && payload.odometer != null) {
       await supabase
         .from("machines")
         .update({ current_hours: payload.odometer, current_odometer_km: payload.odometer })
         .eq("id", machineId);
+    }
+
+    // Keep linked trip's fuel_used_l and cost (in TZS) synchronized with Fleet Ops & Finance
+    if (!error && selectedTripId !== "none") {
+      try {
+        const { data: tripRow } = await supabase
+          .from("trips")
+          .select("fuel_used_l, cost")
+          .eq("id", selectedTripId)
+          .maybeSingle();
+        const addedLitres = Number(payload.fuel_litres) || 0;
+        const addedCostTzs = convertToTzs(payload.fuel_cost, payload.currency);
+        const nextFuelL = Number(tripRow?.fuel_used_l || 0) + addedLitres;
+        const nextCostTzs = Number(tripRow?.cost || 0) + addedCostTzs;
+        await supabase
+          .from("trips")
+          .update({
+            fuel_used_l: nextFuelL > 0 ? nextFuelL : null,
+            cost: nextCostTzs > 0 ? nextCostTzs : null,
+            fuel_log_id: insertedLog?.id ?? null,
+          })
+          .eq("id", selectedTripId);
+      } catch (syncErr) {
+        console.warn("Trip fuel sync notice:", syncErr);
+      }
     }
 
     setBusy(false);

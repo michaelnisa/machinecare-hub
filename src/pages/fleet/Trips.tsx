@@ -1488,6 +1488,7 @@ export default function Trips() {
           open={!!fuelTrip}
           onOpenChange={(v) => !v && setFuelTrip(null)}
           machineId={fuelTrip.machine_id}
+          initialTripId={fuelTrip.id}
           onSaved={load}
         />
       )}
@@ -1541,8 +1542,6 @@ type NewTripForm = {
   safari_float_currency: "TZS" | "USD";
   safari_float_method: "mpesa" | "tigo_pesa" | "airtel_money" | "cash" | "bank_transfer";
   safari_float_ref: string;
-  safari_float_posho_days: string;
-  safari_float_posho_daily_rate: string;
   safari_float_notes: string;
   create_invoice: boolean;
 };
@@ -1574,8 +1573,6 @@ const EMPTY_NEW_TRIP: NewTripForm = {
   safari_float_currency: "TZS",
   safari_float_method: "mpesa",
   safari_float_ref: "",
-  safari_float_posho_days: "4",
-  safari_float_posho_daily_rate: "30000",
   safari_float_notes: "",
   create_invoice: true,
 };
@@ -1626,6 +1623,7 @@ export function TripFormDialog({
   const [form, setForm] = useState<NewTripForm>(EMPTY_NEW_TRIP);
   const [corridorId, setCorridorId] = useState<string>("custom");
   const [createRouteOpen, setCreateRouteOpen] = useState(false);
+  const [showAdvanced, setShowAdvanced] = useState(false);
   const [, setCorridorsVersion] = useState(0);
   const [existingDbExpenses, setExistingDbExpenses] = useState<any[]>([]);
 
@@ -1667,12 +1665,7 @@ export function TripFormDialog({
           )
         : null;
       const sf = editingTrip.safari_float;
-      const poshoRate = Number((sf as any)?.daily_posho_rate) || 30000;
-      const poshoDays = (sf as any)?.posho_days
-        ? String((sf as any).posho_days)
-        : sf?.posho_amount && poshoRate > 0
-        ? String(Math.max(1, Math.round(sf.posho_amount / poshoRate)))
-        : daysEst;
+      setShowAdvanced(true);
 
       setForm({
         machine_id: editingTrip.machine_id || "",
@@ -1704,8 +1697,6 @@ export function TripFormDialog({
         safari_float_currency: sf?.currency === "USD" ? "USD" : "TZS",
         safari_float_method: sf?.payment_method || "mpesa",
         safari_float_ref: sf?.reference_no || (sf as any)?.payment_ref || "",
-        safari_float_posho_days: poshoDays,
-        safari_float_posho_daily_rate: String(poshoRate),
         safari_float_notes: sf?.notes || "",
         create_invoice: false,
       });
@@ -1728,6 +1719,7 @@ export function TripFormDialog({
     }
 
     setExistingDbExpenses([]);
+    setShowAdvanced(false);
     const initialM = initialVehicleId ? machines.find((x) => x.id === initialVehicleId) : null;
     const linkedTrailerPlate = initialM?.trailer_plate || "";
     const matchedTrailer = linkedTrailerPlate
@@ -1763,9 +1755,6 @@ export function TripFormDialog({
   const applyCorridor = (c: CrossBorderCorridor) => {
     setCorridorId(c.id);
     const estDays = Math.max(1, Math.round(Number(c.estimatedRoundtripHours || 48) / 24));
-    const poshoTzs = c.driverPosho?.tzs || 0;
-    const poshoUsd = c.driverPosho?.usd || 0;
-    const totalPoshoTzs = poshoTzs + Math.round(poshoUsd * exchangeRate);
     setForm((prev) => ({
       ...prev,
       origin: c.defaultOrigin,
@@ -1773,10 +1762,7 @@ export function TripFormDialog({
       roundtrip_days_est: String(estDays),
       route_notes: `Via: ${c.borderPost}`,
       purpose: prev.purpose || `Transit Run: ${c.name}`,
-      safari_float_posho_days: String(estDays),
-      safari_float_posho_daily_rate:
-        totalPoshoTzs > 0 ? String(Math.round(totalPoshoTzs / estDays)) : prev.safari_float_posho_daily_rate,
-      safari_float_notes: c.driverPosho ? `Driver Posho: ${c.driverPosho.label}` : prev.safari_float_notes,
+      safari_float_notes: c.driverPosho ? `Route Posho: ${c.driverPosho.label}` : prev.safari_float_notes,
     }));
 
     if (!isEditing) {
@@ -1829,16 +1815,6 @@ export function TripFormDialog({
     );
   };
 
-  const selectAllExpenses = () => {
-    setExpenseItems((prev) => prev.map((item) => ({ ...item, selected: true })));
-  };
-
-  const selectRequiredOnly = () => {
-    setExpenseItems((prev) =>
-      prev.map((item) => ({ ...item, selected: item.isRequired }))
-    );
-  };
-
   const updateExpenseTitle = (id: string, title: string) => {
     setExpenseItems((prev) =>
       prev.map((item) => (item.id === id ? { ...item, title } : item))
@@ -1859,7 +1835,13 @@ export function TripFormDialog({
     setExpenseItems((prev) =>
       prev.map((item) => {
         if (item.id !== id) return item;
-        if (currencyMode === "USD") {
+        const effectiveCurrency =
+          item.countryStage === "Driver Posho" && item.localCurrency === "TZS"
+            ? "TZS"
+            : item.countryStage === "Driver Posho" && item.localCurrency === "USD"
+            ? "USD"
+            : currencyMode;
+        if (effectiveCurrency === "USD") {
           return {
             ...item,
             amountUsd: val,
@@ -1896,7 +1878,6 @@ export function TripFormDialog({
 
   const selectedCorridor = allCorridors.find((c) => c.id === corridorId);
   const activeSelectedExpenses = expenseItems.filter((e) => e.selected && (e.amountUsd > 0 || e.amountTzs > 0));
-  const totalNewUsd = activeSelectedExpenses.reduce((sum, e) => sum + e.amountUsd, 0);
   const totalNewTzs = activeSelectedExpenses.reduce((sum, e) => sum + e.amountTzs, 0);
 
   const existingExpensesTzs = useMemo(() => {
@@ -1914,28 +1895,6 @@ export function TripFormDialog({
 
   const previewTotalCostsTzs = Math.round(existingExpensesTzs + totalNewTzs + (Number(editingTrip?.cost) || 0));
   const previewMarginTzs = previewBillingTzs - previewTotalCostsTzs;
-
-  const countryStagesSummary = useMemo(() => {
-    const stageMap: Record<
-      string,
-      { count: number; totalUsd: number; totalTzs: number }
-    > = {};
-
-    for (const exp of activeSelectedExpenses) {
-      const stage = exp.countryStage || "Transit Route";
-      if (!stageMap[stage]) {
-        stageMap[stage] = { count: 0, totalUsd: 0, totalTzs: 0 };
-      }
-      stageMap[stage].count += 1;
-      stageMap[stage].totalUsd += exp.amountUsd;
-      stageMap[stage].totalTzs += exp.amountTzs;
-    }
-
-    return Object.entries(stageMap).map(([stage, data]) => ({
-      stage,
-      ...data,
-    }));
-  }, [activeSelectedExpenses]);
 
   const onMachineChange = (machineId: string) => {
     const m = machines.find((x) => x.id === machineId);
@@ -1969,8 +1928,6 @@ export function TripFormDialog({
       trailer_number: trPlate,
     }));
   };
-
-  const selectedMachine = machines.find((m) => m.id === form.machine_id);
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -2017,10 +1974,9 @@ export function TripFormDialog({
     let safariFloatPayload: SafariFloatRecord | null = editingTrip?.safari_float || null;
     if (form.enable_safari_float && Number(form.safari_float_amount) > 0) {
       const floatAmt = Number(form.safari_float_amount);
-      const poshoDays = Number(form.safari_float_posho_days) || 1;
-      const poshoDaily = Number(form.safari_float_posho_daily_rate) || 30000;
-      const poshoTotal = Math.min(floatAmt, poshoDays * poshoDaily);
-      const emergencyFloat = Math.max(0, floatAmt - poshoTotal);
+      const routePoshoTzs = selectedCorridor?.driverPosho
+        ? selectedCorridor.driverPosho.tzs + Math.round((selectedCorridor.driverPosho.usd || 0) * exchangeRate)
+        : 0;
 
       safariFloatPayload = {
         ...(editingTrip?.safari_float || {}),
@@ -2031,13 +1987,14 @@ export function TripFormDialog({
         disbursed_at: editingTrip?.safari_float?.disbursed_at || now.toISOString(),
         driver_id: form.driver_id || null,
         driver_name: drivers.find((d) => d.id === form.driver_id)?.full_name || null,
-        posho_amount: poshoTotal,
-        emergency_float: emergencyFloat,
-        notes: form.safari_float_notes.trim() || undefined,
+        posho_amount: routePoshoTzs > 0 ? routePoshoTzs : undefined,
+        posho_route_label: selectedCorridor?.driverPosho?.label || (editingTrip?.safari_float as any)?.posho_route_label,
+        emergency_float: floatAmt,
+        notes: form.safari_float_notes.trim() || (selectedCorridor?.driverPosho ? `Route Posho: ${selectedCorridor.driverPosho.label}` : undefined),
         surrendered: editingTrip?.safari_float?.surrendered ?? false,
         surrender_status: editingTrip?.safari_float?.surrender_status ?? "pending",
         receipts: editingTrip?.safari_float?.receipts ?? [],
-      };
+      } as SafariFloatRecord;
     } else if (!form.enable_safari_float) {
       safariFloatPayload = null;
     }
@@ -2256,21 +2213,21 @@ export function TripFormDialog({
     <>
       <Dialog open={open} onOpenChange={onOpenChange}>
         <DialogContent className="max-h-[92vh] overflow-y-auto sm:max-w-3xl p-0 gap-0">
-          <DialogHeader className="px-6 py-4 border-b border-border bg-muted/25 sticky top-0 z-10 backdrop-blur-xs">
+          <DialogHeader className="px-5 py-3.5 border-b border-border bg-card sticky top-0 z-10">
             <div className="flex items-center justify-between gap-2 pr-6">
               <div>
-                <DialogTitle className="flex items-center gap-2 text-lg">
+                <DialogTitle className="flex items-center gap-2 text-base sm:text-lg font-bold">
                   {isEditing ? (
-                    <Pencil className="h-4.5 w-4.5 text-primary" />
+                    <Pencil className="h-4 w-4 text-primary" />
                   ) : (
                     <Route className="h-5 w-5 text-primary" />
                   )}
-                  {isEditing ? "Edit Trip & Financial Details" : "Create New Trip & Freight Order"}
+                  {isEditing ? "Edit Trip & Financials" : "New Trip"}
                 </DialogTitle>
                 <p className="text-xs text-muted-foreground mt-0.5">
                   {isEditing
-                    ? "Update dispatch details, seal/container numbers, freight pricing, safari float, or add financial expenses."
-                    : "Fast 4-step trip dispatch with vehicle, trailer, seal/container tracking, route turnaround, and billing."}
+                    ? "Update dispatch details, freight rate, or add expenses."
+                    : "Pick vehicle, driver, route preset, and client — route Posho is added automatically."}
                 </p>
               </div>
               {isFinanceEditor && (
@@ -2281,60 +2238,44 @@ export function TripFormDialog({
             </div>
           </DialogHeader>
 
-          <form onSubmit={submit} className="p-6 space-y-5">
+          <form onSubmit={submit} className="p-5 space-y-4">
             {isFinanceEditor && isEditing && (
-              <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-3 text-xs text-emerald-900 dark:text-emerald-200 flex items-start gap-2">
-                <DollarSign className="h-4 w-4 text-emerald-600 shrink-0 mt-0.5" />
-                <div>
-                  <strong>Finance Editing Mode:</strong> Adjust client freight rate, currency, VAT, or scroll to <strong>Step 4</strong> to add customs, clearing, demurrage, escort, or accounting expenses directly to this trip.
-                </div>
+              <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 px-3.5 py-2.5 text-xs text-emerald-900 dark:text-emerald-200 flex items-center gap-2">
+                <DollarSign className="h-4 w-4 text-emerald-600 shrink-0" />
+                <span>
+                  <strong>Finance Editing:</strong> Update freight price, currency, VAT, or add accounting/clearing expenses below.
+                </span>
               </div>
             )}
 
-            {/* STEP 1: FLEET ASSIGNMENT, DRIVER, SEAL & CONTAINER */}
-            <div className="rounded-2xl border border-border bg-card p-4 sm:p-5 space-y-4 shadow-2xs">
-              <div className="flex items-center gap-2.5 pb-2 border-b border-border/70">
-                <span className="flex h-6 w-6 items-center justify-center rounded-full bg-primary text-primary-foreground text-xs font-bold">1</span>
-                <div>
-                  <h3 className="text-sm font-bold text-foreground">Fleet Assignment, Driver &amp; Security</h3>
-                  <p className="text-[11px] text-muted-foreground">Select truck, optional fleet trailer, assigned driver, seal &amp; container numbers</p>
-                </div>
+            {/* SECTION 1: VEHICLE, TRAILER, DRIVER & SEAL/CONTAINER */}
+            <div className="rounded-xl border border-border bg-card p-4 space-y-3">
+              <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-muted-foreground">
+                <Truck className="h-3.5 w-3.5 text-primary" />
+                <span>1. Fleet, Driver &amp; Container</span>
               </div>
 
-              <div className="grid gap-4 sm:grid-cols-2">
-                {/* Vehicle & Equipment */}
-                <div className="space-y-1.5 sm:col-span-2">
-                  <Label className="text-xs font-semibold">Vehicle &amp; Equipment *</Label>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="space-y-1">
+                  <Label className="text-xs font-semibold">Vehicle *</Label>
                   <SearchableVehicleSelect
                     vehicles={machines}
                     value={form.machine_id ?? ""}
                     onChange={onMachineChange}
-                    placeholder="Search plate number, vehicle name, or model..."
+                    placeholder="Select truck / plate..."
                   />
-                  {selectedMachine && selectedMachine.has_trailer && (
-                    <p className="text-[11px] text-primary font-medium flex items-center gap-1">
-                      <Check className="h-3 w-3 text-emerald-600 shrink-0" />
-                      <span>
-                        Default Linked Trailer: {selectedMachine.trailer_plate || "Hitched"}
-                        {selectedMachine.total_tank_capacity_l
-                          ? ` (Total Tank: ${selectedMachine.total_tank_capacity_l} L)`
-                          : ""}
-                      </span>
-                    </p>
-                  )}
                 </div>
 
-                {/* Trailer Selection (Dropdown only — no manual plate box) */}
-                <div className="space-y-1.5 sm:col-span-2">
+                <div className="space-y-1">
                   <div className="flex items-center justify-between">
-                    <Label className="text-xs font-semibold">Attached Trailer (Optional)</Label>
+                    <Label className="text-xs font-semibold">Trailer (Optional)</Label>
                     {(form.trailer_id || form.trailer_number) && (
                       <button
                         type="button"
                         onClick={() => setForm({ ...form, trailer_id: "", trailer_number: "" })}
                         className="text-[11px] text-muted-foreground hover:text-destructive underline cursor-pointer"
                       >
-                        Clear trailer
+                        Clear
                       </button>
                     )}
                   </div>
@@ -2343,350 +2284,167 @@ export function TripFormDialog({
                       vehicles={fleetTrailers}
                       value={form.trailer_id ?? ""}
                       onChange={onTrailerSelect}
-                      placeholder="Select a registered fleet trailer (optional)..."
+                      placeholder="Select trailer (optional)..."
                     />
                   ) : (
-                    <div className="rounded-lg border border-dashed border-border bg-muted/20 px-3 py-2 text-xs text-muted-foreground flex items-center justify-between gap-2">
-                      <span>No registered trailers in fleet yet.</span>
-                      <a
-                        href="/fleet/vehicles?tab=trailers"
-                        className="text-primary font-semibold hover:underline"
-                      >
-                        Register / Import Trailers →
-                      </a>
-                    </div>
+                    <a
+                      href="/fleet/vehicles?tab=trailers"
+                      className="h-10 rounded-md border border-dashed border-border bg-muted/20 px-3 text-xs text-primary font-medium flex items-center justify-between hover:bg-muted/40"
+                    >
+                      <span>No trailers registered</span>
+                      <span>Add / Import →</span>
+                    </a>
                   )}
                 </div>
 
-                {/* Assigned Driver */}
-                <div className="space-y-1.5 sm:col-span-2">
+                <div className="space-y-1 sm:col-span-2">
                   <Label className="text-xs font-semibold">Assigned Driver</Label>
                   <SearchableDriverSelect
                     drivers={drivers}
                     value={form.driver_id ?? ""}
                     onChange={(v) => setForm({ ...form, driver_id: v })}
-                    placeholder="Search driver name, DRV code, or phone number..."
+                    placeholder="Select assigned driver..."
                   />
                 </div>
 
-                {/* Seal Number & Container Number right after Assigned Driver */}
-                <div className="space-y-1.5">
-                  <Label htmlFor="trip_seal_number" className="text-xs font-semibold flex items-center gap-1.5">
-                    <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" />
-                    Seal Number
+                <div className="space-y-1">
+                  <Label htmlFor="trip_seal_number" className="text-xs font-semibold flex items-center gap-1">
+                    <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" /> Seal Number
                   </Label>
                   <Input
                     id="trip_seal_number"
                     value={form.seal_number}
                     onChange={(e) => setForm({ ...form, seal_number: e.target.value.toUpperCase() })}
                     placeholder="e.g. SL-884920"
-                    className="h-9 text-sm font-mono uppercase"
+                    className="h-9 text-xs font-mono uppercase"
                   />
                 </div>
 
-                <div className="space-y-1.5">
-                  <Label htmlFor="trip_container_number" className="text-xs font-semibold flex items-center gap-1.5">
-                    <Container className="h-3.5 w-3.5 text-primary" />
-                    Container Number
+                <div className="space-y-1">
+                  <Label htmlFor="trip_container_number" className="text-xs font-semibold flex items-center gap-1">
+                    <Container className="h-3.5 w-3.5 text-primary" /> Container Number
                   </Label>
                   <Input
                     id="trip_container_number"
                     value={form.container_number}
                     onChange={(e) => setForm({ ...form, container_number: e.target.value.toUpperCase() })}
                     placeholder="e.g. MSKU 904821-0"
-                    className="h-9 text-sm font-mono uppercase"
+                    className="h-9 text-xs font-mono uppercase"
                   />
                 </div>
               </div>
             </div>
 
-            {/* STEP 2: ROUTE, CORRIDOR & ESTIMATED TURNAROUND (DAYS ONLY) */}
-            <div className="rounded-2xl border border-border bg-card p-4 sm:p-5 space-y-4 shadow-2xs">
-              <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-border/70">
-                <div className="flex items-center gap-2.5">
-                  <span className="flex h-6 w-6 items-center justify-center rounded-full bg-primary text-primary-foreground text-xs font-bold">2</span>
-                  <div>
-                    <h3 className="text-sm font-bold text-foreground">Route &amp; Turnaround</h3>
-                    <p className="text-[11px] text-muted-foreground">Pick a corridor template or enter custom origin, destination, and turnaround days</p>
-                  </div>
+            {/* SECTION 2: ROUTE PRESET, TURNAROUND & CLIENT BILLING */}
+            <div className="rounded-xl border border-border bg-card p-4 space-y-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-muted-foreground">
+                  <MapPin className="h-3.5 w-3.5 text-primary" />
+                  <span>2. Route &amp; Client</span>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 text-[11px]">
                   <button
                     type="button"
                     onClick={() => setCreateRouteOpen(true)}
-                    className="text-[11px] text-primary hover:underline font-semibold flex items-center gap-1 cursor-pointer"
+                    className="text-primary hover:underline font-semibold flex items-center gap-0.5 cursor-pointer"
                   >
-                    <Plus className="h-3 w-3" />
-                    Create Route
+                    <Plus className="h-3 w-3" /> New Route
                   </button>
                   {onOpenCatalog && (
                     <>
-                      <span className="text-muted-foreground/60">·</span>
+                      <span className="text-muted-foreground/50">·</span>
                       <button
                         type="button"
                         onClick={onOpenCatalog}
-                        className="text-[11px] text-primary hover:underline font-semibold flex items-center gap-1 cursor-pointer"
+                        className="text-primary hover:underline font-semibold cursor-pointer"
                       >
-                        Browse Catalog
-                        <ArrowRight className="h-3 w-3" />
+                        View Routes
                       </button>
                     </>
                   )}
                 </div>
               </div>
 
-              <div className="grid gap-4 sm:grid-cols-2">
-                <div className="space-y-1.5 sm:col-span-2">
-                  <Label className="text-xs font-semibold">Cross-Border / Corridor Preset</Label>
+              <div className="grid gap-3 sm:grid-cols-6">
+                {/* Corridor / Route Preset */}
+                <div className="space-y-1 sm:col-span-6">
+                  <Label className="text-xs font-semibold">Route / Corridor Preset (Auto-sets Route &amp; Posho Expense)</Label>
                   <Select value={corridorId} onValueChange={handleCorridorChange}>
-                    <SelectTrigger className="bg-background h-9">
-                      <SelectValue placeholder="Select corridor to auto-fill route & fees" />
+                    <SelectTrigger className="bg-background h-9 text-xs font-medium">
+                      <SelectValue placeholder="Choose route preset..." />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="custom">Custom / Domestic Route (No template)</SelectItem>
+                      <SelectItem value="custom">Custom Route (Enter manually)</SelectItem>
                       {allCorridors.map((c) => (
                         <SelectItem key={c.id} value={c.id}>
-                          {c.name} {c.driverPosho ? `· Posho: ${c.driverPosho.label}` : `(${c.expenses.length} fees)`}
+                          {c.name} {c.driverPosho ? `— Posho: ${c.driverPosho.label}` : ""}
                         </SelectItem>
                       ))}
                       <SelectItem value="__create_new__" className="text-xs text-primary font-bold border-t border-border mt-1">
-                        + Create New Cross-Border Route...
+                        + Create New Route...
                       </SelectItem>
                     </SelectContent>
                   </Select>
                   {selectedCorridor && (
-                    <div className="rounded-lg border border-primary/20 bg-primary/5 px-3 py-2 text-[11px] space-y-1">
-                      <div className="flex flex-wrap items-center gap-2 text-muted-foreground">
-                        <span>Route Pass: <strong className="text-foreground">{selectedCorridor.borderPost}</strong></span>
-                        <span>·</span>
-                        <span>Est. Turnaround: <strong className="text-foreground">{formatTurnaroundDays(selectedCorridor.estimatedRoundtripHours)}</strong></span>
-                      </div>
+                    <div className="rounded-lg bg-primary/5 border border-primary/20 px-3 py-1.5 text-[11px] flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-muted-foreground">
+                        Pass: <strong className="text-foreground">{selectedCorridor.borderPost}</strong>
+                      </span>
                       {selectedCorridor.driverPosho && (
-                        <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-                          <span className="inline-flex items-center gap-1.5 font-bold text-emerald-700 dark:text-emerald-400">
-                            <Wallet className="h-3.5 w-3.5" />
-                            Driver Posho: {selectedCorridor.driverPosho.label}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const posho = selectedCorridor.driverPosho!;
-                              const totalTzs = posho.tzs + Math.round((posho.usd || 0) * exchangeRate);
-                              setForm((prev) => ({
-                                ...prev,
-                                enable_safari_float: true,
-                                safari_float_currency: "TZS",
-                                safari_float_amount: String(totalTzs),
-                                safari_float_notes: `Driver Posho (${selectedCorridor.name}): ${posho.label}`,
-                              }));
-                            }}
-                            className="text-[11px] font-semibold text-primary hover:underline cursor-pointer"
-                          >
-                            Apply to Safari Float →
-                          </button>
-                        </div>
+                        <span className="font-bold text-emerald-700 dark:text-emerald-400">
+                          Route Posho: {selectedCorridor.driverPosho.label} (in Expenses)
+                        </span>
                       )}
                     </div>
                   )}
                 </div>
 
-                <div className="space-y-1.5">
-                  <Label className="text-xs font-semibold">Origin (Loading Point) *</Label>
+                {/* Origin, Destination, Turnaround (Days only) */}
+                <div className="space-y-1 sm:col-span-2">
+                  <Label className="text-xs font-semibold">Origin *</Label>
                   <Input
                     value={form.origin}
                     onChange={(e) => setForm({ ...form, origin: e.target.value })}
-                    placeholder="e.g. Dar es Salaam Depot / Kurasini"
-                    className="h-9 text-sm"
+                    placeholder="Dar es Salaam"
+                    className="h-9 text-xs"
                   />
                 </div>
 
-                <div className="space-y-1.5">
-                  <Label className="text-xs font-bold text-primary">Destination (Delivery Point) *</Label>
+                <div className="space-y-1 sm:col-span-2">
+                  <Label className="text-xs font-bold text-primary">Destination *</Label>
                   <Input
                     value={form.destination}
                     onChange={(e) => setForm({ ...form, destination: e.target.value })}
-                    placeholder="e.g. Lusaka / Ndola via Nakonde"
-                    className="h-9 text-sm border-primary/40"
+                    placeholder="e.g. Lubumbashi, Congo"
+                    className="h-9 text-xs border-primary/40"
                   />
                 </div>
 
-                {/* Estimated Turnaround — DAYS ONLY (No Hours) */}
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between">
-                    <Label className="text-xs font-semibold">Estimated Turnaround</Label>
-                    <Badge variant="outline" className="text-[10px] font-mono text-primary bg-primary/5 py-0 px-1.5">
-                      {Number(form.roundtrip_days_est) > 0
-                        ? `${Number(form.roundtrip_days_est)} Day${Number(form.roundtrip_days_est) === 1 ? "" : "s"}`
-                        : "—"}
-                    </Badge>
-                  </div>
+                <div className="space-y-1 sm:col-span-2">
+                  <Label className="text-xs font-semibold">Turnaround (Days)</Label>
                   <div className="relative">
                     <Input
                       type="number"
                       min={1}
                       value={form.roundtrip_days_est}
                       onChange={(e) => setForm({ ...form, roundtrip_days_est: e.target.value })}
-                      className="h-9 pr-14 font-semibold"
-                      placeholder="e.g. 4"
+                      className="h-9 pr-12 text-xs font-semibold"
+                      placeholder="4"
                     />
-                    <span className="absolute right-3 top-2.5 text-xs text-muted-foreground font-medium pointer-events-none">
+                    <span className="absolute right-2.5 top-2.5 text-[11px] text-muted-foreground pointer-events-none">
                       Days
                     </span>
                   </div>
-                  <div className="flex flex-wrap items-center gap-1 pt-0.5">
-                    {[1, 2, 4, 6, 9, 14].map((d) => (
-                      <button
-                        key={d}
-                        type="button"
-                        onClick={() => setForm({ ...form, roundtrip_days_est: String(d) })}
-                        className={cn(
-                          "text-[10px] px-2 py-0.5 rounded border transition-colors cursor-pointer",
-                          Number(form.roundtrip_days_est) === d
-                            ? "bg-primary/10 border-primary text-primary font-bold"
-                            : "bg-muted/40 border-border/70 text-muted-foreground hover:bg-muted hover:text-foreground"
-                        )}
-                      >
-                        {d} {d === 1 ? "Day" : "Days"}
-                      </button>
-                    ))}
-                  </div>
                 </div>
 
-                <div className="space-y-1.5">
-                  <Label className="text-xs font-semibold">Start Odometer (km)</Label>
-                  <Input
-                    type="number"
-                    min={0}
-                    value={form.start_odo}
-                    onChange={(e) => setForm({ ...form, start_odo: e.target.value })}
-                    placeholder="Current vehicle km"
-                    className="h-9 text-sm font-mono"
-                  />
-                </div>
-
-                <div className="space-y-1.5 sm:col-span-2">
-                  <Label className="text-xs">Route Notes &amp; Stopovers</Label>
-                  <Input
-                    value={form.route_notes}
-                    onChange={(e) => setForm({ ...form, route_notes: e.target.value })}
-                    placeholder="e.g. Transit via Morogoro, Mbeya, Tunduma; Offload at Lusaka client depot"
-                    className="h-9 text-sm"
-                  />
-                </div>
-
-                <div className="space-y-1.5 sm:col-span-2">
-                  <Label className="text-xs">Trip Purpose / Dispatch Notes</Label>
-                  <Input
-                    value={form.purpose}
-                    onChange={(e) => setForm({ ...form, purpose: e.target.value })}
-                    placeholder="e.g. Cross-border transit delivery"
-                    className="h-9 text-sm"
-                  />
-                </div>
-
-                <div className="sm:col-span-2 flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-border/60">
-                  <label className="flex items-center gap-2 text-xs font-medium cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={form.is_round_trip}
-                      onChange={(e) => setForm({ ...form, is_round_trip: e.target.checked })}
-                      className="rounded border-input text-primary h-4 w-4"
-                    />
-                    <span>Roundtrip (Vehicle returns to base depot)</span>
-                  </label>
-
-                  {isEditing ? (
-                    <div className="flex items-center gap-2">
-                      <Label className="text-xs text-muted-foreground">Trip Status:</Label>
-                      <Select
-                        value={form.status}
-                        onValueChange={(v: any) => setForm({ ...form, status: v })}
-                      >
-                        <SelectTrigger className="h-8 w-36 text-xs font-semibold">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="planned">Planned</SelectItem>
-                          <SelectItem value="in_progress">In Progress</SelectItem>
-                          <SelectItem value="completed">Completed</SelectItem>
-                          <SelectItem value="cancelled">Cancelled</SelectItem>
-                        </SelectContent>
-                      </Select>
-                    </div>
-                  ) : (
-                    <label className="flex items-center gap-2 text-xs font-semibold text-primary cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={form.start_now}
-                        onChange={(e) => setForm({ ...form, start_now: e.target.checked })}
-                        className="rounded border-input text-primary h-4 w-4"
-                      />
-                      <span>Start &amp; Dispatch immediately</span>
-                    </label>
-                  )}
-                </div>
-              </div>
-            </div>
-
-            {/* STEP 3: CLIENT ORDER & FREIGHT BILLING */}
-            <div className="rounded-2xl border border-primary/25 bg-primary/[0.03] p-4 sm:p-5 space-y-4 shadow-2xs">
-              <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-primary/15">
-                <div className="flex items-center gap-2.5">
-                  <span className="flex h-6 w-6 items-center justify-center rounded-full bg-primary text-primary-foreground text-xs font-bold">3</span>
-                  <div>
-                    <h3 className="text-sm font-bold text-foreground">Client Order &amp; Freight Billing</h3>
-                    <p className="text-[11px] text-muted-foreground">Used on the Official Waybill, Commercial Invoice, and Trip P&amp;L</p>
-                  </div>
-                </div>
-
-                {/* Dual Currency Switcher & FX Rate */}
-                <div className="flex items-center gap-2">
-                  <div className="flex rounded-md bg-muted p-0.5 text-xs border border-border">
-                    <button
-                      type="button"
-                      onClick={() => setCurrencyMode("USD")}
-                      className={`px-2.5 py-1 rounded text-xs font-semibold transition-colors cursor-pointer ${
-                        currencyMode === "USD"
-                          ? "bg-primary text-primary-foreground shadow-xs"
-                          : "text-muted-foreground hover:text-foreground"
-                      }`}
-                    >
-                      USD ($)
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setCurrencyMode("TZS")}
-                      className={`px-2.5 py-1 rounded text-xs font-semibold transition-colors cursor-pointer ${
-                        currencyMode === "TZS"
-                          ? "bg-primary text-primary-foreground shadow-xs"
-                          : "text-muted-foreground hover:text-foreground"
-                      }`}
-                    >
-                      TZS (Tsh)
-                    </button>
-                  </div>
-                  <div className="flex items-center gap-1 text-[11px] text-muted-foreground font-mono">
-                    <span>1 USD =</span>
-                    <input
-                      type="number"
-                      value={exchangeRate}
-                      onChange={(e) =>
-                        handleRateChange(Number(e.target.value) || DEFAULT_USD_TO_TZS_RATE)
-                      }
-                      className="w-16 h-7 px-1.5 text-xs font-mono rounded border border-input bg-background"
-                    />
-                  </div>
-                </div>
-              </div>
-
-              <div className="grid gap-3.5 sm:grid-cols-2">
-                <div className="space-y-1.5 sm:col-span-2">
-                  <Label className="text-xs font-semibold text-foreground">Client / Customer Name *</Label>
+                {/* Client Select */}
+                <div className="space-y-1 sm:col-span-6 pt-1 border-t border-border/60">
+                  <Label className="text-xs font-semibold">Client *</Label>
                   <CustomerSelect
                     value={form.client_name}
                     onChange={(name) => setForm((prev) => ({ ...prev, client_name: name }))}
                     organisation={organisation}
-                    placeholder="Select customer or type custom consignee..."
+                    placeholder="Select client or type custom name..."
                     onAutoFillCargo={(suggestedCargo, suggestedTerms) => {
                       setForm((prev) => ({
                         ...prev,
@@ -2697,153 +2455,204 @@ export function TripFormDialog({
                   />
                 </div>
 
-                <div className="space-y-1.5">
-                  <Label className="text-xs">Client Order / DO Number</Label>
+                <div className="space-y-1 sm:col-span-2">
+                  <Label className="text-xs">Order / DO No.</Label>
                   <Input
                     value={form.client_order_no}
                     onChange={(e) => setForm({ ...form, client_order_no: e.target.value })}
-                    placeholder="e.g. DO-9021-TZ / SO-4401"
-                    className="h-9 text-sm font-mono"
+                    placeholder="e.g. DO-9021"
+                    className="h-9 text-xs font-mono"
                   />
                 </div>
 
-                <div className="space-y-1.5">
-                  <Label className="text-xs">Cargo Specification</Label>
+                <div className="space-y-1 sm:col-span-2">
+                  <Label className="text-xs">Cargo</Label>
                   <Input
                     value={form.cargo_description}
                     onChange={(e) => setForm({ ...form, cargo_description: e.target.value })}
-                    placeholder="e.g. 40,000L Diesel / Copper Cathodes"
-                    className="h-9 text-sm"
+                    placeholder="e.g. Container / Diesel"
+                    className="h-9 text-xs"
                   />
                 </div>
 
-                <div className="space-y-1.5">
+                {/* Freight Price + Currency Toggle */}
+                <div className="space-y-1 sm:col-span-2">
                   <div className="flex items-center justify-between">
-                    <Label className="text-xs font-bold text-foreground">
-                      Agreed Freight Price ({currencyMode})
-                    </Label>
-                    <span className="text-[10px] text-muted-foreground font-mono">
-                      {form.client_billing_amount && Number(form.client_billing_amount) > 0
-                        ? currencyMode === "USD"
-                          ? `≈ ${Math.round(Number(form.client_billing_amount) * exchangeRate).toLocaleString()} TZS`
-                          : `≈ $${(Number(form.client_billing_amount) / exchangeRate).toFixed(2)} USD`
-                        : null}
-                    </span>
+                    <Label className="text-xs font-bold">Freight Price</Label>
+                    <div className="flex rounded bg-muted p-0.5 text-[10px]">
+                      <button
+                        type="button"
+                        onClick={() => setCurrencyMode("USD")}
+                        className={`px-1.5 py-0.5 rounded font-semibold cursor-pointer ${
+                          currencyMode === "USD" ? "bg-primary text-primary-foreground" : "text-muted-foreground"
+                        }`}
+                      >
+                        USD
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setCurrencyMode("TZS")}
+                        className={`px-1.5 py-0.5 rounded font-semibold cursor-pointer ${
+                          currencyMode === "TZS" ? "bg-primary text-primary-foreground" : "text-muted-foreground"
+                        }`}
+                      >
+                        TZS
+                      </button>
+                    </div>
                   </div>
-                  <div className="relative">
-                    <Input
-                      type="number"
-                      step="any"
-                      value={form.client_billing_amount}
-                      onChange={(e) => setForm({ ...form, client_billing_amount: e.target.value })}
-                      placeholder={currencyMode === "USD" ? "e.g. 2800" : "e.g. 7280000"}
-                      className="h-9 text-sm font-mono font-bold pr-14 bg-background"
-                    />
-                    <span className="absolute right-3 top-2.5 text-xs font-semibold text-muted-foreground pointer-events-none">
-                      {currencyMode}
-                    </span>
-                  </div>
-                </div>
-
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between text-xs text-muted-foreground">
-                    <span>VAT / Tax Rate</span>
-                    <span className="font-mono font-semibold">{form.tax_percent}%</span>
-                  </div>
-                  <div className="flex items-center gap-2 pt-0.5">
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant={form.tax_percent === "0" ? "default" : "outline"}
-                      className="h-9 text-xs flex-1"
-                      onClick={() => setForm({ ...form, tax_percent: "0" })}
-                    >
-                      0% Export
-                    </Button>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant={form.tax_percent === "18" ? "default" : "outline"}
-                      className="h-9 text-xs flex-1"
-                      onClick={() => setForm({ ...form, tax_percent: "18" })}
-                    >
-                      18% VAT
-                    </Button>
-                  </div>
-                </div>
-
-                <div className="space-y-1.5 sm:col-span-2">
-                  <PaymentTermsInput
-                    value={form.payment_terms}
-                    onChange={(val) => setForm({ ...form, payment_terms: val })}
+                  <Input
+                    type="number"
+                    step="any"
+                    value={form.client_billing_amount}
+                    onChange={(e) => setForm({ ...form, client_billing_amount: e.target.value })}
+                    placeholder={currencyMode === "USD" ? "e.g. 2800" : "e.g. 7200000"}
+                    className="h-9 text-xs font-mono font-bold"
                   />
                 </div>
+              </div>
 
-                {!isEditing && (
-                  <div className="sm:col-span-2 pt-1">
-                    <label className="flex items-start gap-2.5 cursor-pointer select-none rounded-lg p-2.5 bg-background/80 hover:bg-background transition-colors border border-border/60">
-                      <input
-                        type="checkbox"
-                        checked={form.create_invoice}
-                        onChange={(e) => setForm({ ...form, create_invoice: e.target.checked })}
-                        className="rounded border-input text-primary shrink-0 h-4 w-4 mt-0.5"
+              {/* Clean Expandable More Options */}
+              <div className="pt-1 border-t border-border/60">
+                <button
+                  type="button"
+                  onClick={() => setShowAdvanced((v) => !v)}
+                  className="text-[11px] font-semibold text-muted-foreground hover:text-primary flex items-center gap-1 cursor-pointer"
+                >
+                  <SlidersHorizontal className="h-3 w-3" />
+                  <span>{showAdvanced ? "Hide extra dispatch & billing options" : "More options (Odometer, VAT, Payment Terms, Route Notes)"}</span>
+                </button>
+
+                {showAdvanced && (
+                  <div className="grid gap-3 sm:grid-cols-3 pt-3">
+                    <div className="space-y-1">
+                      <Label className="text-xs">Start Odometer (km)</Label>
+                      <Input
+                        type="number"
+                        min={0}
+                        value={form.start_odo}
+                        onChange={(e) => setForm({ ...form, start_odo: e.target.value })}
+                        placeholder="Current km"
+                        className="h-8 text-xs font-mono"
                       />
-                      <div className="flex flex-col">
-                        <span className="text-xs font-semibold text-foreground flex items-center gap-1.5">
-                          <FileText className="h-3.5 w-3.5 text-primary" />
-                          Auto-generate Commercial Invoice in Finance
-                        </span>
-                        <span className="text-[11px] text-muted-foreground">
-                          Creates an Accounts Receivable invoice linked to this trip upon dispatch.
-                        </span>
+                    </div>
+
+                    <div className="space-y-1">
+                      <Label className="text-xs">VAT Rate</Label>
+                      <div className="flex gap-1.5">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant={form.tax_percent === "0" ? "default" : "outline"}
+                          className="h-8 text-xs flex-1"
+                          onClick={() => setForm({ ...form, tax_percent: "0" })}
+                        >
+                          0%
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant={form.tax_percent === "18" ? "default" : "outline"}
+                          className="h-8 text-xs flex-1"
+                          onClick={() => setForm({ ...form, tax_percent: "18" })}
+                        >
+                          18% VAT
+                        </Button>
                       </div>
-                    </label>
+                    </div>
+
+                    <div className="space-y-1">
+                      <Label className="text-xs">Exchange Rate (1 USD)</Label>
+                      <Input
+                        type="number"
+                        value={exchangeRate}
+                        onChange={(e) => handleRateChange(Number(e.target.value) || DEFAULT_USD_TO_TZS_RATE)}
+                        className="h-8 text-xs font-mono"
+                      />
+                    </div>
+
+                    <div className="space-y-1 sm:col-span-3">
+                      <PaymentTermsInput
+                        value={form.payment_terms}
+                        onChange={(val) => setForm({ ...form, payment_terms: val })}
+                      />
+                    </div>
+
+                    <div className="space-y-1 sm:col-span-2">
+                      <Label className="text-xs">Route Notes &amp; Checkpoints</Label>
+                      <Input
+                        value={form.route_notes}
+                        onChange={(e) => setForm({ ...form, route_notes: e.target.value })}
+                        placeholder="Via Tunduma, Kasumbalesa..."
+                        className="h-8 text-xs"
+                      />
+                    </div>
+
+                    {isEditing ? (
+                      <div className="space-y-1">
+                        <Label className="text-xs">Trip Status</Label>
+                        <Select value={form.status} onValueChange={(v: any) => setForm({ ...form, status: v })}>
+                          <SelectTrigger className="h-8 text-xs font-semibold">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="planned">Planned</SelectItem>
+                            <SelectItem value="in_progress">In Progress</SelectItem>
+                            <SelectItem value="completed">Completed</SelectItem>
+                            <SelectItem value="cancelled">Cancelled</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+                    ) : (
+                      <div className="flex items-end pb-1">
+                        <label className="flex items-center gap-2 text-xs cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={form.create_invoice}
+                            onChange={(e) => setForm({ ...form, create_invoice: e.target.checked })}
+                            className="rounded border-input text-primary h-3.5 w-3.5"
+                          />
+                          <span className="font-medium">Auto-create Invoice</span>
+                        </label>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
             </div>
 
-            {/* STEP 4: FINANCIAL / CORRIDOR EXPENSES & SAFARI FLOAT */}
-            <div className="rounded-2xl border border-border bg-card p-4 sm:p-5 space-y-4 shadow-2xs">
-              <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-border/70">
-                <div className="flex items-center gap-2.5">
-                  <span className="flex h-6 w-6 items-center justify-center rounded-full bg-primary text-primary-foreground text-xs font-bold">4</span>
-                  <div>
-                    <h3 className="text-sm font-bold text-foreground">Trip Expenses &amp; Driver Safari Float</h3>
-                    <p className="text-[11px] text-muted-foreground">
-                      Corridor tolls, border clearance, or additional Finance expenses (customs, demurrage, clearing, escort)
-                    </p>
-                  </div>
+            {/* SECTION 3: ROUTE EXPENSES (POSHO & TOLLS) + OPTIONAL SAFARI FLOAT */}
+            <div className="rounded-xl border border-border bg-card p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-muted-foreground">
+                  <Coins className="h-3.5 w-3.5 text-primary" />
+                  <span>3. Route Expenses (Posho &amp; Road Costs)</span>
                 </div>
                 <Button
                   type="button"
                   size="sm"
                   variant="outline"
                   onClick={() => addCustomExpenseRow()}
-                  className="h-8 text-xs gap-1.5 border-primary/30 text-primary hover:bg-primary/5 font-semibold"
+                  className="h-7 text-xs gap-1 border-primary/30 text-primary hover:bg-primary/5 font-semibold"
                 >
-                  <Plus className="h-3.5 w-3.5" /> Add Expense Line
+                  <Plus className="h-3 w-3" /> Add Expense
                 </Button>
               </div>
 
-              {/* Existing Saved DB Expenses (in Edit Mode) */}
+              {/* Existing Saved Expenses in Edit Mode */}
               {isEditing && existingDbExpenses.length > 0 && (
-                <div className="rounded-xl border border-border bg-muted/20 p-3 space-y-2">
+                <div className="rounded-lg border border-border bg-muted/20 p-2.5 space-y-1.5">
                   <div className="flex items-center justify-between text-xs">
                     <span className="font-semibold text-foreground">
-                      Already Logged Trip Expenses ({existingDbExpenses.length})
+                      Saved Expenses ({existingDbExpenses.length})
                     </span>
                     <span className="font-mono font-bold text-primary">
                       {formatMoney(Math.round(existingExpensesTzs))}
                     </span>
                   </div>
-                  <div className="max-h-36 overflow-y-auto space-y-1 divide-y divide-border/50 text-xs">
+                  <div className="max-h-28 overflow-y-auto space-y-1 divide-y divide-border/50 text-xs">
                     {existingDbExpenses.map((ex: any) => (
                       <div key={ex.id} className="pt-1 first:pt-0 flex items-center justify-between gap-2">
-                        <div className="truncate">
-                          <span className="font-medium text-foreground">{ex.title || ex.expense_type}</span>
-                          {ex.notes && <span className="text-[10px] text-muted-foreground ml-1.5">· {ex.notes}</span>}
-                        </div>
+                        <span className="truncate font-medium text-foreground">{ex.title || ex.expense_type}</span>
                         <span className="font-mono font-semibold shrink-0">
                           {String(ex.currency || "").toUpperCase() === "USD"
                             ? `$${Number(ex.amount || 0).toFixed(2)} USD`
@@ -2855,68 +2664,40 @@ export function TripFormDialog({
                 </div>
               )}
 
-              {/* Quick Finance Expense Presets */}
-              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                <span className="text-muted-foreground font-medium">Quick add:</span>
-                {[
-                  { label: "+ Customs / Border Clearance", title: "Customs & Border Clearance Fee", cat: "receipt" as const },
-                  { label: "+ Port / Demurrage", title: "Port Storage / Demurrage Charge", cat: "other" as const },
-                  { label: "+ Weighbridge / Toll", title: "Road Toll / Weighbridge Fee", cat: "toll" as const },
-                  { label: "+ Escort / Security", title: "Transit Escort & Security Fee", cat: "other" as const },
-                  { label: "+ Clearing Agent", title: "Clearing & Forwarding Agent Charge", cat: "receipt" as const },
-                ].map((q) => (
-                  <button
-                    key={q.label}
-                    type="button"
-                    onClick={() => addCustomExpenseRow(q.title, q.cat)}
-                    className="px-2 py-1 rounded-md border border-border bg-muted/30 hover:bg-primary/10 hover:border-primary/40 hover:text-primary transition-colors cursor-pointer font-medium"
-                  >
-                    {q.label}
-                  </button>
-                ))}
-              </div>
+              {/* Quick Finance / Ops Expense Pills */}
+              {(isEditing || isFinanceEditor) && (
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                  {[
+                    { label: "+ Customs / Border", title: "Customs & Border Clearance", cat: "receipt" as const },
+                    { label: "+ Demurrage / Port", title: "Port Storage / Demurrage", cat: "other" as const },
+                    { label: "+ Toll / Weighbridge", title: "Road Toll / Weighbridge", cat: "toll" as const },
+                    { label: "+ Clearing Agent", title: "Clearing & Forwarding Fee", cat: "receipt" as const },
+                  ].map((q) => (
+                    <button
+                      key={q.label}
+                      type="button"
+                      onClick={() => addCustomExpenseRow(q.title, q.cat)}
+                      className="px-2 py-0.5 rounded border border-border bg-muted/30 hover:bg-primary/10 hover:border-primary/40 hover:text-primary cursor-pointer font-medium"
+                    >
+                      {q.label}
+                    </button>
+                  ))}
+                </div>
+              )}
 
-              {/* Editable Expense Rows (Corridor + Custom / Finance lines) */}
-              {expenseItems.length > 0 && (
-                <div className="space-y-3">
-                  {countryStagesSummary.length > 1 && (
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                      {countryStagesSummary.map((stg) => (
-                        <div key={stg.stage} className="rounded-lg border border-border/80 bg-muted/30 p-2 text-[11px]">
-                          <div className="font-bold text-foreground truncate">{stg.stage} ({stg.count})</div>
-                          <div className="font-black text-primary font-mono text-xs">
-                            ${stg.totalUsd.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 1 })} USD
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  )}
+              {/* Route Posho & Corridor Expense Lines */}
+              {expenseItems.length > 0 ? (
+                <div className="max-h-52 overflow-y-auto space-y-1.5 pr-1 border border-border rounded-lg p-2 bg-muted/10 divide-y divide-border/40">
+                  {expenseItems.map((item) => {
+                    const isNativePoshoTzs = item.countryStage === "Driver Posho" && item.localCurrency === "TZS";
+                    const isNativePoshoUsd = item.countryStage === "Driver Posho" && item.localCurrency === "USD";
+                    const rowCurrency = isNativePoshoTzs ? "TZS" : isNativePoshoUsd ? "USD" : currencyMode;
 
-                  {selectedCorridor && !isEditing && (
-                    <div className="flex items-center justify-between text-[11px]">
-                      <div className="flex items-center gap-2">
-                        <button type="button" onClick={selectAllExpenses} className="text-primary hover:underline font-semibold cursor-pointer">
-                          Select All ({expenseItems.length})
-                        </button>
-                        <span>·</span>
-                        <button type="button" onClick={selectRequiredOnly} className="text-muted-foreground hover:underline cursor-pointer">
-                          Required Only ({expenseItems.filter((e) => e.isRequired).length})
-                        </button>
-                      </div>
-                      <span className="font-mono font-bold text-primary">
-                        {currencyMode === "USD"
-                          ? `$${totalNewUsd.toFixed(2)} USD`
-                          : `${Math.round(totalNewTzs).toLocaleString()} TZS`}
-                      </span>
-                    </div>
-                  )}
-
-                  <div className="max-h-60 overflow-y-auto space-y-2 pr-1 border border-border rounded-xl p-2.5 bg-muted/10 divide-y divide-border/40">
-                    {expenseItems.map((item) => (
+                    return (
                       <div
                         key={item.id}
-                        className={`pt-2 first:pt-0 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 text-xs ${
-                          item.selected ? "opacity-100" : "opacity-45"
+                        className={`pt-1.5 first:pt-0 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 text-xs ${
+                          item.selected ? "opacity-100" : "opacity-50"
                         }`}
                       >
                         <div className="flex items-center gap-2 min-w-0 flex-1">
@@ -2932,7 +2713,7 @@ export function TripFormDialog({
                                 value={item.title}
                                 onChange={(e) => updateExpenseTitle(item.id, e.target.value)}
                                 placeholder="Expense description..."
-                                className="h-7 text-xs flex-1 min-w-[140px]"
+                                className="h-7 text-xs flex-1 min-w-[130px]"
                               />
                               <select
                                 value={item.category}
@@ -2949,31 +2730,26 @@ export function TripFormDialog({
                               </select>
                             </div>
                           ) : (
-                            <div className="min-w-0">
-                              <div className="flex items-center gap-1.5 flex-wrap">
-                                <span className="font-semibold text-foreground truncate">{item.title}</span>
-                                {item.countryStage && (
-                                  <Badge variant="secondary" className="text-[9px] px-1 py-0 font-medium">
-                                    {item.countryStage}
-                                  </Badge>
-                                )}
-                                <Badge variant="outline" className="text-[9px] px-1 py-0 capitalize">
-                                  {item.category}
+                            <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+                              <span className="font-semibold text-foreground truncate">{item.title}</span>
+                              {item.countryStage === "Driver Posho" && (
+                                <Badge className="text-[9px] px-1.5 py-0 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30">
+                                  Route Posho
                                 </Badge>
-                              </div>
+                              )}
                             </div>
                           )}
                         </div>
 
                         <div className="flex items-center gap-1.5 shrink-0">
-                          <span className="font-mono text-[11px] text-muted-foreground">
-                            {currencyMode === "USD" ? "$" : "TZS"}
+                          <span className="font-mono text-[11px] text-muted-foreground font-semibold">
+                            {rowCurrency === "USD" ? "$" : "TZS"}
                           </span>
                           <input
                             type="number"
                             min={0}
-                            step={currencyMode === "USD" ? "0.01" : "100"}
-                            value={currencyMode === "USD" ? item.amountUsd : item.amountTzs}
+                            step={rowCurrency === "USD" ? "1" : "1000"}
+                            value={rowCurrency === "USD" ? item.amountUsd : item.amountTzs}
                             onChange={(e) => updateExpenseAmount(item.id, Number(e.target.value) || 0)}
                             className="w-24 h-7 text-xs font-mono font-semibold text-right px-1.5 rounded border border-input bg-background"
                           />
@@ -2982,25 +2758,29 @@ export function TripFormDialog({
                               type="button"
                               onClick={() => removeExpenseRow(item.id)}
                               className="p-1 text-muted-foreground hover:text-destructive cursor-pointer"
-                              title="Remove line"
+                              title="Remove"
                             >
                               <X className="h-3.5 w-3.5" />
                             </button>
                           )}
                         </div>
                       </div>
-                    ))}
-                  </div>
+                    );
+                  })}
                 </div>
+              ) : (
+                <p className="text-[11px] text-muted-foreground">
+                  Pick a Route Preset above to auto-load Driver Posho, or click <strong>Add Expense</strong> to enter costs.
+                </p>
               )}
 
-              {/* Optional Driver Safari Float */}
-              <div className="rounded-xl border border-amber-500/30 bg-amber-500/[0.04] p-3.5 space-y-3">
+              {/* Optional Safari Float (Extra Road Cash — NO Daily Rate Posho) */}
+              <div className="rounded-lg border border-amber-500/25 bg-amber-500/[0.04] p-3 space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
-                    <Wallet className="h-4 w-4 text-amber-600" />
-                    <span className="text-xs font-bold text-foreground">
-                      Driver Safari Float &amp; Posho (Road Cash Allowance)
+                    <Wallet className="h-3.5 w-3.5 text-amber-600" />
+                    <span className="text-xs font-semibold text-foreground">
+                      Optional Road Cash / Safari Float Advance
                     </span>
                   </div>
                   <label className="flex items-center gap-2 text-xs font-semibold cursor-pointer">
@@ -3010,29 +2790,29 @@ export function TripFormDialog({
                       onChange={(e) => setForm({ ...form, enable_safari_float: e.target.checked })}
                       className="rounded border-input text-primary h-4 w-4"
                     />
-                    <span>Include Safari Float</span>
+                    <span>Disburse Road Float</span>
                   </label>
                 </div>
 
                 {form.enable_safari_float && (
-                  <div className="grid gap-3 sm:grid-cols-2 pt-2 border-t border-border/60">
-                    <div className="space-y-1.5">
-                      <Label className="text-xs font-semibold">Dispatched Float Amount *</Label>
-                      <div className="flex gap-2">
+                  <div className="grid gap-2.5 sm:grid-cols-3 pt-2 border-t border-border/60">
+                    <div className="space-y-1">
+                      <Label className="text-[11px] font-semibold">Float Amount *</Label>
+                      <div className="flex gap-1.5">
                         <Input
                           type="number"
                           min={0}
                           step="any"
                           value={form.safari_float_amount}
                           onChange={(e) => setForm({ ...form, safari_float_amount: e.target.value })}
-                          placeholder={form.safari_float_currency === "USD" ? "e.g. 400" : "e.g. 800000"}
-                          className="h-9 text-sm font-mono font-bold flex-1 bg-background"
+                          placeholder={form.safari_float_currency === "USD" ? "e.g. 500" : "e.g. 1000000"}
+                          className="h-8 text-xs font-mono font-bold flex-1 bg-background"
                         />
                         <Select
                           value={form.safari_float_currency}
                           onValueChange={(v: "TZS" | "USD") => setForm({ ...form, safari_float_currency: v })}
                         >
-                          <SelectTrigger className="w-24 h-9 font-semibold bg-background"><SelectValue /></SelectTrigger>
+                          <SelectTrigger className="w-20 h-8 text-xs font-semibold bg-background"><SelectValue /></SelectTrigger>
                           <SelectContent>
                             <SelectItem value="TZS">TZS</SelectItem>
                             <SelectItem value="USD">USD</SelectItem>
@@ -3041,99 +2821,83 @@ export function TripFormDialog({
                       </div>
                     </div>
 
-                    <div className="space-y-1.5">
-                      <Label className="text-xs font-semibold">Disbursement Channel</Label>
+                    <div className="space-y-1">
+                      <Label className="text-[11px] font-semibold">Payment Channel</Label>
                       <Select
                         value={form.safari_float_method}
                         onValueChange={(v: any) => setForm({ ...form, safari_float_method: v })}
                       >
-                        <SelectTrigger className="h-9 text-sm bg-background"><SelectValue /></SelectTrigger>
+                        <SelectTrigger className="h-8 text-xs bg-background"><SelectValue /></SelectTrigger>
                         <SelectContent>
-                          <SelectItem value="mpesa">M-Pesa (Vodacom)</SelectItem>
-                          <SelectItem value="tigo_pesa">Tigo Pesa (Mixx by Yas)</SelectItem>
+                          <SelectItem value="mpesa">M-Pesa</SelectItem>
+                          <SelectItem value="tigo_pesa">Tigo Pesa</SelectItem>
                           <SelectItem value="airtel_money">Airtel Money</SelectItem>
                           <SelectItem value="cash">Cash in Hand</SelectItem>
-                          <SelectItem value="bank_transfer">Bank Transfer (NMB / CRDB)</SelectItem>
+                          <SelectItem value="bank_transfer">Bank Transfer</SelectItem>
                         </SelectContent>
                       </Select>
                     </div>
 
-                    <div className="space-y-1.5">
-                      <Label className="text-xs">Transaction Ref / M-Pesa Code</Label>
+                    <div className="space-y-1">
+                      <Label className="text-[11px]">Reference / Voucher #</Label>
                       <Input
                         value={form.safari_float_ref}
                         onChange={(e) => setForm({ ...form, safari_float_ref: e.target.value })}
-                        placeholder="e.g. QK84729101 or Cash Voucher #12"
-                        className="h-9 text-sm font-mono bg-background"
+                        placeholder="e.g. QK847291"
+                        className="h-8 text-xs font-mono bg-background"
                       />
-                    </div>
-
-                    <div className="space-y-1.5">
-                      <div className="flex items-center justify-between text-xs">
-                        <Label className="text-xs">Driver Posho (Days × Daily Rate)</Label>
-                      </div>
-                      <div className="grid grid-cols-2 gap-2">
-                        <Input
-                          type="number"
-                          min={1}
-                          value={form.safari_float_posho_days}
-                          onChange={(e) => setForm({ ...form, safari_float_posho_days: e.target.value })}
-                          placeholder="Days"
-                          className="h-9 text-xs bg-background"
-                        />
-                        <Input
-                          type="number"
-                          min={0}
-                          step={5000}
-                          value={form.safari_float_posho_daily_rate}
-                          onChange={(e) => setForm({ ...form, safari_float_posho_daily_rate: e.target.value })}
-                          placeholder="Rate / Day"
-                          className="h-9 text-xs font-mono bg-background"
-                        />
-                      </div>
                     </div>
                   </div>
                 )}
               </div>
             </div>
 
-            {/* Live Financial Preview Strip */}
-            {(previewBillingTzs > 0 || previewTotalCostsTzs > 0) && (
-              <div className="rounded-xl border border-primary/25 bg-primary/5 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+            {/* Sticky Bottom Live Summary & Actions */}
+            <div className="rounded-xl border border-border bg-muted/30 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-4 text-xs">
                 <div>
-                  <span className="text-[10px] uppercase font-bold text-muted-foreground block">Agreed Freight</span>
-                  <span className="font-mono font-bold text-emerald-700 dark:text-emerald-400 text-sm">
+                  <span className="text-[10px] uppercase font-semibold text-muted-foreground block">Freight</span>
+                  <span className="font-mono font-bold text-emerald-700 dark:text-emerald-400">
                     {formatMoney(previewBillingTzs)}
                   </span>
                 </div>
                 <div>
-                  <span className="text-[10px] uppercase font-bold text-muted-foreground block">Total Trip Costs</span>
-                  <span className="font-mono font-bold text-foreground text-sm">
+                  <span className="text-[10px] uppercase font-semibold text-muted-foreground block">Expenses</span>
+                  <span className="font-mono font-bold text-foreground">
                     {formatMoney(previewTotalCostsTzs)}
                   </span>
                 </div>
-                <div>
-                  <span className="text-[10px] uppercase font-bold text-muted-foreground block">Projected Margin</span>
-                  <span className={cn("font-mono font-bold text-sm", previewMarginTzs >= 0 ? "text-primary" : "text-rose-600")}>
-                    {formatMoney(previewMarginTzs)}
-                  </span>
-                </div>
+                {previewBillingTzs > 0 && (
+                  <div>
+                    <span className="text-[10px] uppercase font-semibold text-muted-foreground block">Est. Margin</span>
+                    <span className={cn("font-mono font-bold", previewMarginTzs >= 0 ? "text-primary" : "text-rose-600")}>
+                      {formatMoney(previewMarginTzs)}
+                    </span>
+                  </div>
+                )}
               </div>
-            )}
 
-            <DialogFooter className="pt-2 border-t border-border">
-              <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
-                Cancel
-              </Button>
-              <Button type="submit" disabled={submitting} className="gap-1.5">
-                {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
-                {isEditing
-                  ? "Save Trip Changes"
-                  : form.start_now
-                  ? "Start & Dispatch Trip"
-                  : "Save Planned Trip"}
-              </Button>
-            </DialogFooter>
+              <div className="flex flex-wrap items-center gap-2 ml-auto">
+                {!isEditing && (
+                  <label className="flex items-center gap-1.5 text-xs font-semibold text-primary cursor-pointer mr-1">
+                    <input
+                      type="checkbox"
+                      checked={form.start_now}
+                      onChange={(e) => setForm({ ...form, start_now: e.target.checked })}
+                      className="rounded border-input text-primary h-4 w-4"
+                    />
+                    <span>Dispatch now</span>
+                  </label>
+                )}
+                <Button type="button" variant="outline" size="sm" onClick={() => onOpenChange(false)}>
+                  Cancel
+                </Button>
+                <Button type="submit" size="sm" disabled={submitting} className="gap-1.5 font-semibold">
+                  {submitting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                  {isEditing ? "Save Changes" : form.start_now ? "Create & Dispatch" : "Save Planned Trip"}
+                </Button>
+              </div>
+            </div>
           </form>
         </DialogContent>
       </Dialog>
@@ -3164,6 +2928,7 @@ function CloseTripDialog({
   expensesSummary?: ExpenseSummary;
   onOpenSurrender?: (t: Trip) => void;
 }) {
+  const { user } = useAuth();
   const [submitting, setSubmitting] = useState(false);
   const [form, setForm] = useState<CloseTripForm>({ end_odo: "", fuel_used_l: "", cost: "" });
 
@@ -3182,20 +2947,22 @@ function CloseTripDialog({
     if (trip.start_odo != null && endOdo < trip.start_odo) return toast.error("End odometer must be at or greater than start reading");
 
     setSubmitting(true);
-    const fuelUsed = form.fuel_used_l === "" ? null : Number(form.fuel_used_l);
-    const cost = form.cost === "" ? null : Number(form.cost);
+    const addedFuelUsed = form.fuel_used_l === "" ? 0 : Number(form.fuel_used_l) || 0;
+    const addedCost = form.cost === "" ? 0 : Number(form.cost) || 0;
 
     let fuelLogId: string | null = null;
-    if (fuelUsed && fuelUsed > 0) {
+    if (addedFuelUsed > 0) {
       const { data: fl, error: flErr } = await supabase
         .from("fuel_logs")
         .insert({
           machine_id: trip.machine_id,
           recorded_at: new Date().toISOString().slice(0, 10),
           odometer: endOdo,
-          fuel_litres: fuelUsed,
-          fuel_cost: cost ?? 0,
-          notes: `Auto-logged from trip (${trip.origin || "Origin"} → ${trip.destination || "Destination"})`,
+          fuel_litres: addedFuelUsed,
+          fuel_cost: addedCost,
+          currency: "TZS",
+          notes: `[Trip: ${trip.origin || "Origin"} → ${trip.destination || "Destination"} #${trip.id.slice(0, 8)}] Logged on trip close`,
+          created_by: user?.id ?? null,
         })
         .select("id")
         .single();
@@ -3206,16 +2973,23 @@ function CloseTripDialog({
       fuelLogId = fl.id;
     }
 
+    const existingFuel = Number(trip.fuel_used_l || 0);
+    const existingCost = Number(trip.cost || 0);
+    const finalFuelUsed = existingFuel + addedFuelUsed > 0 ? existingFuel + addedFuelUsed : null;
+    const finalCost = existingCost + addedCost > 0 ? existingCost + addedCost : null;
+
+    const tripUpdate: Record<string, any> = {
+      status: "completed",
+      end_at: new Date().toISOString(),
+      end_odo: endOdo,
+      fuel_used_l: finalFuelUsed,
+      cost: finalCost,
+    };
+    if (fuelLogId) tripUpdate.fuel_log_id = fuelLogId;
+
     const { error } = await supabase
       .from("trips")
-      .update({
-        status: "completed",
-        end_at: new Date().toISOString(),
-        end_odo: endOdo,
-        fuel_used_l: fuelUsed,
-        cost,
-        fuel_log_id: fuelLogId,
-      })
+      .update(tripUpdate)
       .eq("id", trip.id);
 
     if (error) {
@@ -3637,10 +3411,13 @@ function TripDetailDialog({
                     )}
                   </div>
                   <div>
-                    <span className="text-muted-foreground block text-[11px]">Driver Posho:</span>
-                    <span className="font-medium text-foreground">
-                      {trip.safari_float.posho_days ? `${trip.safari_float.posho_days} days` : "—"}
-                      {trip.safari_float.daily_posho_rate ? ` @ ${formatMoney(trip.safari_float.daily_posho_rate)}/day` : ""}
+                    <span className="text-muted-foreground block text-[11px]">Route Driver Posho:</span>
+                    <span className="font-semibold text-emerald-700 dark:text-emerald-400">
+                      {trip.safari_float.posho_route_label ||
+                        getAllCorridors().find((c) => c.id === trip.corridor_id)?.driverPosho?.label ||
+                        (trip.safari_float.posho_amount
+                          ? formatMoney(trip.safari_float.posho_amount)
+                          : "Route Expense")}
                     </span>
                   </div>
                   <div>
@@ -3861,6 +3638,20 @@ export function SafariFloatSurrenderDialog({
   const [submitting, setSubmitting] = useState(false);
   const [printVoucherOpen, setPrintVoucherOpen] = useState(false);
 
+  const allCorridors = useMemo(() => getAllCorridors(), []);
+  const resolveDefaultCorridorId = (t: Trip): string => {
+    if (t.safari_float?.posho_corridor_id) return t.safari_float.posho_corridor_id;
+    if (t.corridor_id && allCorridors.some((c) => c.id === t.corridor_id)) return t.corridor_id;
+    const dest = String(t.destination || "").toLowerCase();
+    const orig = String(t.origin || "").toLowerCase();
+    const matched = allCorridors.find(
+      (c) =>
+        (dest && c.defaultDestination.toLowerCase().includes(dest)) ||
+        (orig && dest && c.name.toLowerCase().includes(orig) && c.name.toLowerCase().includes(dest))
+    );
+    return matched?.id || "none";
+  };
+
   // Dispatched Float info
   const [dispatchedAmount, setDispatchedAmount] = useState<string>(
     trip.safari_float?.dispatched_amount != null ? String(trip.safari_float.dispatched_amount) : "0"
@@ -3876,19 +3667,8 @@ export function SafariFloatSurrenderDialog({
   const [paymentRef, setPaymentRef] = useState<string>(
     trip.safari_float?.payment_ref || (trip.safari_float as any)?.reference_no || ""
   );
-  const [poshoDays, setPoshoDays] = useState<string>(
-    trip.safari_float?.posho_days != null
-      ? String(trip.safari_float.posho_days)
-      : (trip.safari_float as any)?.posho_amount != null
-      ? "1"
-      : "0"
-  );
-  const [dailyPoshoRate, setDailyPoshoRate] = useState<string>(
-    trip.safari_float?.daily_posho_rate != null
-      ? String(trip.safari_float.daily_posho_rate)
-      : (trip.safari_float as any)?.posho_amount != null
-      ? String((trip.safari_float as any).posho_amount)
-      : "35000"
+  const [selectedPoshoCorridorId, setSelectedPoshoCorridorId] = useState<string>(
+    resolveDefaultCorridorId(trip)
   );
   const [reconciliationNotes, setReconciliationNotes] = useState<string>(
     trip.safari_float?.reconciliation_notes || (trip.safari_float as any)?.notes || ""
@@ -3908,6 +3688,7 @@ export function SafariFloatSurrenderDialog({
   const [newNotes, setNewNotes] = useState("");
 
   const exchangeRate = trip.exchange_rate || 2600;
+  const selectedPoshoCorridor = allCorridors.find((c) => c.id === selectedPoshoCorridorId);
 
   // Sync state whenever trip changes
   useEffect(() => {
@@ -3920,20 +3701,7 @@ export function SafariFloatSurrenderDialog({
       setPaymentRef(
         trip.safari_float?.payment_ref || (trip.safari_float as any)?.reference_no || ""
       );
-      setPoshoDays(
-        trip.safari_float?.posho_days != null
-          ? String(trip.safari_float.posho_days)
-          : (trip.safari_float as any)?.posho_amount != null
-          ? "1"
-          : "0"
-      );
-      setDailyPoshoRate(
-        trip.safari_float?.daily_posho_rate != null
-          ? String(trip.safari_float.daily_posho_rate)
-          : (trip.safari_float as any)?.posho_amount != null
-          ? String((trip.safari_float as any).posho_amount)
-          : "35000"
-      );
+      setSelectedPoshoCorridorId(resolveDefaultCorridorId(trip));
       setReconciliationNotes(
         trip.safari_float?.reconciliation_notes || (trip.safari_float as any)?.notes || ""
       );
@@ -3941,7 +3709,7 @@ export function SafariFloatSurrenderDialog({
         trip.safari_float?.verified_receipts || (trip.safari_float as any)?.receipts || []
       );
     }
-  }, [trip]);
+  }, [trip, allCorridors]);
 
   // Conversion calculations
   const numDispatched = Number(dispatchedAmount) || 0;
@@ -4005,23 +3773,47 @@ export function SafariFloatSurrenderDialog({
   };
 
   const addPoshoReceipt = () => {
-    const days = Number(poshoDays) || 0;
-    const rate = Number(dailyPoshoRate) || 0;
-    const totalPosho = days * rate;
-    if (totalPosho <= 0) {
-      return toast.error("Posho days and daily allowance rate must be greater than zero");
+    if (!selectedPoshoCorridor?.driverPosho) {
+      return toast.error("Select a Route Posho preset first");
     }
-    quickAdd(
-      `Posho ya Dereva (${days} days @ ${formatMoney(rate)}/day)`,
-      "driver_allowance",
-      totalPosho,
-      "TZS"
-    );
+    const { tzs, usd, label } = selectedPoshoCorridor.driverPosho;
+    const nowIso = new Date().toISOString();
+    const added: SafariFloatReceipt[] = [];
+    if (tzs > 0) {
+      added.push({
+        id: "rec-" + Date.now() + "-tzs-" + Math.random().toString(36).slice(2, 5),
+        title: `Driver Posho (${selectedPoshoCorridor.name})`,
+        category: "driver_allowance",
+        amount: tzs,
+        currency: "TZS",
+        notes: `Fixed Route Posho: ${label}`,
+        created_at: nowIso,
+      });
+    }
+    if (usd && usd > 0) {
+      added.push({
+        id: "rec-" + Date.now() + "-usd-" + Math.random().toString(36).slice(2, 5),
+        title: `Driver Posho USD (${selectedPoshoCorridor.name})`,
+        category: "driver_allowance",
+        amount: usd,
+        currency: "USD",
+        notes: `Fixed Route Posho: ${label}`,
+        created_at: nowIso,
+      });
+    }
+    if (added.length === 0) return;
+    setReceipts((prev) => [...prev, ...added]);
+    toast.success(`Added Route Posho: ${label}`);
   };
 
   const handleSaveReconciliation = async (markSurrendered: boolean) => {
     setSubmitting(true);
     try {
+      const routePoshoTzs = selectedPoshoCorridor?.driverPosho
+        ? selectedPoshoCorridor.driverPosho.tzs +
+          Math.round((selectedPoshoCorridor.driverPosho.usd || 0) * exchangeRate)
+        : trip.safari_float?.posho_amount || 0;
+
       const updatedFloat: SafariFloatRecord = {
         dispatched_amount: numDispatched,
         currency,
@@ -4029,8 +3821,9 @@ export function SafariFloatSurrenderDialog({
         payment_method: paymentMethod,
         payment_ref: paymentRef.trim() || undefined,
         reference_no: paymentRef.trim() || undefined,
-        posho_days: Number(poshoDays) || 0,
-        daily_posho_rate: Number(dailyPoshoRate) || 0,
+        posho_amount: routePoshoTzs > 0 ? routePoshoTzs : undefined,
+        posho_route_label: selectedPoshoCorridor?.driverPosho?.label || trip.safari_float?.posho_route_label,
+        posho_corridor_id: selectedPoshoCorridor?.id || undefined,
         surrendered: markSurrendered,
         surrendered_at: markSurrendered
           ? trip.safari_float?.surrendered_at || new Date().toISOString()
@@ -4218,19 +4011,22 @@ export function SafariFloatSurrenderDialog({
               </div>
 
               <div className="space-y-1">
-                <Label className="text-[11px]">Posho / Allowance Days</Label>
-                <div className="flex items-center gap-1">
-                  <Input
-                    type="number"
-                    min="0"
-                    value={poshoDays}
-                    onChange={(e) => setPoshoDays(e.target.value)}
-                    className="w-16"
-                  />
-                  <span className="text-[11px] text-muted-foreground whitespace-nowrap">
-                    days @ {Number(dailyPoshoRate).toLocaleString()}
-                  </span>
-                </div>
+                <Label className="text-[11px]">Route Posho Model</Label>
+                <Select value={selectedPoshoCorridorId} onValueChange={setSelectedPoshoCorridorId}>
+                  <SelectTrigger className="text-xs">
+                    <SelectValue placeholder="Pick route..." />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="none">No preset route</SelectItem>
+                    {allCorridors
+                      .filter((c) => c.driverPosho)
+                      .map((c) => (
+                        <SelectItem key={c.id} value={c.id}>
+                          {c.name} ({c.driverPosho?.label})
+                        </SelectItem>
+                      ))}
+                  </SelectContent>
+                </Select>
               </div>
             </div>
           </div>
@@ -4294,18 +4090,20 @@ export function SafariFloatSurrenderDialog({
 
           {/* Section 3: Quick Add Common Road Expenses */}
           <div className="space-y-2">
-            <div className="flex items-center justify-between text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
               <span className="font-semibold text-muted-foreground uppercase tracking-wider">
-                Quick-Add Common Tanzania Highway Expenses
+                Quick-Add Route Posho &amp; Road Expenses
               </span>
-              {Number(poshoDays) > 0 && (
-                <button
+              {selectedPoshoCorridor?.driverPosho && (
+                <Button
                   type="button"
+                  size="sm"
+                  variant="outline"
                   onClick={addPoshoReceipt}
-                  className="text-primary hover:underline font-semibold flex items-center gap-1"
+                  className="h-7 text-xs gap-1 border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20 font-semibold"
                 >
-                  <Plus className="h-3 w-3" /> Add Driver Posho ({formatMoney((Number(poshoDays) || 0) * (Number(dailyPoshoRate) || 0))})
-                </button>
+                  <Plus className="h-3 w-3" /> Add Route Posho ({selectedPoshoCorridor.driverPosho.label})
+                </Button>
               )}
             </div>
             <div className="flex flex-wrap gap-2 text-xs">
@@ -4651,6 +4449,11 @@ export function SafariFloatSurrenderDialog({
                   <div className="text-slate-600 mt-0.5 font-mono">
                     Dispatched Float: <strong>{formatMoney(dispatchedTzs)}</strong>
                   </div>
+                  {selectedPoshoCorridor?.driverPosho && (
+                    <div className="text-emerald-700 mt-0.5 font-semibold">
+                      Route Posho: {selectedPoshoCorridor.driverPosho.label}
+                    </div>
+                  )}
                 </div>
               </div>
 
