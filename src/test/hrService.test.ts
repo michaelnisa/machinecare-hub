@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach } from "vitest";
 import {
   hrService,
+  EMPLOYMENT_TYPE_LABELS,
   HrEmployee,
   LeaveBalanceRecord,
   LeaveApplication,
@@ -618,9 +619,13 @@ describe("HR Department Service & Driver Registration Tests", () => {
       expect(stored?.operations_manager_review?.signature).toBe("J. Kibwana");
     });
 
-    it("supports renew_contract employment type and formats employment types cleanly", () => {
+    it("supports three_year_contract and renew_contract employment types and removes Fixed Contract", () => {
+      expect(hrService.formatEmploymentType("three_year_contract")).toBe("3 Year Contract");
+      expect(hrService.formatEmploymentType("contract")).toBe("3 Year Contract");
       expect(hrService.formatEmploymentType("renew_contract")).toBe("Renew Contract");
       expect(hrService.formatEmploymentType("permanent")).toBe("Permanent Appointment");
+      expect(Object.values(EMPLOYMENT_TYPE_LABELS)).not.toContain("Fixed Contract");
+      expect(Object.values(EMPLOYMENT_TYPE_LABELS)).toContain("3 Year Contract");
 
       const renewedEmp: HrEmployee = {
         id: "emp-renew-1",
@@ -646,9 +651,19 @@ describe("HR Department Service & Driver Registration Tests", () => {
         created_at: new Date().toISOString(),
       };
 
+      const threeYearEmp: HrEmployee = {
+        ...renewedEmp,
+        id: "emp-3yr-1",
+        employee_id: "EMP-902",
+        full_name: "Neema Joseph",
+        employment_type: "three_year_contract",
+      };
+
       hrService.saveEmployee(logistixOrgId, renewedEmp);
-      const saved = hrService.getEmployees(logistixOrgId).find((e) => e.id === "emp-renew-1");
-      expect(saved?.employment_type).toBe("renew_contract");
+      hrService.saveEmployee(logistixOrgId, threeYearEmp);
+      const list = hrService.getEmployees(logistixOrgId);
+      expect(list.find((e) => e.id === "emp-renew-1")?.employment_type).toBe("renew_contract");
+      expect(list.find((e) => e.id === "emp-3yr-1")?.employment_type).toBe("three_year_contract");
     });
   });
 });

@@ -20,20 +20,28 @@ export interface NextOfKinInfo {
   photo_url?: string;
 }
 
-export type EmploymentType = "permanent" | "probation" | "contract" | "renew_contract" | "casual";
+export type EmploymentType = "permanent" | "probation" | "three_year_contract" | "renew_contract" | "casual";
 
 export const EMPLOYMENT_TYPE_LABELS: Record<EmploymentType, string> = {
   permanent: "Permanent Appointment",
   probation: "Probation (3 Months)",
-  contract: "Fixed Contract",
+  three_year_contract: "3 Year Contract",
   renew_contract: "Renew Contract",
   casual: "Casual / Daily",
 };
 
+export function normalizeEmploymentType(type?: string | null): EmploymentType {
+  const key = String(type || "permanent").toLowerCase().trim();
+  if (key === "contract" || key === "fixed_contract" || key === "3_year_contract" || key === "three_year_contract") {
+    return "three_year_contract";
+  }
+  if (key in EMPLOYMENT_TYPE_LABELS) return key as EmploymentType;
+  return "permanent";
+}
+
 export function formatEmploymentType(type?: string | null): string {
-  const key = String(type || "permanent").toLowerCase().trim() as EmploymentType;
-  if (key in EMPLOYMENT_TYPE_LABELS) return EMPLOYMENT_TYPE_LABELS[key];
-  return String(type || "Permanent").replace(/_/g, " ");
+  const normalized = normalizeEmploymentType(type);
+  return EMPLOYMENT_TYPE_LABELS[normalized];
 }
 
 export interface HrEmployee {

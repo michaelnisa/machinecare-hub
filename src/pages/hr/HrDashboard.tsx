@@ -17,6 +17,7 @@ import {
   getStaffLoans,
   saveStaffLoan,
   formatEmploymentType,
+  normalizeEmploymentType,
   type EmploymentType,
   type HrEmployee,
   type LeaveBalanceRecord,
@@ -24,6 +25,15 @@ import {
   type ProbationEvaluation,
   type StaffLoanRecord,
 } from "@/services/hrService";
+import {
+  SAFE_DRIVER_COLUMNS,
+  parseDriver,
+  normalizeTrakzeeDriverKey,
+} from "@/lib/fleet-metadata";
+import {
+  getExcludedTrakzeeDrivers,
+  isDeletedDriverRecord,
+} from "@/services/trakzeeService";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -138,6 +148,7 @@ export default function HrDashboard() {
 
   // Data states (Staff & Employees register excludes fleet drivers, who have dedicated Driver Management)
   const [employees, setEmployees] = useState<HrEmployee[]>([]);
+  const [driverCount, setDriverCount] = useState<number>(0);
   const [leaveBalances, setLeaveBalances] = useState<LeaveBalanceRecord[]>([]);
   const [leaveApplications, setLeaveApplications] = useState<LeaveApplication[]>([]);
   const [probations, setProbations] = useState<ProbationEvaluation[]>([]);
@@ -300,21 +311,73 @@ export default function HrDashboard() {
     setLoans(getStaffLoans(orgId));
   };
 
+  const loadDriverCount = async (targetOrgId: string) => {
+    if (!targetOrgId) {
+      setDriverCount(0);
+      return;
+    }
+    try {
+      const [excludedSet, { data: driverRows }] = await Promise.all([
+        getExcludedTrakzeeDrivers(targetOrgId),
+        supabase
+          .from("drivers")
+          .select(SAFE_DRIVER_COLUMNS)
+          .eq("organisation_id", targetOrgId),
+      ]);
+      const visibleRows = (driverRows ?? []).filter((raw) => {
+        if (isDeletedDriverRecord(raw)) {
+          const nk = normalizeTrakzeeDriverKey(raw.full_name);
+          if (nk) excludedSet.add(nk);
+          return false;
+        }
+        return true;
+      });
+      const parsed = visibleRows.map((raw, idx) => parseDriver(raw, idx));
+      const seenKeys = new Set<string>();
+      let count = 0;
+      for (const d of parsed) {
+        const normKey = normalizeTrakzeeDriverKey(d.full_name);
+        const trakzeeKey = normalizeTrakzeeDriverKey(d.trakzee_driver_key);
+        const isAutoTelematics = d.source === "trakzee_telematics" && !d.manually_edited;
+        if (isAutoTelematics && (excludedSet.has(normKey) || (trakzeeKey && excludedSet.has(trakzeeKey)))) {
+          continue;
+        }
+        const alreadyTracked =
+          (normKey && seenKeys.has(normKey)) || (trakzeeKey && seenKeys.has(trakzeeKey));
+        if (!alreadyTracked) {
+          count += 1;
+          if (normKey) seenKeys.add(normKey);
+          if (trakzeeKey) seenKeys.add(trakzeeKey);
+        }
+      }
+      setDriverCount(count);
+    } catch {
+      // Non-fatal if drivers count fails transiently
+    }
+  };
+
   useEffect(() => {
     let cancelled = false;
     if (isLogistixwareAccount(organisation) || (orgId && orgId.toLowerCase().includes("logistix"))) {
       purgeLogistixwareMockData(orgId);
     }
     loadData();
+    if (orgId) {
+      void loadDriverCount(orgId);
+    }
 
     if (orgId) {
       void syncHrDataFromCloud(orgId).then(() => {
         if (!cancelled) loadData();
       });
     }
-    const handleHrSync = () => loadData();
+    const handleHrSync = () => {
+      loadData();
+      if (orgId) void loadDriverCount(orgId);
+    };
     const handleWindowFocus = () => {
       if (orgId) {
+        void loadDriverCount(orgId);
         void syncHrDataFromCloud(orgId).then(() => {
           if (!cancelled) loadData();
         });
@@ -342,6 +405,18 @@ export default function HrDashboard() {
               void syncHrDataFromCloud(orgId).then(() => {
                 if (!cancelled) loadData();
               });
+            },
+          )
+          .on(
+            "postgres_changes",
+            {
+              event: "*",
+              schema: "public",
+              table: "drivers",
+              filter: `organisation_id=eq.${orgId}`,
+            },
+            () => {
+              if (!cancelled) void loadDriverCount(orgId);
             },
           )
           .subscribe();
@@ -424,7 +499,7 @@ export default function HrDashboard() {
       full_name: emp.full_name,
       department: emp.department,
       designation: emp.designation,
-      employment_type: emp.employment_type,
+      employment_type: normalizeEmploymentType(emp.employment_type),
       location: emp.location || "Dar-es-salaam",
       phone: emp.phone,
       email: emp.email || "",
@@ -925,7 +1000,9 @@ export default function HrDashboard() {
         String(e.phone || "").includes(search);
       const matchDept = deptFilter === "all" || e.department === deptFilter;
       const matchStatus = statusFilter === "all" || e.status === statusFilter;
-      const matchType = employmentTypeFilter === "all" || e.employment_type === employmentTypeFilter;
+      const matchType =
+        employmentTypeFilter === "all" ||
+        normalizeEmploymentType(e.employment_type) === employmentTypeFilter;
       return matchSearch && matchDept && matchStatus && matchType;
     });
   }, [employees, search, deptFilter, statusFilter, employmentTypeFilter]);
@@ -1096,14 +1173,14 @@ export default function HrDashboard() {
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
         <div className="rounded-xl border bg-card p-4 shadow-sm hover:border-primary/30 hover:shadow-xs transition-all">
           <div className="flex items-center justify-between text-muted-foreground">
-            <span className="text-xs font-medium">Total Staff Register</span>
+            <span className="text-xs font-medium">Total Staff Registered</span>
             <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-primary/10 text-primary">
               <Users className="h-3.5 w-3.5" />
             </div>
           </div>
-          <div className="mt-2 text-2xl font-bold text-foreground">{employees.length}</div>
+          <div className="mt-2 text-2xl font-bold text-foreground">{employees.length + driverCount}</div>
           <p className="text-[11px] text-muted-foreground mt-0.5">
-            Permanent &amp; contract staff (drivers in Driver Mgmt)
+            {employees.length} staff + {driverCount} drivers
           </p>
         </div>
 
@@ -1115,9 +1192,11 @@ export default function HrDashboard() {
             </div>
           </div>
           <div className="mt-2 text-2xl font-bold text-foreground">
-            {employees.filter((e) => e.employment_type === "permanent" || e.status === "active").length}
+            {employees.length}
           </div>
-          <p className="text-[11px] text-muted-foreground mt-0.5">Confirmed appointments</p>
+          <p className="text-[11px] text-muted-foreground mt-0.5">
+            Registered staff without drivers
+          </p>
         </div>
 
         <div className="rounded-xl border bg-card p-4 shadow-sm hover:border-blue-500/30 hover:shadow-xs transition-all">
@@ -1548,7 +1627,7 @@ export default function HrDashboard() {
                   <SelectItem value="all">All Contract Types</SelectItem>
                   <SelectItem value="permanent">Permanent</SelectItem>
                   <SelectItem value="probation">Probation</SelectItem>
-                  <SelectItem value="contract">Fixed Contract</SelectItem>
+                  <SelectItem value="three_year_contract">3 Year Contract</SelectItem>
                   <SelectItem value="renew_contract">Renew Contract</SelectItem>
                   <SelectItem value="casual">Casual / Daily</SelectItem>
                 </SelectContent>
@@ -1660,6 +1739,8 @@ export default function HrDashboard() {
                                 className={
                                   emp.employment_type === "renew_contract"
                                     ? "inline-flex items-center text-[10px] font-semibold text-amber-700 dark:text-amber-300 bg-amber-500/15 px-1.5 py-0.2 rounded"
+                                    : normalizeEmploymentType(emp.employment_type) === "three_year_contract"
+                                    ? "inline-flex items-center text-[10px] font-semibold text-blue-700 dark:text-blue-300 bg-blue-500/15 px-1.5 py-0.2 rounded"
                                     : "inline-flex items-center text-[10px] font-medium text-muted-foreground bg-muted px-1.5 py-0.2 rounded"
                                 }
                               >
@@ -2461,7 +2542,7 @@ export default function HrDashboard() {
                   <SelectContent>
                     <SelectItem value="permanent">Permanent Appointment</SelectItem>
                     <SelectItem value="probation">Probation (3 Months)</SelectItem>
-                    <SelectItem value="contract">Fixed Contract</SelectItem>
+                    <SelectItem value="three_year_contract">3 Year Contract</SelectItem>
                     <SelectItem value="renew_contract">Renew Contract</SelectItem>
                     <SelectItem value="casual">Casual / Daily</SelectItem>
                   </SelectContent>
