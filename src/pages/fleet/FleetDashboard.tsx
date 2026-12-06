@@ -920,8 +920,14 @@ export default function FleetDashboard() {
                 </Button>
               )}
               <Button size="sm" variant="outline" asChild className="text-xs gap-1.5">
-                <Link to="/fleet/fuel-requisition?tab=approvals">
-                  Open Fuel Requisition Dept <ArrowUpRight className="h-3.5 w-3.5" />
+                <Link
+                  to={
+                    pendingFuelReqs.length > 0
+                      ? "/fleet/fuel-requisition?stage=pending_approval"
+                      : "/fleet/fuel-requisition?stage=pending_allocation"
+                  }
+                >
+                  Open Fuel Requisition <ArrowUpRight className="h-3.5 w-3.5" />
                 </Link>
               </Button>
             </div>

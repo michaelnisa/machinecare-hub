@@ -480,11 +480,8 @@ export function Sidebar() {
         id: "dept-fuel-requisition",
         label: "Fuel Requisition",
         items: [
-          { to: "/fleet/fuel-requisition", label: "Fuel Requisitions", icon: Fuel },
-          { to: "/fleet/fuel-requisition?tab=approvals", label: "Fuel Approvals", icon: ShieldCheck },
-          { to: "/fleet/fuel-requisition?tab=issue", label: "Authorized Fuel Orders", icon: FileText },
-          { to: "/fleet/fuel-requisition?tab=pending-allocation", label: "Pending Trip Allocation", icon: Route },
-          { to: "/fleet/fuel-requisition?tab=accounts", label: "Truck & Trip Fuel Accounts", icon: BarChart3 },
+          { to: "/fleet/fuel-requisition", label: "Fuel Requisition", icon: Fuel },
+          { to: "/fleet/fuel-accounts", label: "Truck & Trip Fuel Accounts", icon: BarChart3 },
         ],
       },
       {
@@ -731,12 +728,8 @@ export function Sidebar() {
         id: "fuel-req-dept",
         label: "Fuel Requisition",
         items: [
-          { to: "/fleet/fuel-requisition", label: "Fuel Requisitions", icon: Fuel },
-          { to: "/fleet/fuel-requisition?tab=approvals", label: "Fuel Approvals", icon: ShieldCheck },
-          { to: "/fleet/fuel-requisition?tab=issue", label: "Authorized Fuel Orders", icon: FileText },
-          { to: "/fleet/fuel-requisition?tab=pending-allocation", label: "Pending Trip Allocation", icon: Route },
-          { to: "/fleet/fuel-requisition?tab=accounts", label: "Truck & Trip Fuel Accounts", icon: BarChart3 },
-          { to: "/fleet/fuel-requisition?tab=audit", label: "Fuel Audit Trail", icon: History },
+          { to: "/fleet/fuel-requisition", label: "Fuel Requisition", icon: Fuel },
+          { to: "/fleet/fuel-accounts", label: "Truck & Trip Fuel Accounts", icon: BarChart3 },
         ],
       },
       {
@@ -792,10 +785,8 @@ export function Sidebar() {
               id: "fm-fuel-requisition",
               label: "Fuel Requisition",
               items: [
-                { to: "/fleet/fuel-requisition", label: "Fuel Requisitions", icon: Fuel },
-                { to: "/fleet/fuel-requisition?tab=approvals", label: "Fuel Approvals", icon: ShieldCheck },
-                { to: "/fleet/fuel-requisition?tab=pending-allocation", label: "Pending Trip Allocation", icon: Route },
-                { to: "/fleet/fuel-requisition?tab=accounts", label: "Truck & Trip Fuel Accounts", icon: BarChart3 },
+                { to: "/fleet/fuel-requisition", label: "Fuel Requisition", icon: Fuel },
+                { to: "/fleet/fuel-accounts", label: "Truck & Trip Fuel Accounts", icon: BarChart3 },
               ],
             },
           ]
@@ -955,7 +946,10 @@ export function Sidebar() {
           { to: "/finance/expenses", label: "Expense Vouchers", icon: Receipt },
           { to: "/finance/fuel", label: "Fuel Reconciliation", icon: Fuel },
           ...(isEnterpriseOrg
-            ? [{ to: "/fleet/fuel-requisition", label: "Fuel Requisition Dept", icon: ShieldCheck }]
+            ? [
+                { to: "/fleet/fuel-requisition", label: "Fuel Requisition", icon: ShieldCheck },
+                { to: "/fleet/fuel-accounts", label: "Truck & Trip Fuel Accounts", icon: BarChart3 },
+              ]
             : []),
           { to: "/finance/trips", label: "Trip Revenue & Costs", icon: Route },
           { to: "/fleet/trips", label: "Trips & Dispatch (Edit Costs)", icon: Truck },
@@ -1695,14 +1689,18 @@ export function Sidebar() {
               {open && (
                 <div className="space-y-0.5 pb-1">
                   {g.items.map(({ to, label, icon: Icon }) => {
+                    const totalFuelActionCount =
+                      fuelBadgeCounts.pendingApproval + fuelBadgeCounts.pendingAllocation;
                     const liveBadgeCount =
-                      to === "/fleet/fuel-requisition?tab=approvals" || to === "/fleet/approvals"
+                      to === "/fleet/approvals"
                         ? fuelBadgeCounts.pendingApproval
-                        : to === "/fleet/fuel-requisition?tab=pending-allocation"
-                        ? fuelBadgeCounts.pendingAllocation
+                        : to === "/fleet/fuel-requisition"
+                        ? totalFuelActionCount
                         : 0;
                     const badgeTone =
-                      to === "/fleet/fuel-requisition?tab=pending-allocation"
+                      to === "/fleet/fuel-requisition" &&
+                      fuelBadgeCounts.pendingApproval === 0 &&
+                      fuelBadgeCounts.pendingAllocation > 0
                         ? "bg-sky-600 text-white"
                         : "bg-amber-600 text-white";
 

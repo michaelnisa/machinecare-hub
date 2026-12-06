@@ -24,7 +24,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { PageLoader, EmptyState } from "@/components/PageLoader";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { SearchableVehicleSelect } from "@/components/fleet/SearchableVehicleSelect";
@@ -40,7 +39,6 @@ import {
   type FleetDriver,
 } from "@/lib/fleet-metadata";
 import { convertToTzs } from "@/services/crossBorderCorridors";
-import { getOrganisationFuelLedger } from "@/services/financeService";
 import {
   FUEL_TYPES,
   FUEL_CURRENCIES,
@@ -65,7 +63,6 @@ import {
   canCloseRequisition,
   isTripEligibleForAllocation,
   formatTripDisplayRef,
-  buildUnifiedFuelAccountViews,
   type FuelRequisitionRecord,
   type FuelRequisitionStatus,
   type FuelRequisitionActor,
@@ -97,8 +94,6 @@ import {
   Eye,
   RefreshCw,
   AlertTriangle,
-  Building2,
-  User,
   CheckCheck,
   Sparkles,
 } from "lucide-react";
@@ -211,25 +206,14 @@ export default function FuelRequisition() {
     [user?.id, user?.email, profile?.full_name, role]
   );
 
-  const validTabs = ["requisitions", "approvals", "issue", "pending-allocation", "accounts", "audit"];
-  const initialTab = searchParams.get("tab") || "requisitions";
-  const [activeTab, setActiveTab] = useState<string>(
-    validTabs.includes(initialTab) ? initialTab : "requisitions"
-  );
-
-  useEffect(() => {
-    const qTab = searchParams.get("tab") || "requisitions";
-    if (validTabs.includes(qTab) && qTab !== activeTab) {
-      setActiveTab(qTab);
-    }
-  }, [searchParams]);
-
-  const handleTabChange = (next: string) => {
-    setActiveTab(next);
-    const params = new URLSearchParams(searchParams);
-    if (next === "requisitions") params.delete("tab");
-    else params.set("tab", next);
-    setSearchParams(params, { replace: true });
+  const resolveInitialStage = (): string => {
+    const stageParam = searchParams.get("stage");
+    if (stageParam) return stageParam;
+    const legacyTab = searchParams.get("tab");
+    if (legacyTab === "approvals") return "pending_approval";
+    if (legacyTab === "issue") return "approved";
+    if (legacyTab === "pending-allocation") return "pending_allocation";
+    return "all";
   };
 
   // Core data state
@@ -239,12 +223,25 @@ export default function FuelRequisition() {
   const [machines, setMachines] = useState<FleetVehicle[]>([]);
   const [drivers, setDrivers] = useState<FleetDriver[]>([]);
   const [trips, setTrips] = useState<any[]>([]);
-  const [fuelLogs, setFuelLogs] = useState<any[]>([]);
 
-  // Filters
+  // Filters (All workflow stages unified on one page)
   const [search, setSearch] = useState("");
-  const [statusFilter, setStatusFilter] = useState<string>("all");
-  const [accountViewMode, setAccountViewMode] = useState<"truck" | "trip">("truck");
+  const [statusFilter, setStatusFilter] = useState<string>(resolveInitialStage);
+
+  useEffect(() => {
+    const next = resolveInitialStage();
+    setStatusFilter(next);
+  }, [searchParams]);
+
+  const handleStageSelect = (nextStage: string) => {
+    const resolved = statusFilter === nextStage && nextStage !== "all" ? "all" : nextStage;
+    setStatusFilter(resolved);
+    const params = new URLSearchParams(searchParams);
+    params.delete("tab");
+    if (resolved === "all") params.delete("stage");
+    else params.set("stage", resolved);
+    setSearchParams(params, { replace: true });
+  };
 
   // Modals
   const [formOpen, setFormOpen] = useState(false);
@@ -289,7 +286,7 @@ export default function FuelRequisition() {
     else setRefreshing(true);
 
     try {
-      const [reqs, { data: machRows }, { data: drvRows }, { data: tripRows }, ledger] =
+      const [reqs, { data: machRows }, { data: drvRows }, { data: tripRows }] =
         await Promise.all([
           listFuelRequisitions(activeOrgId),
           supabase
@@ -308,14 +305,12 @@ export default function FuelRequisition() {
             .eq("organisation_id", activeOrgId)
             .order("created_at", { ascending: false })
             .limit(400),
-          getOrganisationFuelLedger(activeOrgId),
         ]);
 
       setRequisitions(reqs);
       setMachines((machRows || []).map(parseMachine));
       setDrivers((drvRows || []).map(parseDriver));
       setTrips(tripRows || []);
-      setFuelLogs(ledger.logs || []);
     } catch (err: any) {
       console.error("Fuel Requisition load error:", err);
       toast.error(err?.message || "Failed to load Fuel Requisition records");
@@ -401,7 +396,14 @@ export default function FuelRequisition() {
 
   const filteredRequisitions = useMemo(() => {
     return requisitions.filter((r) => {
-      if (statusFilter !== "all" && r.status !== statusFilter) return false;
+      if (statusFilter === "confirmed") {
+        if (!r.fuel_log_id) return false;
+      } else if (statusFilter === "draft_returned") {
+        if (r.status !== "draft" && r.status !== "returned") return false;
+      } else if (statusFilter !== "all" && r.status !== statusFilter) {
+        return false;
+      }
+
       if (search.trim()) {
         const q = search.toLowerCase();
         const hay = [
@@ -424,71 +426,6 @@ export default function FuelRequisition() {
       return true;
     });
   }, [requisitions, statusFilter, search]);
-
-  const pendingApprovalList = useMemo(
-    () => requisitions.filter((r) => r.status === "pending_approval"),
-    [requisitions]
-  );
-
-  const returnedOrRejectedList = useMemo(
-    () => requisitions.filter((r) => r.status === "returned" || r.status === "rejected"),
-    [requisitions]
-  );
-
-  const approvedReadyList = useMemo(
-    () => requisitions.filter((r) => r.status === "approved"),
-    [requisitions]
-  );
-
-  const pendingAllocationList = useMemo(
-    () => requisitions.filter((r) => r.status === "pending_allocation"),
-    [requisitions]
-  );
-
-  const { truckAccounts, tripAccounts } = useMemo(
-    () =>
-      buildUnifiedFuelAccountViews({
-        machines,
-        trips,
-        fuelLogs,
-        requisitions,
-      }),
-    [machines, trips, fuelLogs, requisitions]
-  );
-
-  const allAuditEvents = useMemo(() => {
-    const items: Array<{
-      id: string;
-      requisition_number: string;
-      truck_registration: string;
-      transaction_id: string | null;
-      action: string;
-      label: string;
-      actor_name: string;
-      actor_role?: string | null;
-      to_status: FuelRequisitionStatus;
-      note?: string | null;
-      timestamp: string;
-    }> = [];
-    requisitions.forEach((r) => {
-      (r.audit_trail || []).forEach((ev) => {
-        items.push({
-          id: `${r.id}_${ev.id}`,
-          requisition_number: r.requisition_number,
-          truck_registration: r.truck_registration,
-          transaction_id: r.transaction_id,
-          action: ev.action,
-          label: ev.label,
-          actor_name: ev.actor_name,
-          actor_role: ev.actor_role,
-          to_status: ev.to_status,
-          note: ev.note,
-          timestamp: ev.timestamp,
-        });
-      });
-    });
-    return items.sort((a, b) => b.timestamp.localeCompare(a.timestamp));
-  }, [requisitions]);
 
   // Trips available for the selected truck in the Create/Edit form
   const formTruckTrips = useMemo(() => {
@@ -894,9 +831,15 @@ export default function FuelRequisition() {
             Refresh
           </Button>
           <Button variant="outline" size="sm" asChild className="gap-1.5">
+            <Link to="/fleet/fuel-accounts">
+              <BarChart3 className="h-3.5 w-3.5 text-primary" />
+              Truck &amp; Trip Accounts
+            </Link>
+          </Button>
+          <Button variant="outline" size="sm" asChild className="gap-1.5">
             <Link to="/fuel">
-              <Fuel className="h-3.5 w-3.5 text-primary" />
-              Fuel &amp; Bowser Logs
+              <Fuel className="h-3.5 w-3.5 text-muted-foreground" />
+              Fuel Logs
             </Link>
           </Button>
           <Button size="sm" onClick={openCreateForm} className="gap-1.5 shadow-xs font-semibold">
@@ -906,12 +849,17 @@ export default function FuelRequisition() {
         </div>
       </div>
 
-      {/* KPI Cards matching platform design language */}
+      {/* Unified Clickable Stage Filter Cards (All Workflow Stages on One Page) */}
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
         <button
           type="button"
-          onClick={() => handleTabChange("approvals")}
-          className="text-left rounded-xl border border-border bg-card p-4 shadow-sm hover:border-amber-500/50 transition-colors cursor-pointer"
+          onClick={() => handleStageSelect("pending_approval")}
+          className={cn(
+            "text-left rounded-xl border bg-card p-4 shadow-sm transition-all cursor-pointer",
+            statusFilter === "pending_approval"
+              ? "border-amber-500 ring-2 ring-amber-500/20 bg-amber-500/[0.04]"
+              : "border-border hover:border-amber-500/50"
+          )}
         >
           <div className="flex items-center justify-between text-xs font-medium text-muted-foreground">
             <span className="uppercase tracking-wider">Pending Approval</span>
@@ -925,8 +873,13 @@ export default function FuelRequisition() {
 
         <button
           type="button"
-          onClick={() => handleTabChange("issue")}
-          className="text-left rounded-xl border border-border bg-card p-4 shadow-sm hover:border-emerald-500/50 transition-colors cursor-pointer"
+          onClick={() => handleStageSelect("approved")}
+          className={cn(
+            "text-left rounded-xl border bg-card p-4 shadow-sm transition-all cursor-pointer",
+            statusFilter === "approved"
+              ? "border-emerald-500 ring-2 ring-emerald-500/20 bg-emerald-500/[0.04]"
+              : "border-border hover:border-emerald-500/50"
+          )}
         >
           <div className="flex items-center justify-between text-xs font-medium text-muted-foreground">
             <span className="uppercase tracking-wider">Approved Orders</span>
@@ -940,8 +893,13 @@ export default function FuelRequisition() {
 
         <button
           type="button"
-          onClick={() => handleTabChange("pending-allocation")}
-          className="text-left rounded-xl border border-border bg-card p-4 shadow-sm hover:border-sky-500/50 transition-colors cursor-pointer"
+          onClick={() => handleStageSelect("pending_allocation")}
+          className={cn(
+            "text-left rounded-xl border bg-card p-4 shadow-sm transition-all cursor-pointer",
+            statusFilter === "pending_allocation"
+              ? "border-sky-500 ring-2 ring-sky-500/20 bg-sky-500/[0.04]"
+              : "border-border hover:border-sky-500/50"
+          )}
         >
           <div className="flex items-center justify-between text-xs font-medium text-muted-foreground">
             <span className="uppercase tracking-wider">Pending Allocation</span>
@@ -955,8 +913,13 @@ export default function FuelRequisition() {
 
         <button
           type="button"
-          onClick={() => handleTabChange("accounts")}
-          className="text-left rounded-xl border border-border bg-card p-4 shadow-sm hover:border-primary/50 transition-colors cursor-pointer"
+          onClick={() => handleStageSelect("confirmed")}
+          className={cn(
+            "text-left rounded-xl border bg-card p-4 shadow-sm transition-all cursor-pointer",
+            statusFilter === "confirmed"
+              ? "border-primary ring-2 ring-primary/20 bg-primary/[0.04]"
+              : "border-border hover:border-primary/50"
+          )}
         >
           <div className="flex items-center justify-between text-xs font-medium text-muted-foreground">
             <span className="uppercase tracking-wider">Confirmed Fuel</span>
@@ -970,11 +933,13 @@ export default function FuelRequisition() {
 
         <button
           type="button"
-          onClick={() => {
-            setStatusFilter("closed");
-            handleTabChange("requisitions");
-          }}
-          className="text-left rounded-xl border border-border bg-card p-4 shadow-sm hover:border-emerald-500/50 transition-colors cursor-pointer"
+          onClick={() => handleStageSelect("closed")}
+          className={cn(
+            "text-left rounded-xl border bg-card p-4 shadow-sm transition-all cursor-pointer",
+            statusFilter === "closed"
+              ? "border-emerald-600 ring-2 ring-emerald-600/20 bg-emerald-600/[0.04]"
+              : "border-border hover:border-emerald-500/50"
+          )}
         >
           <div className="flex items-center justify-between text-xs font-medium text-muted-foreground">
             <span className="uppercase tracking-wider">Closed &amp; Audited</span>
@@ -989,902 +954,336 @@ export default function FuelRequisition() {
         </button>
       </div>
 
-      {/* Controls Governance Strip (mirrors PDF Controls footer) */}
+      {/* Controls Governance Strip */}
       <div className="rounded-xl border border-primary/20 bg-primary/5 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-foreground">
           <span className="font-semibold text-primary flex items-center gap-1.5">
-            <Lock className="h-3.5 w-3.5" /> Active Department Controls:
+            <Lock className="h-3.5 w-3.5" /> Controls:
           </span>
-          <span>1. Approved PDF Only</span>
+          <span>Approved PDF Only</span>
           <span>·</span>
-          <span>2. Unique Transaction ID (`FTX-...`)</span>
+          <span>Unique Transaction ID (`FTX-...`)</span>
           <span>·</span>
-          <span>3. Single Posting (Truck &amp; Trip share 1 fuel transaction — zero duplicate expense)</span>
+          <span>Single Posting (Truck &amp; Trip share 1 fuel transaction)</span>
           <span>·</span>
-          <span>4. Full Audit Trail</span>
+          <span>Full Audit Trail</span>
         </div>
-        <Link
-          to="/finance/fuel"
-          className="text-primary font-semibold hover:underline inline-flex items-center gap-1 shrink-0"
-        >
-          Fuel Reconciliation <ArrowRight className="h-3.5 w-3.5" />
-        </Link>
+        <div className="flex items-center gap-3 shrink-0">
+          {canApprove && kpis.pendingApproval > 0 && (
+            <Link
+              to="/fleet/approvals?tab=fuel"
+              className="text-amber-700 dark:text-amber-400 font-semibold hover:underline inline-flex items-center gap-1"
+            >
+              Executive Approvals ({kpis.pendingApproval}) <ArrowRight className="h-3 w-3" />
+            </Link>
+          )}
+          <Link
+            to="/fleet/fuel-accounts"
+            className="text-primary font-semibold hover:underline inline-flex items-center gap-1"
+          >
+            Truck &amp; Trip Accounts <ArrowRight className="h-3 w-3" />
+          </Link>
+        </div>
       </div>
 
-      {/* Department Tabs */}
-      <Tabs value={activeTab} onValueChange={handleTabChange} className="space-y-4">
-        <TabsList className="flex flex-wrap h-auto gap-1 bg-muted/60 p-1">
-          <TabsTrigger value="requisitions" className="text-xs gap-1.5">
-            <FileText className="h-3.5 w-3.5" />
-            All Requisitions ({kpis.total})
-          </TabsTrigger>
-          <TabsTrigger value="approvals" className="text-xs gap-1.5">
-            <ShieldCheck className="h-3.5 w-3.5" />
-            Management Approvals
-            {kpis.pendingApproval > 0 && (
-              <Badge className="h-4 px-1.5 text-[10px] bg-amber-600 text-white">{kpis.pendingApproval}</Badge>
-            )}
-          </TabsTrigger>
-          <TabsTrigger value="issue" className="text-xs gap-1.5">
-            <Printer className="h-3.5 w-3.5" />
-            Authorized Orders &amp; Issue
-            {kpis.approvedReady > 0 && (
-              <Badge className="h-4 px-1.5 text-[10px] bg-emerald-600 text-white">{kpis.approvedReady}</Badge>
-            )}
-          </TabsTrigger>
-          <TabsTrigger value="pending-allocation" className="text-xs gap-1.5">
-            <Route className="h-3.5 w-3.5" />
-            Pending Trip Allocation
-            {kpis.pendingAllocation > 0 && (
-              <Badge className="h-4 px-1.5 text-[10px] bg-sky-600 text-white">{kpis.pendingAllocation}</Badge>
-            )}
-          </TabsTrigger>
-          <TabsTrigger value="accounts" className="text-xs gap-1.5">
-            <BarChart3 className="h-3.5 w-3.5" />
-            Truck &amp; Trip Accounts
-          </TabsTrigger>
-          <TabsTrigger value="audit" className="text-xs gap-1.5">
-            <History className="h-3.5 w-3.5" />
-            Audit Trail ({allAuditEvents.length})
-          </TabsTrigger>
-        </TabsList>
+      {/* Contextual Pending Allocation Callout */}
+      {statusFilter === "pending_allocation" && (
+        <div className="rounded-xl border border-sky-500/30 bg-sky-500/5 p-3.5 text-xs flex items-start gap-2.5">
+          <AlertTriangle className="h-4 w-4 text-sky-600 shrink-0 mt-0.5" />
+          <div>
+            <p className="font-semibold text-foreground">
+              Pending Trip Allocation Holding Queue (Zero Duplicate Posting)
+            </p>
+            <p className="text-muted-foreground mt-0.5">
+              These confirmed fuel orders are already posted <strong>once</strong> to their Truck Fuel Account. Click <strong>Allocate Trip</strong> on any row to link that exact same transaction ID to the truck&apos;s next confirmed trip.
+            </p>
+          </div>
+        </div>
+      )}
 
-        {/* ================================================================
-            TAB 1: ALL REQUISITIONS MASTER REGISTER
-           ================================================================ */}
-        <TabsContent value="requisitions" className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card p-3.5 shadow-sm">
-            <div className="relative flex-1 min-w-[220px]">
-              <Search className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
-              <Input
-                placeholder="Search order #, tx ID, truck plate, driver, station, receipt #..."
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                className="pl-9 h-9 text-xs"
-              />
-            </div>
+      {/* Unified Filter Bar + Master Workflow Pipeline Table */}
+      <div className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card p-3.5 shadow-sm">
+          <div className="relative flex-1 min-w-[220px]">
+            <Search className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
+            <Input
+              placeholder="Search order #, tx ID, truck plate, driver, station, receipt #..."
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              className="pl-9 h-9 text-xs"
+            />
+          </div>
 
-            <Select value={statusFilter} onValueChange={setStatusFilter}>
-              <SelectTrigger className="w-[210px] h-9 text-xs">
-                <SelectValue placeholder="Filter by status" />
+          <div className="flex flex-wrap items-center gap-2">
+            {statusFilter !== "all" && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => handleStageSelect("all")}
+                className="h-8 text-xs text-primary"
+              >
+                Show All ({kpis.total})
+              </Button>
+            )}
+            <Select value={statusFilter} onValueChange={handleStageSelect}>
+              <SelectTrigger className="w-[220px] h-9 text-xs">
+                <SelectValue placeholder="Filter by workflow stage" />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="all">All Workflow Stages</SelectItem>
-                <SelectItem value="draft">Draft</SelectItem>
-                <SelectItem value="pending_approval">Pending Approval</SelectItem>
-                <SelectItem value="returned">Returned for Correction</SelectItem>
+                <SelectItem value="all">All Workflow Stages ({kpis.total})</SelectItem>
+                <SelectItem value="draft_returned">Drafts &amp; Returned</SelectItem>
+                <SelectItem value="pending_approval">Pending Approval ({kpis.pendingApproval})</SelectItem>
+                <SelectItem value="approved">Approved — Ready to Issue ({kpis.approvedReady})</SelectItem>
+                <SelectItem value="pending_allocation">Pending Trip Allocation ({kpis.pendingAllocation})</SelectItem>
+                <SelectItem value="allocated">Allocated — Ready to Close ({kpis.allocatedOpen})</SelectItem>
+                <SelectItem value="confirmed">All Confirmed Fuel Transactions</SelectItem>
+                <SelectItem value="closed">Closed &amp; Audited ({kpis.closedCount})</SelectItem>
                 <SelectItem value="rejected">Rejected</SelectItem>
-                <SelectItem value="approved">Approved (Ready to Issue)</SelectItem>
-                <SelectItem value="pending_allocation">Pending Trip Allocation</SelectItem>
-                <SelectItem value="allocated">Allocated to Trip</SelectItem>
-                <SelectItem value="closed">Closed</SelectItem>
               </SelectContent>
             </Select>
           </div>
+        </div>
 
-          {filteredRequisitions.length === 0 ? (
-            <EmptyState
-              icon={<Fuel className="h-6 w-6 text-muted-foreground" />}
-              title="No fuel requisitions found"
-              description={
-                search || statusFilter !== "all"
-                  ? "Try clearing your search or status filter."
-                  : "Create your first controlled fuel requisition to start the approval, order PDF, and trip allocation workflow."
-              }
-              action={
+        {filteredRequisitions.length === 0 ? (
+          <EmptyState
+            icon={<Fuel className="h-6 w-6 text-muted-foreground" />}
+            title="No fuel requisitions in this stage"
+            description={
+              search || statusFilter !== "all"
+                ? "Click 'Show All' or clear your search to view all fuel requisitions across the workflow."
+                : "Create your first controlled fuel requisition to start the approval, order PDF, truck posting, and trip allocation workflow."
+            }
+            action={
+              statusFilter !== "all" || search ? (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    setSearch("");
+                    handleStageSelect("all");
+                  }}
+                >
+                  Show All Requisitions
+                </Button>
+              ) : (
                 <Button size="sm" onClick={openCreateForm}>
                   <Plus className="h-4 w-4 mr-1.5" />
                   Create Fuel Requisition
                 </Button>
-              }
-            />
-          ) : (
-            <div className="overflow-hidden rounded-xl border border-border bg-card shadow-sm">
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead className="border-b border-border bg-muted/40 text-[11px] uppercase tracking-wider text-muted-foreground">
-                    <tr>
-                      <th className="py-3 px-4 font-semibold">Order / Tx ID</th>
-                      <th className="py-3 px-4 font-semibold">Truck &amp; Driver</th>
-                      <th className="py-3 px-4 font-semibold">Station &amp; Fuel</th>
-                      <th className="py-3 px-4 font-semibold text-right">Litres &amp; Amount</th>
-                      <th className="py-3 px-4 font-semibold">Trip Reference</th>
-                      <th className="py-3 px-4 font-semibold text-center">Status</th>
-                      <th className="py-3 px-4 font-semibold text-right">Workflow Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-border">
-                    {filteredRequisitions.map((r) => {
-                      const linkedTrip = r.allocated_trip_id
-                        ? tripById.get(r.allocated_trip_id)
-                        : r.requested_trip_id
-                        ? tripById.get(r.requested_trip_id)
-                        : null;
-                      const displayLitres = r.actual_litres ?? r.requested_litres;
-                      const displayAmt = r.actual_amount ?? r.requested_amount;
+              )
+            }
+          />
+        ) : (
+          <div className="overflow-hidden rounded-xl border border-border bg-card shadow-sm">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-border bg-muted/40 text-[11px] uppercase tracking-wider text-muted-foreground">
+                  <tr>
+                    <th className="py-3 px-4 font-semibold">Order / Tx ID</th>
+                    <th className="py-3 px-4 font-semibold">Truck &amp; Driver</th>
+                    <th className="py-3 px-4 font-semibold">Station &amp; Fuel</th>
+                    <th className="py-3 px-4 font-semibold text-right">Litres &amp; Amount</th>
+                    <th className="py-3 px-4 font-semibold">Trip Reference</th>
+                    <th className="py-3 px-4 font-semibold text-center">Stage &amp; Controls</th>
+                    <th className="py-3 px-4 font-semibold text-right">Next Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border">
+                  {filteredRequisitions.map((r) => {
+                    const linkedTrip = r.allocated_trip_id
+                      ? tripById.get(r.allocated_trip_id)
+                      : r.requested_trip_id
+                      ? tripById.get(r.requested_trip_id)
+                      : null;
+                    const displayLitres = r.actual_litres ?? r.requested_litres;
+                    const displayAmt = r.actual_amount ?? r.requested_amount;
 
-                      return (
-                        <tr key={r.id} className="hover:bg-muted/25 transition-colors">
-                          <td className="py-3 px-4 whitespace-nowrap">
-                            <div className="font-mono font-bold text-primary">{r.requisition_number}</div>
-                            {r.transaction_id ? (
-                              <div className="font-mono text-[10px] text-emerald-700 dark:text-emerald-400">
-                                {r.transaction_id} {r.receipt_number ? `· Rcpt #${r.receipt_number}` : ""}
-                              </div>
-                            ) : (
-                              <div className="text-[10px] text-muted-foreground">{formatDate(r.created_at)}</div>
+                    return (
+                      <tr key={r.id} className="hover:bg-muted/25 transition-colors">
+                        <td className="py-3 px-4 whitespace-nowrap">
+                          <div className="font-mono font-bold text-primary">{r.requisition_number}</div>
+                          {r.transaction_id ? (
+                            <div className="font-mono text-[10px] text-emerald-700 dark:text-emerald-400">
+                              {r.transaction_id} {r.receipt_number ? `· Rcpt #${r.receipt_number}` : ""}
+                            </div>
+                          ) : (
+                            <div className="text-[10px] text-muted-foreground">{formatDate(r.created_at)}</div>
+                          )}
+                        </td>
+
+                        <td className="py-3 px-4">
+                          <div className="font-mono font-bold text-foreground flex items-center gap-1">
+                            <Truck className="h-3 w-3 text-primary shrink-0" />
+                            {r.truck_registration}
+                          </div>
+                          <div className="text-[11px] text-muted-foreground truncate max-w-[190px]">
+                            {r.driver_name}
+                            {r.driver_code ? ` (${r.driver_code})` : ""}
+                          </div>
+                        </td>
+
+                        <td className="py-3 px-4">
+                          <div className="font-semibold text-foreground">{r.filling_station}</div>
+                          <div className="text-[11px] text-muted-foreground">
+                            {r.fuel_type}
+                            {r.odometer_km != null ? ` · ${formatNumber(r.odometer_km)} km` : ""}
+                          </div>
+                        </td>
+
+                        <td className="py-3 px-4 text-right whitespace-nowrap">
+                          <div className="font-mono font-bold text-foreground">
+                            {formatNumber(displayLitres)} L
+                          </div>
+                          <div className="font-mono text-[11px] text-muted-foreground">
+                            {r.currency} {formatNumber(displayAmt)}
+                            {r.actual_litres != null && (
+                              <span className="ml-1 text-emerald-600 font-semibold">(Actual)</span>
                             )}
-                          </td>
+                          </div>
+                        </td>
 
-                          <td className="py-3 px-4">
-                            <div className="font-mono font-bold text-foreground flex items-center gap-1">
-                              <Truck className="h-3 w-3 text-primary shrink-0" />
-                              {r.truck_registration}
-                            </div>
-                            <div className="text-[11px] text-muted-foreground truncate max-w-[190px]">
-                              {r.driver_name}
-                              {r.driver_code ? ` (${r.driver_code})` : ""}
-                            </div>
-                          </td>
-
-                          <td className="py-3 px-4">
-                            <div className="font-semibold text-foreground">{r.filling_station}</div>
-                            <div className="text-[11px] text-muted-foreground">
-                              {r.fuel_type}
-                              {r.odometer_km != null ? ` · ${formatNumber(r.odometer_km)} km` : ""}
-                            </div>
-                          </td>
-
-                          <td className="py-3 px-4 text-right whitespace-nowrap">
-                            <div className="font-mono font-bold text-foreground">
-                              {formatNumber(displayLitres)} L
-                            </div>
-                            <div className="font-mono text-[11px] text-muted-foreground">
-                              {r.currency} {formatNumber(displayAmt)}
-                              {r.actual_litres != null && (
-                                <span className="ml-1 text-emerald-600 font-semibold">(Actual)</span>
-                              )}
-                            </div>
-                          </td>
-
-                          <td className="py-3 px-4 max-w-[200px]">
-                            {linkedTrip ? (
-                              <div className="space-y-0.5">
-                                <div className="font-medium text-foreground truncate">
-                                  {linkedTrip.origin} → {linkedTrip.destination}
-                                </div>
-                                <div className="text-[10px] text-muted-foreground">
-                                  {r.allocated_trip_id ? "Allocated to Trip Account" : "Requested Ref"}
-                                </div>
+                        <td className="py-3 px-4 max-w-[200px]">
+                          {linkedTrip ? (
+                            <div className="space-y-0.5">
+                              <div className="font-medium text-foreground truncate">
+                                {linkedTrip.origin} → {linkedTrip.destination}
                               </div>
-                            ) : r.requested_trip_ref ? (
-                              <span className="text-foreground">{r.requested_trip_ref}</span>
-                            ) : (
-                              <span className="text-muted-foreground italic">
-                                {r.status === "pending_allocation" ? "Held on Truck ID" : "None yet"}
+                              <div className="text-[10px] text-muted-foreground">
+                                {r.allocated_trip_id ? "Allocated to Trip Account" : "Requested Ref"}
+                              </div>
+                            </div>
+                          ) : r.requested_trip_ref ? (
+                            <span className="text-foreground">{r.requested_trip_ref}</span>
+                          ) : (
+                            <span className="text-muted-foreground italic">
+                              {r.status === "pending_allocation" ? "Held on Truck ID" : "None yet"}
+                            </span>
+                          )}
+                        </td>
+
+                        <td className="py-3 px-4 text-center whitespace-nowrap">
+                          {renderStatusBadge(r.status)}
+                          {r.status === "approved" && (
+                            <div className="flex items-center justify-center gap-1 mt-1 text-[9.5px] text-muted-foreground">
+                              <span className={r.driver_pdf_sent_at ? "text-emerald-600 font-semibold" : ""}>
+                                {r.driver_pdf_sent_at ? "✓ Driver" : "Driver"}
                               </span>
-                            )}
-                          </td>
+                              <span>·</span>
+                              <span className={r.station_pdf_sent_at ? "text-emerald-600 font-semibold" : ""}>
+                                {r.station_pdf_sent_at ? "✓ Station" : "Station"}
+                              </span>
+                            </div>
+                          )}
+                          {r.rejection_reason && (r.status === "returned" || r.status === "rejected") && (
+                            <div
+                              className="text-[10px] text-rose-600 max-w-[170px] truncate mt-0.5 mx-auto"
+                              title={r.rejection_reason}
+                            >
+                              {r.rejection_reason}
+                            </div>
+                          )}
+                        </td>
 
-                          <td className="py-3 px-4 text-center whitespace-nowrap">
-                            {renderStatusBadge(r.status)}
-                            {r.rejection_reason && (r.status === "returned" || r.status === "rejected") && (
-                              <div
-                                className="text-[10px] text-rose-600 max-w-[160px] truncate mt-0.5 mx-auto"
-                                title={r.rejection_reason}
+                        <td className="py-3 px-4 text-right whitespace-nowrap">
+                          <div className="flex items-center justify-end gap-1.5">
+                            {canEditRequisition(r.status) && (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                className="h-7 px-2 text-[11px] gap-1"
+                                onClick={() => openEditForm(r)}
                               >
-                                {r.rejection_reason}
-                              </div>
+                                <Pencil className="h-3 w-3" /> Edit
+                              </Button>
                             )}
-                          </td>
-
-                          <td className="py-3 px-4 text-right whitespace-nowrap">
-                            <div className="flex items-center justify-end gap-1.5">
-                              {canEditRequisition(r.status) && (
-                                <Button
-                                  size="sm"
-                                  variant="outline"
-                                  className="h-7 px-2 text-[11px] gap-1"
-                                  onClick={() => openEditForm(r)}
-                                >
-                                  <Pencil className="h-3 w-3" /> Edit
-                                </Button>
-                              )}
-                              {canSubmitRequisition(r.status) && (
-                                <Button
-                                  size="sm"
-                                  className="h-7 px-2 text-[11px] gap-1"
-                                  onClick={() => void handleQuickSubmit(r)}
-                                >
-                                  <Send className="h-3 w-3" /> Submit
-                                </Button>
-                              )}
-                              {canApproveOrReject(r.status) && canApprove && (
-                                <Button
-                                  size="sm"
-                                  className="h-7 px-2.5 text-[11px] gap-1 bg-emerald-600 hover:bg-emerald-700 text-white"
-                                  onClick={() => openReviewModal(r, "approve")}
-                                >
-                                  <ShieldCheck className="h-3 w-3" /> Review
-                                </Button>
-                              )}
-                              {canGenerateAuthorizedPdf(r.status) && (
-                                <Button
-                                  size="sm"
-                                  variant="outline"
-                                  className="h-7 px-2 text-[11px] gap-1 border-primary/30 text-primary hover:bg-primary/10"
-                                  onClick={() => setPdfReq(r)}
-                                  title="Generate & Print Authorized Fuel Order PDF"
-                                >
-                                  <Printer className="h-3 w-3" /> PDF
-                                </Button>
-                              )}
-                              {canConfirmFuelIssued(r) && (
-                                <Button
-                                  size="sm"
-                                  className="h-7 px-2.5 text-[11px] gap-1"
-                                  onClick={() => openIssueModal(r)}
-                                >
-                                  <Receipt className="h-3 w-3" /> Confirm Issue
-                                </Button>
-                              )}
-                              {canAllocateToTrip(r) && (
-                                <Button
-                                  size="sm"
-                                  className="h-7 px-2.5 text-[11px] gap-1 bg-sky-600 hover:bg-sky-700 text-white"
-                                  onClick={() => openAllocateModal(r)}
-                                >
-                                  <Route className="h-3 w-3" /> Allocate Trip
-                                </Button>
-                              )}
-                              {canCloseRequisition(r) && (
-                                <Button
-                                  size="sm"
-                                  className="h-7 px-2.5 text-[11px] gap-1 bg-emerald-600 hover:bg-emerald-700 text-white"
-                                  onClick={() => void handleCloseReq(r)}
-                                >
-                                  <CheckCheck className="h-3 w-3" /> Close
-                                </Button>
-                              )}
+                            {canSubmitRequisition(r.status) && (
+                              <Button
+                                size="sm"
+                                className="h-7 px-2 text-[11px] gap-1"
+                                onClick={() => void handleQuickSubmit(r)}
+                              >
+                                <Send className="h-3 w-3" /> Submit
+                              </Button>
+                            )}
+                            {canApproveOrReject(r.status) && canApprove && (
+                              <Button
+                                size="sm"
+                                className="h-7 px-2.5 text-[11px] gap-1 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold"
+                                onClick={() => openReviewModal(r, "approve")}
+                              >
+                                <ShieldCheck className="h-3 w-3" /> Review &amp; Approve
+                              </Button>
+                            )}
+                            {canGenerateAuthorizedPdf(r.status) && (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                className="h-7 px-2 text-[11px] gap-1 border-primary/30 text-primary hover:bg-primary/10"
+                                onClick={() => setPdfReq(r)}
+                                title="Generate & Print Authorized Fuel Order PDF"
+                              >
+                                <Printer className="h-3 w-3" /> PDF
+                              </Button>
+                            )}
+                            {canConfirmFuelIssued(r) && (
+                              <Button
+                                size="sm"
+                                className="h-7 px-2.5 text-[11px] gap-1 font-semibold"
+                                onClick={() => openIssueModal(r)}
+                              >
+                                <Receipt className="h-3 w-3" /> Confirm Issue
+                              </Button>
+                            )}
+                            {canAllocateToTrip(r) && (
+                              <Button
+                                size="sm"
+                                className="h-7 px-2.5 text-[11px] gap-1 bg-sky-600 hover:bg-sky-700 text-white font-semibold"
+                                onClick={() => openAllocateModal(r)}
+                              >
+                                <Route className="h-3 w-3" /> Allocate Trip
+                              </Button>
+                            )}
+                            {canCloseRequisition(r) && (
+                              <Button
+                                size="sm"
+                                className="h-7 px-2.5 text-[11px] gap-1 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold"
+                                onClick={() => void handleCloseReq(r)}
+                              >
+                                <CheckCheck className="h-3 w-3" /> Close
+                              </Button>
+                            )}
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              className="h-7 w-7 p-0"
+                              title="View Full Details & Audit Trail"
+                              onClick={() => setDetailReq(r)}
+                            >
+                              <Eye className="h-3.5 w-3.5" />
+                            </Button>
+                            {!r.fuel_log_id && canApprove && (
                               <Button
                                 size="sm"
                                 variant="ghost"
-                                className="h-7 w-7 p-0"
-                                title="View Details & Audit Trail"
-                                onClick={() => setDetailReq(r)}
+                                className="h-7 w-7 p-0 text-muted-foreground hover:text-destructive"
+                                title="Delete Unposted Requisition"
+                                onClick={() => setDeleteTarget(r)}
                               >
-                                <Eye className="h-3.5 w-3.5" />
+                                <Trash2 className="h-3.5 w-3.5" />
                               </Button>
-                              {!r.fuel_log_id && canApprove && (
-                                <Button
-                                  size="sm"
-                                  variant="ghost"
-                                  className="h-7 w-7 p-0 text-muted-foreground hover:text-destructive"
-                                  title="Delete Unposted Requisition"
-                                  onClick={() => setDeleteTarget(r)}
-                                >
-                                  <Trash2 className="h-3.5 w-3.5" />
-                                </Button>
-                              )}
-                            </div>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          )}
-        </TabsContent>
-
-        {/* ================================================================
-            TAB 2: MANAGEMENT APPROVALS QUEUE
-           ================================================================ */}
-        <TabsContent value="approvals" className="space-y-4">
-          {pendingApprovalList.length === 0 ? (
-            <EmptyState
-              icon={<ShieldCheck className="h-6 w-6 text-emerald-600" />}
-              title="No fuel requisitions awaiting approval"
-              description="All submitted fuel requests have been reviewed by Management."
-            />
-          ) : (
-            <div className="grid gap-3 md:grid-cols-2">
-              {pendingApprovalList.map((r) => (
-                <div
-                  key={r.id}
-                  className="rounded-xl border border-amber-500/30 bg-card p-4 shadow-sm space-y-3"
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <span className="font-mono font-bold text-sm text-primary">
-                          {r.requisition_number}
-                        </span>
-                        {renderStatusBadge(r.status)}
-                      </div>
-                      <p className="text-xs text-muted-foreground mt-0.5">
-                        Requested by <strong>{r.created_by_name || "Operations"}</strong> · {formatDate(r.submitted_at || r.created_at)}
-                      </p>
-                    </div>
-                    <div className="text-right">
-                      <div className="font-mono font-black text-base text-foreground">
-                        {r.currency} {formatNumber(r.requested_amount)}
-                      </div>
-                      <div className="text-[11px] font-mono text-muted-foreground">
-                        {formatNumber(r.requested_litres)} L @ {formatNumber(r.pump_price)}/{r.currency}
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-2 rounded-lg bg-muted/30 border border-border/70 p-2.5 text-xs">
-                    <div>
-                      <span className="text-[10px] uppercase text-muted-foreground block">Truck &amp; Odometer</span>
-                      <span className="font-mono font-bold text-foreground">{r.truck_registration}</span>
-                      {r.odometer_km != null && (
-                        <span className="text-muted-foreground ml-1">({formatNumber(r.odometer_km)} km)</span>
-                      )}
-                    </div>
-                    <div>
-                      <span className="text-[10px] uppercase text-muted-foreground block">Driver</span>
-                      <span className="font-semibold text-foreground">{r.driver_name}</span>
-                      {r.driver_phone && <span className="text-muted-foreground block text-[10px]">{r.driver_phone}</span>}
-                    </div>
-                    <div>
-                      <span className="text-[10px] uppercase text-muted-foreground block">Filling Station</span>
-                      <span className="font-semibold text-foreground">{r.filling_station} ({r.fuel_type})</span>
-                    </div>
-                    <div>
-                      <span className="text-[10px] uppercase text-muted-foreground block">Trip Reference</span>
-                      <span className="text-foreground">{r.requested_trip_ref || "Pending Trip Allocation"}</span>
-                    </div>
-                  </div>
-
-                  {r.remarks && (
-                    <p className="text-xs text-muted-foreground italic bg-muted/20 rounded px-2.5 py-1.5 border border-border/50">
-                      &ldquo;{r.remarks}&rdquo;
-                    </p>
-                  )}
-
-                  {canApprove ? (
-                    <div className="flex flex-wrap items-center justify-end gap-2 pt-1 border-t border-border">
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        className="h-8 text-xs gap-1 border-orange-500/40 text-orange-700 hover:bg-orange-500/10"
-                        onClick={() => openReviewModal(r, "returned")}
-                      >
-                        <RotateCcw className="h-3.5 w-3.5" /> Return for Correction
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        className="h-8 text-xs gap-1 border-rose-500/40 text-rose-700 hover:bg-rose-500/10"
-                        onClick={() => openReviewModal(r, "rejected")}
-                      >
-                        <XCircle className="h-3.5 w-3.5" /> Reject
-                      </Button>
-                      <Button
-                        size="sm"
-                        className="h-8 text-xs gap-1 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold"
-                        onClick={() => openReviewModal(r, "approve")}
-                      >
-                        <CheckCircle2 className="h-3.5 w-3.5" /> Approve &amp; Unlock PDF
-                      </Button>
-                    </div>
-                  ) : (
-                    <div className="text-[11px] text-amber-700 dark:text-amber-400 flex items-center gap-1.5 pt-1 border-t border-border">
-                      <Lock className="h-3.5 w-3.5" /> Awaiting Management (Manager / GM / Owner) approval to unlock Fuel Order PDF.
-                    </div>
-                  )}
-                </div>
-              ))}
-            </div>
-          )}
-
-          {returnedOrRejectedList.length > 0 && (
-            <div className="rounded-xl border border-border bg-card p-4 space-y-2.5">
-              <h3 className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
-                Returned / Rejected Requisitions ({returnedOrRejectedList.length})
-              </h3>
-              <div className="divide-y divide-border text-xs">
-                {returnedOrRejectedList.map((r) => (
-                  <div key={r.id} className="py-2.5 flex flex-wrap items-center justify-between gap-2">
-                    <div className="space-y-0.5">
-                      <div className="flex items-center gap-2">
-                        <span className="font-mono font-bold text-foreground">{r.requisition_number}</span>
-                        <span className="font-mono text-muted-foreground">{r.truck_registration}</span>
-                        {renderStatusBadge(r.status)}
-                      </div>
-                      <p className="text-rose-600 dark:text-rose-400 text-[11px]">
-                        Reason: <strong>{r.rejection_reason || "No reason recorded"}</strong> ({r.reviewed_by_name || "Management"})
-                      </p>
-                    </div>
-                    {r.status === "returned" && (
-                      <Button size="sm" variant="outline" className="h-7 text-xs gap-1" onClick={() => openEditForm(r)}>
-                        <Pencil className="h-3 w-3" /> Edit &amp; Resubmit
-                      </Button>
-                    )}
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-        </TabsContent>
-
-        {/* ================================================================
-            TAB 3: APPROVED ORDERS (PDF DISTRIBUTION & FUEL ISSUED CONFIRMATION)
-           ================================================================ */}
-        <TabsContent value="issue" className="space-y-4">
-          {approvedReadyList.length === 0 ? (
-            <EmptyState
-              icon={<Printer className="h-6 w-6 text-muted-foreground" />}
-              title="No approved fuel orders awaiting confirmation"
-              description="Once Management approves a fuel requisition, its Authorized Fuel Order PDF appears here for Driver & Filling Station issuance and actual fuel confirmation."
-            />
-          ) : (
-            <div className="grid gap-3 md:grid-cols-2">
-              {approvedReadyList.map((r) => (
-                <div
-                  key={r.id}
-                  className="rounded-xl border border-emerald-500/30 bg-card p-4 shadow-sm space-y-3"
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <span className="font-mono font-bold text-sm text-primary">
-                          {r.requisition_number}
-                        </span>
-                        <Badge variant="outline" className="font-mono text-[10px] text-emerald-700 border-emerald-500/30 bg-emerald-500/10">
-                          {r.approval_code || "APPROVED"}
-                        </Badge>
-                      </div>
-                      <p className="text-xs text-muted-foreground mt-0.5">
-                        Approved by <strong>{r.reviewed_by_name || "Management"}</strong> · {formatDate(r.reviewed_at || r.created_at)}
-                      </p>
-                    </div>
-                    <div className="text-right font-mono">
-                      <div className="font-bold text-foreground">{formatNumber(r.requested_litres)} L</div>
-                      <div className="text-[11px] text-muted-foreground">
-                        {r.currency} {formatNumber(r.requested_amount)}
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="text-xs grid grid-cols-2 gap-2 rounded-lg bg-muted/25 p-2.5 border border-border/60">
-                    <div>
-                      <span className="text-[10px] text-muted-foreground block">Truck</span>
-                      <span className="font-mono font-bold">{r.truck_registration}</span>
-                    </div>
-                    <div>
-                      <span className="text-[10px] text-muted-foreground block">Filling Station</span>
-                      <span className="font-semibold">{r.filling_station}</span>
-                    </div>
-                    <div>
-                      <span className="text-[10px] text-muted-foreground block">Driver</span>
-                      <span className="font-medium">{r.driver_name}</span>
-                    </div>
-                    <div>
-                      <span className="text-[10px] text-muted-foreground block">Trip Ref</span>
-                      <span className="truncate block">{r.requested_trip_ref || "Will hold for Trip Allocation"}</span>
-                    </div>
-                  </div>
-
-                  {/* Driver & Station PDF Receipt Tracking */}
-                  <div className="flex flex-wrap items-center gap-2 text-[11px]">
-                    <span
-                      className={cn(
-                        "inline-flex items-center gap-1 px-2 py-0.5 rounded-md border",
-                        r.driver_pdf_sent_at
-                          ? "bg-emerald-500/10 text-emerald-700 border-emerald-500/30 font-semibold"
-                          : "bg-muted text-muted-foreground border-border"
-                      )}
-                    >
-                      <User className="h-3 w-3" />
-                      {r.driver_pdf_sent_at ? "Driver Received PDF" : "Driver PDF Pending"}
-                    </span>
-                    <span
-                      className={cn(
-                        "inline-flex items-center gap-1 px-2 py-0.5 rounded-md border",
-                        r.station_pdf_sent_at
-                          ? "bg-emerald-500/10 text-emerald-700 border-emerald-500/30 font-semibold"
-                          : "bg-muted text-muted-foreground border-border"
-                      )}
-                    >
-                      <Building2 className="h-3 w-3" />
-                      {r.station_pdf_sent_at ? "Station Received PDF" : "Station PDF Pending"}
-                    </span>
-                  </div>
-
-                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-border">
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      className="h-8 text-xs gap-1.5 border-primary/30 text-primary hover:bg-primary/10"
-                      onClick={() => setPdfReq(r)}
-                    >
-                      <Printer className="h-3.5 w-3.5" />
-                      Authorized Fuel Order PDF
-                    </Button>
-                    <Button
-                      size="sm"
-                      className="h-8 text-xs gap-1.5 font-semibold"
-                      onClick={() => openIssueModal(r)}
-                    >
-                      <Receipt className="h-3.5 w-3.5" />
-                      Confirm Fuel Issued
-                    </Button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </TabsContent>
-
-        {/* ================================================================
-            TAB 4: PENDING TRIP ALLOCATION (HELD AGAINST TRUCK ID)
-           ================================================================ */}
-        <TabsContent value="pending-allocation" className="space-y-4">
-          <div className="rounded-xl border border-sky-500/30 bg-sky-500/5 p-3.5 text-xs flex items-start gap-2.5">
-            <AlertTriangle className="h-4 w-4 text-sky-600 shrink-0 mt-0.5" />
-            <div>
-              <p className="font-semibold text-foreground">
-                Confirmed Fuel Held Against Truck ID (Zero Duplicate Posting)
-              </p>
-              <p className="text-muted-foreground mt-0.5">
-                These fuel issues are already posted <strong>once</strong> to the Truck Fuel Account and visible in Fuel Logs &amp; Fuel Reconciliation. Assign each transaction to the truck&apos;s next confirmed trip to update the Trip Fuel Account using the exact same fuel transaction ID.
-              </p>
-            </div>
-          </div>
-
-          {pendingAllocationList.length === 0 ? (
-            <EmptyState
-              icon={<Route className="h-6 w-6 text-emerald-600" />}
-              title="No fuel transactions pending trip allocation"
-              description="Every confirmed fuel transaction has already been allocated to a confirmed trip."
-            />
-          ) : (
-            <div className="overflow-hidden rounded-xl border border-border bg-card shadow-sm">
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead className="border-b border-border bg-muted/40 text-[11px] uppercase tracking-wider text-muted-foreground">
-                    <tr>
-                      <th className="py-3 px-4 font-semibold">Transaction / Order</th>
-                      <th className="py-3 px-4 font-semibold">Truck ID &amp; Driver</th>
-                      <th className="py-3 px-4 font-semibold">Station &amp; Receipt #</th>
-                      <th className="py-3 px-4 font-semibold text-right">Confirmed Litres</th>
-                      <th className="py-3 px-4 font-semibold text-right">Confirmed Cost</th>
-                      <th className="py-3 px-4 font-semibold">Issued Date</th>
-                      <th className="py-3 px-4 font-semibold text-right">Action</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-border">
-                    {pendingAllocationList.map((r) => (
-                      <tr key={r.id} className="hover:bg-muted/25">
-                        <td className="py-3 px-4 whitespace-nowrap">
-                          <div className="font-mono font-bold text-emerald-700 dark:text-emerald-400">
-                            {r.transaction_id}
-                          </div>
-                          <div className="font-mono text-[10px] text-muted-foreground">
-                            {r.requisition_number}
-                          </div>
-                        </td>
-                        <td className="py-3 px-4">
-                          <div className="font-mono font-bold text-foreground">{r.truck_registration}</div>
-                          <div className="text-[11px] text-muted-foreground">{r.driver_name}</div>
-                        </td>
-                        <td className="py-3 px-4">
-                          <div className="font-semibold text-foreground">{r.filling_station}</div>
-                          <div className="font-mono text-[10px] text-muted-foreground">
-                            Receipt #{r.receipt_number || "—"}
-                          </div>
-                        </td>
-                        <td className="py-3 px-4 text-right font-mono font-bold">
-                          {formatNumber(r.actual_litres || 0)} L
-                        </td>
-                        <td className="py-3 px-4 text-right font-mono font-bold text-foreground">
-                          {formatMoney(
-                            Number(r.actual_amount_tzs) ||
-                              convertToTzs(Number(r.actual_amount || 0), r.currency)
-                          )}
-                        </td>
-                        <td className="py-3 px-4 text-muted-foreground whitespace-nowrap">
-                          {formatDate(r.issued_at || r.created_at)}
-                        </td>
-                        <td className="py-3 px-4 text-right whitespace-nowrap">
-                          <Button
-                            size="sm"
-                            className="h-7 text-xs gap-1 bg-sky-600 hover:bg-sky-700 text-white"
-                            onClick={() => openAllocateModal(r)}
-                          >
-                            <Route className="h-3.5 w-3.5" /> Assign to Confirmed Trip
-                          </Button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          )}
-        </TabsContent>
-
-        {/* ================================================================
-            TAB 5: UNIFIED TRUCK FUEL ACCOUNT & TRIP FUEL ACCOUNT VIEWS
-           ================================================================ */}
-        <TabsContent value="accounts" className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="inline-flex rounded-lg border border-border bg-muted/40 p-1">
-              <button
-                type="button"
-                onClick={() => setAccountViewMode("truck")}
-                className={cn(
-                  "px-3 py-1.5 rounded-md text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors",
-                  accountViewMode === "truck"
-                    ? "bg-primary text-primary-foreground shadow-2xs"
-                    : "text-muted-foreground hover:text-foreground"
-                )}
-              >
-                <Truck className="h-3.5 w-3.5" />
-                Truck Fuel Accounts ({truckAccounts.length})
-              </button>
-              <button
-                type="button"
-                onClick={() => setAccountViewMode("trip")}
-                className={cn(
-                  "px-3 py-1.5 rounded-md text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors",
-                  accountViewMode === "trip"
-                    ? "bg-primary text-primary-foreground shadow-2xs"
-                    : "text-muted-foreground hover:text-foreground"
-                )}
-              >
-                <Route className="h-3.5 w-3.5" />
-                Trip Fuel Accounts ({tripAccounts.length})
-              </button>
-            </div>
-            <p className="text-xs text-muted-foreground">
-              Both views read the <strong>same canonical fuel transaction ID</strong> — zero double counting.
-            </p>
-          </div>
-
-          {accountViewMode === "truck" ? (
-            truckAccounts.length === 0 ? (
-              <EmptyState
-                icon={<Truck className="h-6 w-6 text-muted-foreground" />}
-                title="No truck fuel transactions yet"
-                description="Confirmed fuel requisitions and direct fuel logs appear here automatically."
-              />
-            ) : (
-              <div className="space-y-3">
-                {truckAccounts.map((acc) => (
-                  <div key={acc.machine_id} className="rounded-xl border border-border bg-card p-4 shadow-sm space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-border">
-                      <div className="flex items-center gap-2.5">
-                        <div className="p-2 rounded-lg bg-primary/10 text-primary">
-                          <Truck className="h-4 w-4" />
-                        </div>
-                        <div>
-                          <div className="font-mono font-bold text-sm text-foreground">
-                            {acc.truck_registration}
-                          </div>
-                          <div className="text-xs text-muted-foreground">
-                            {acc.transaction_count} fuel transaction(s) · {acc.requisition_count} via Fuel Requisition
-                            {acc.pending_allocation_count > 0 && (
-                              <span className="ml-1.5 text-sky-600 font-semibold">
-                                ({acc.pending_allocation_count} pending trip allocation)
-                              </span>
                             )}
                           </div>
-                        </div>
-                      </div>
-                      <div className="text-right font-mono">
-                        <div className="font-bold text-sm text-primary">{formatMoney(acc.total_cost_tzs)}</div>
-                        <div className="text-xs text-muted-foreground">{formatNumber(acc.total_litres)} L total</div>
-                      </div>
-                    </div>
-
-                    <div className="overflow-x-auto">
-                      <table className="w-full text-left text-xs">
-                        <thead className="text-[10px] uppercase text-muted-foreground border-b border-border/60">
-                          <tr>
-                            <th className="py-1.5 pr-3">Unique Tx ID</th>
-                            <th className="py-1.5 pr-3">Date</th>
-                            <th className="py-1.5 pr-3">Station &amp; Receipt</th>
-                            <th className="py-1.5 pr-3">Linked Trip</th>
-                            <th className="py-1.5 pr-3 text-right">Litres</th>
-                            <th className="py-1.5 text-right">Cost (TZS)</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-border/40">
-                          {acc.transactions.slice(0, 8).map((tx) => (
-                            <tr key={tx.fuel_log_id}>
-                              <td className="py-2 pr-3 font-mono font-semibold text-primary whitespace-nowrap">
-                                {tx.transaction_id}
-                                {tx.requisition_number && (
-                                  <span className="text-[10px] text-muted-foreground ml-1">({tx.requisition_number})</span>
-                                )}
-                              </td>
-                              <td className="py-2 pr-3 text-muted-foreground whitespace-nowrap">
-                                {formatDate(tx.recorded_at)}
-                              </td>
-                              <td className="py-2 pr-3">
-                                <span className="font-medium text-foreground">{tx.station}</span>
-                                {tx.receipt_number && (
-                                  <span className="text-[10px] font-mono text-muted-foreground ml-1.5">
-                                    #{tx.receipt_number}
-                                  </span>
-                                )}
-                              </td>
-                              <td className="py-2 pr-3">
-                                {tx.trip_label ? (
-                                  <span className="text-foreground">{tx.trip_label}</span>
-                                ) : (
-                                  <Badge variant="outline" className="text-[10px] text-sky-700 border-sky-500/30 bg-sky-500/10">
-                                    Pending Trip Allocation
-                                  </Badge>
-                                )}
-                              </td>
-                              <td className="py-2 pr-3 text-right font-mono">{formatNumber(tx.litres)} L</td>
-                              <td className="py-2 text-right font-mono font-semibold">{formatMoney(tx.cost_tzs)}</td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )
-          ) : tripAccounts.length === 0 ? (
-            <EmptyState
-              icon={<Route className="h-6 w-6 text-muted-foreground" />}
-              title="No trip fuel accounts accumulated yet"
-              description="Once confirmed fuel orders are linked to trips, accumulated litres and actual fuel cost per trip appear here."
-            />
-          ) : (
-            <div className="space-y-3">
-              {tripAccounts.map((acc) => (
-                <div key={acc.trip_id} className="rounded-xl border border-border bg-card p-4 shadow-sm space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-border">
-                    <div className="flex items-center gap-2.5">
-                      <div className="p-2 rounded-lg bg-emerald-500/10 text-emerald-600">
-                        <Route className="h-4 w-4" />
-                      </div>
-                      <div>
-                        <div className="font-bold text-sm text-foreground flex items-center gap-2 flex-wrap">
-                          <span>{acc.origin} → {acc.destination}</span>
-                          <Badge variant="outline" className="font-mono text-[10px]">
-                            {acc.truck_registration}
-                          </Badge>
-                        </div>
-                        <div className="text-xs text-muted-foreground">
-                          {acc.client_name ? `Client: ${acc.client_name} · ` : ""}
-                          {acc.issue_count} fuel issue(s) accumulated · Status: <span className="capitalize">{acc.status.replace(/_/g, " ")}</span>
-                        </div>
-                      </div>
-                    </div>
-                    <div className="text-right font-mono">
-                      <div className="font-bold text-sm text-emerald-700 dark:text-emerald-400">
-                        {formatMoney(acc.total_cost_tzs)}
-                      </div>
-                      <div className="text-xs text-muted-foreground">{formatNumber(acc.total_litres)} L accumulated</div>
-                    </div>
-                  </div>
-
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-left text-xs">
-                      <thead className="text-[10px] uppercase text-muted-foreground border-b border-border/60">
-                        <tr>
-                          <th className="py-1.5 pr-3">Shared Transaction ID</th>
-                          <th className="py-1.5 pr-3">Date</th>
-                          <th className="py-1.5 pr-3">Station &amp; Receipt</th>
-                          <th className="py-1.5 pr-3 text-right">Litres</th>
-                          <th className="py-1.5 text-right">Actual Cost (TZS)</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-border/40">
-                        {acc.transactions.map((tx) => (
-                          <tr key={tx.fuel_log_id}>
-                            <td className="py-2 pr-3 font-mono font-semibold text-primary whitespace-nowrap">
-                              {tx.transaction_id}
-                              {tx.requisition_number && (
-                                <span className="text-[10px] text-muted-foreground ml-1">({tx.requisition_number})</span>
-                              )}
-                            </td>
-                            <td className="py-2 pr-3 text-muted-foreground whitespace-nowrap">
-                              {formatDate(tx.recorded_at)}
-                            </td>
-                            <td className="py-2 pr-3">
-                              <span className="font-medium text-foreground">{tx.station}</span>
-                              {tx.receipt_number && (
-                                <span className="text-[10px] font-mono text-muted-foreground ml-1.5">
-                                  #{tx.receipt_number}
-                                </span>
-                              )}
-                            </td>
-                            <td className="py-2 pr-3 text-right font-mono">{formatNumber(tx.litres)} L</td>
-                            <td className="py-2 text-right font-mono font-semibold">{formatMoney(tx.cost_tzs)}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </TabsContent>
-
-        {/* ================================================================
-            TAB 6: FULL AUDIT TRAIL
-           ================================================================ */}
-        <TabsContent value="audit" className="space-y-4">
-          {allAuditEvents.length === 0 ? (
-            <EmptyState
-              icon={<History className="h-6 w-6 text-muted-foreground" />}
-              title="No audit events logged yet"
-              description="Every creation, submission, approval, PDF issuance, station confirmation, truck posting, trip allocation, and closure is permanently recorded here."
-            />
-          ) : (
-            <div className="overflow-hidden rounded-xl border border-border bg-card shadow-sm">
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead className="border-b border-border bg-muted/40 text-[11px] uppercase tracking-wider text-muted-foreground">
-                    <tr>
-                      <th className="py-2.5 px-4 font-semibold">Timestamp</th>
-                      <th className="py-2.5 px-4 font-semibold">Order / Truck</th>
-                      <th className="py-2.5 px-4 font-semibold">Workflow Event</th>
-                      <th className="py-2.5 px-4 font-semibold">Actor</th>
-                      <th className="py-2.5 px-4 font-semibold">Details / Control Reference</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-border">
-                    {allAuditEvents.slice(0, 100).map((ev) => (
-                      <tr key={ev.id} className="hover:bg-muted/20">
-                        <td className="py-2.5 px-4 font-mono text-[11px] text-muted-foreground whitespace-nowrap">
-                          {new Date(ev.timestamp).toLocaleString()}
                         </td>
-                        <td className="py-2.5 px-4 whitespace-nowrap">
-                          <span className="font-mono font-bold text-primary">{ev.requisition_number}</span>
-                          <span className="text-muted-foreground ml-1.5 font-mono">{ev.truck_registration}</span>
-                        </td>
-                        <td className="py-2.5 px-4 font-semibold text-foreground">{ev.label}</td>
-                        <td className="py-2.5 px-4 whitespace-nowrap">
-                          <span className="font-medium text-foreground">{ev.actor_name}</span>
-                          {ev.actor_role && (
-                            <span className="text-[10px] text-muted-foreground ml-1 capitalize">({ev.actor_role})</span>
-                          )}
-                        </td>
-                        <td className="py-2.5 px-4 text-muted-foreground">{ev.note || "—"}</td>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                    );
+                  })}
+                </tbody>
+              </table>
             </div>
-          )}
-        </TabsContent>
-      </Tabs>
+          </div>
+        )}
+      </div>
 
       {/* ====================================================================
           MODAL 1: CREATE / EDIT FUEL REQUISITION FORM
