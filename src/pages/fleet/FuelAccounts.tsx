@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
 import { isEnterpriseFleet } from "@/lib/fleetTiers";
@@ -41,13 +41,25 @@ type AccountTab = "truck" | "trip" | "audit";
 
 export default function FuelAccounts() {
   const { organisation, profile } = useAuth();
+  const [searchParams, setSearchParams] = useSearchParams();
   const activeOrgId = organisation?.id || profile?.organisation_id || "";
   const isEnterprise = isEnterpriseFleet(organisation);
 
+  const tabParam = searchParams.get("tab");
+  const isAuditPageMode = tabParam === "audit";
+
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [activeView, setActiveView] = useState<AccountTab>("truck");
+  const [activeView, setActiveView] = useState<AccountTab>(() =>
+    tabParam === "audit" ? "audit" : tabParam === "trip" ? "trip" : "truck"
+  );
   const [search, setSearch] = useState("");
+
+  useEffect(() => {
+    if (tabParam === "audit") setActiveView("audit");
+    else if (tabParam === "trip") setActiveView("trip");
+    else if (!tabParam) setActiveView("truck");
+  }, [tabParam]);
 
   const [machines, setMachines] = useState<FleetVehicle[]>([]);
   const [trips, setTrips] = useState<any[]>([]);
@@ -315,20 +327,31 @@ export default function FuelAccounts() {
 
   return (
     <div className="space-y-6 p-4 sm:p-6 animate-fade-in">
-      {/* Dedicated Ledger Header */}
+      {/* Dedicated Ledger / Audit Trail Header */}
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="space-y-1">
           <div className="flex items-center gap-2 flex-wrap">
             <h1 className="text-2xl font-bold tracking-tight text-foreground flex items-center gap-2">
-              <BarChart3 className="h-6 w-6 text-primary" />
-              Truck &amp; Trip Fuel Accounts
+              {isAuditPageMode ? (
+                <>
+                  <History className="h-6 w-6 text-primary" />
+                  Fuel Audit Trail
+                </>
+              ) : (
+                <>
+                  <BarChart3 className="h-6 w-6 text-primary" />
+                  Truck &amp; Trip Fuel Accounts
+                </>
+              )}
             </h1>
             <Badge variant="outline" className="text-[11px] border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 font-semibold">
-              Single-Transaction Ledger
+              {isAuditPageMode ? "Immutable Compliance Log" : "Single-Transaction Ledger"}
             </Badge>
           </div>
           <p className="text-sm text-muted-foreground">
-            Unified view of fuel posted against Truck IDs and accumulated against Trips — both views reference the exact same fuel transaction ID with zero duplicate expenses.
+            {isAuditPageMode
+              ? "Complete chronological record of every fuel requisition creation, management approval, PDF distribution, issuance confirmation, trip allocation, and closure."
+              : "Unified view of fuel posted against Truck IDs and accumulated against Trips — both views reference the exact same fuel transaction ID with zero duplicate expenses."}
           </p>
         </div>
 
@@ -341,71 +364,88 @@ export default function FuelAccounts() {
             <FileSpreadsheet className="h-3.5 w-3.5" />
             Export CSV
           </Button>
-          <Button size="sm" asChild className="gap-1.5">
-            <Link to="/fleet/fuel-requisition">
-              <Fuel className="h-3.5 w-3.5" />
-              Fuel Requisitions
-            </Link>
-          </Button>
-        </div>
-      </div>
-
-      {/* Ledger Summary KPIs */}
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <div className="rounded-xl border border-border bg-card p-4 shadow-sm">
-          <div className="flex items-center justify-between text-xs text-muted-foreground uppercase font-medium">
-            <span>Truck Fuel Posted</span>
-            <Truck className="h-4 w-4 text-primary" />
-          </div>
-          <p className="mt-2 text-2xl font-bold text-foreground font-mono">
-            {formatNumber(totals.totalLitres)} L
-          </p>
-          <p className="text-xs text-muted-foreground mt-0.5 font-mono">
-            {formatMoney(totals.totalCostTzs)} across {truckAccounts.length} truck(s)
-          </p>
-        </div>
-
-        <div className="rounded-xl border border-border bg-card p-4 shadow-sm">
-          <div className="flex items-center justify-between text-xs text-muted-foreground uppercase font-medium">
-            <span>Trip Fuel Allocated</span>
-            <Route className="h-4 w-4 text-emerald-600" />
-          </div>
-          <p className="mt-2 text-2xl font-bold text-emerald-700 dark:text-emerald-400 font-mono">
-            {formatNumber(totals.tripAllocatedLitres)} L
-          </p>
-          <p className="text-xs text-muted-foreground mt-0.5">
-            Accumulated across {tripAccounts.length} trip(s)
-          </p>
-        </div>
-
-        <div className="rounded-xl border border-border bg-card p-4 shadow-sm">
-          <div className="flex items-center justify-between text-xs text-muted-foreground uppercase font-medium">
-            <span>Held Pending Trip</span>
-            <Clock className="h-4 w-4 text-sky-600" />
-          </div>
-          <p className="mt-2 text-2xl font-bold text-foreground">
-            {totals.totalPendingAlloc}
-          </p>
-          <p className="text-xs text-muted-foreground mt-0.5">
-            {totals.totalPendingAlloc > 0 ? (
-              <Link to="/fleet/fuel-requisition?stage=pending_allocation" className="text-sky-600 font-semibold hover:underline">
-                Allocate to trips →
+          {isAuditPageMode ? (
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                setSearchParams({}, { replace: true });
+                setActiveView("truck");
+              }}
+              className="gap-1.5"
+            >
+              <BarChart3 className="h-3.5 w-3.5 text-primary" />
+              Truck &amp; Trip Accounts
+            </Button>
+          ) : (
+            <Button size="sm" asChild className="gap-1.5">
+              <Link to="/fleet/fuel-requisition">
+                <Fuel className="h-3.5 w-3.5" />
+                Fuel Requisitions
               </Link>
-            ) : (
-              "All confirmed fuel allocated"
-            )}
-          </p>
-        </div>
-
-        <div className="rounded-xl border border-border bg-card p-4 shadow-sm">
-          <div className="flex items-center justify-between text-xs text-muted-foreground uppercase font-medium">
-            <span>Audit Trail Events</span>
-            <History className="h-4 w-4 text-primary" />
-          </div>
-          <p className="mt-2 text-2xl font-bold text-foreground">{allAuditEvents.length}</p>
-          <p className="text-xs text-muted-foreground mt-0.5">Immutable approval &amp; posting log</p>
+            </Button>
+          )}
         </div>
       </div>
+
+      {/* Ledger Summary KPIs (hidden in standalone Fuel Audit Trail mode so nothing repeats) */}
+      {!isAuditPageMode && (
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="rounded-xl border border-border bg-card p-4 shadow-sm">
+            <div className="flex items-center justify-between text-xs text-muted-foreground uppercase font-medium">
+              <span>Truck Fuel Posted</span>
+              <Truck className="h-4 w-4 text-primary" />
+            </div>
+            <p className="mt-2 text-2xl font-bold text-foreground font-mono">
+              {formatNumber(totals.totalLitres)} L
+            </p>
+            <p className="text-xs text-muted-foreground mt-0.5 font-mono">
+              {formatMoney(totals.totalCostTzs)} across {truckAccounts.length} truck(s)
+            </p>
+          </div>
+
+          <div className="rounded-xl border border-border bg-card p-4 shadow-sm">
+            <div className="flex items-center justify-between text-xs text-muted-foreground uppercase font-medium">
+              <span>Trip Fuel Allocated</span>
+              <Route className="h-4 w-4 text-emerald-600" />
+            </div>
+            <p className="mt-2 text-2xl font-bold text-emerald-700 dark:text-emerald-400 font-mono">
+              {formatNumber(totals.tripAllocatedLitres)} L
+            </p>
+            <p className="text-xs text-muted-foreground mt-0.5">
+              Accumulated across {tripAccounts.length} trip(s)
+            </p>
+          </div>
+
+          <div className="rounded-xl border border-border bg-card p-4 shadow-sm">
+            <div className="flex items-center justify-between text-xs text-muted-foreground uppercase font-medium">
+              <span>Held Pending Trip</span>
+              <Clock className="h-4 w-4 text-sky-600" />
+            </div>
+            <p className="mt-2 text-2xl font-bold text-foreground">
+              {totals.totalPendingAlloc}
+            </p>
+            <p className="text-xs text-muted-foreground mt-0.5">
+              {totals.totalPendingAlloc > 0 ? (
+                <Link to="/fleet/fuel-requisition?tab=pending-allocation" className="text-sky-600 font-semibold hover:underline">
+                  Allocate to trips →
+                </Link>
+              ) : (
+                "All confirmed fuel allocated"
+              )}
+            </p>
+          </div>
+
+          <div className="rounded-xl border border-border bg-card p-4 shadow-sm">
+            <div className="flex items-center justify-between text-xs text-muted-foreground uppercase font-medium">
+              <span>Audit Trail Events</span>
+              <History className="h-4 w-4 text-primary" />
+            </div>
+            <p className="mt-2 text-2xl font-bold text-foreground">{allAuditEvents.length}</p>
+            <p className="text-xs text-muted-foreground mt-0.5">Immutable approval &amp; posting log</p>
+          </div>
+        </div>
+      )}
 
       {/* Zero-Duplicate Guarantee Bar */}
       <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/5 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -427,47 +467,54 @@ export default function FuelAccounts() {
 
       {/* View Switcher + Search */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card p-3.5 shadow-sm">
-        <div className="inline-flex flex-wrap rounded-lg border border-border bg-muted/40 p-1 gap-1">
-          <button
-            type="button"
-            onClick={() => setActiveView("truck")}
-            className={cn(
-              "px-3 py-1.5 rounded-md text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors",
-              activeView === "truck"
-                ? "bg-primary text-primary-foreground shadow-2xs"
-                : "text-muted-foreground hover:text-foreground"
-            )}
-          >
-            <Truck className="h-3.5 w-3.5" />
-            Truck Fuel Accounts ({truckAccounts.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveView("trip")}
-            className={cn(
-              "px-3 py-1.5 rounded-md text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors",
-              activeView === "trip"
-                ? "bg-primary text-primary-foreground shadow-2xs"
-                : "text-muted-foreground hover:text-foreground"
-            )}
-          >
-            <Route className="h-3.5 w-3.5" />
-            Trip Fuel Accounts ({tripAccounts.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveView("audit")}
-            className={cn(
-              "px-3 py-1.5 rounded-md text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors",
-              activeView === "audit"
-                ? "bg-primary text-primary-foreground shadow-2xs"
-                : "text-muted-foreground hover:text-foreground"
-            )}
-          >
-            <History className="h-3.5 w-3.5" />
-            Full Audit Trail ({allAuditEvents.length})
-          </button>
-        </div>
+        {isAuditPageMode ? (
+          <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
+            <History className="h-4 w-4 text-primary" />
+            <span>Chronological Audit Events ({filteredAuditEvents.length})</span>
+          </div>
+        ) : (
+          <div className="inline-flex flex-wrap rounded-lg border border-border bg-muted/40 p-1 gap-1">
+            <button
+              type="button"
+              onClick={() => setActiveView("truck")}
+              className={cn(
+                "px-3 py-1.5 rounded-md text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors",
+                activeView === "truck"
+                  ? "bg-primary text-primary-foreground shadow-2xs"
+                  : "text-muted-foreground hover:text-foreground"
+              )}
+            >
+              <Truck className="h-3.5 w-3.5" />
+              Truck Fuel Accounts ({truckAccounts.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveView("trip")}
+              className={cn(
+                "px-3 py-1.5 rounded-md text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors",
+                activeView === "trip"
+                  ? "bg-primary text-primary-foreground shadow-2xs"
+                  : "text-muted-foreground hover:text-foreground"
+              )}
+            >
+              <Route className="h-3.5 w-3.5" />
+              Trip Fuel Accounts ({tripAccounts.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveView("audit")}
+              className={cn(
+                "px-3 py-1.5 rounded-md text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors",
+                activeView === "audit"
+                  ? "bg-primary text-primary-foreground shadow-2xs"
+                  : "text-muted-foreground hover:text-foreground"
+              )}
+            >
+              <History className="h-3.5 w-3.5" />
+              Full Audit Trail ({allAuditEvents.length})
+            </button>
+          </div>
+        )}
 
         <div className="relative min-w-[230px] flex-1 sm:max-w-xs">
           <Search className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />

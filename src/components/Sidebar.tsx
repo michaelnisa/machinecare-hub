@@ -480,7 +480,10 @@ export function Sidebar() {
         id: "dept-fuel-requisition",
         label: "Fuel Requisition",
         items: [
-          { to: "/fleet/fuel-requisition", label: "Fuel Requisition", icon: Fuel },
+          { to: "/fleet/fuel-requisition", label: "Fuel Requisitions", icon: Fuel },
+          { to: "/fleet/fuel-requisition?tab=approvals", label: "Fuel Approvals", icon: ShieldCheck },
+          { to: "/fleet/fuel-requisition?tab=issue", label: "Authorized Fuel Orders", icon: FileText },
+          { to: "/fleet/fuel-requisition?tab=pending-allocation", label: "Pending Trip Allocation", icon: Route },
           { to: "/fleet/fuel-accounts", label: "Truck & Trip Fuel Accounts", icon: BarChart3 },
         ],
       },
@@ -728,8 +731,12 @@ export function Sidebar() {
         id: "fuel-req-dept",
         label: "Fuel Requisition",
         items: [
-          { to: "/fleet/fuel-requisition", label: "Fuel Requisition", icon: Fuel },
+          { to: "/fleet/fuel-requisition", label: "Fuel Requisitions", icon: Fuel },
+          { to: "/fleet/fuel-requisition?tab=approvals", label: "Fuel Approvals", icon: ShieldCheck },
+          { to: "/fleet/fuel-requisition?tab=issue", label: "Authorized Fuel Orders", icon: FileText },
+          { to: "/fleet/fuel-requisition?tab=pending-allocation", label: "Pending Trip Allocation", icon: Route },
           { to: "/fleet/fuel-accounts", label: "Truck & Trip Fuel Accounts", icon: BarChart3 },
+          { to: "/fleet/fuel-accounts?tab=audit", label: "Fuel Audit Trail", icon: History },
         ],
       },
       {
@@ -785,7 +792,10 @@ export function Sidebar() {
               id: "fm-fuel-requisition",
               label: "Fuel Requisition",
               items: [
-                { to: "/fleet/fuel-requisition", label: "Fuel Requisition", icon: Fuel },
+                { to: "/fleet/fuel-requisition", label: "Fuel Requisitions", icon: Fuel },
+                { to: "/fleet/fuel-requisition?tab=approvals", label: "Fuel Approvals", icon: ShieldCheck },
+                { to: "/fleet/fuel-requisition?tab=issue", label: "Authorized Fuel Orders", icon: FileText },
+                { to: "/fleet/fuel-requisition?tab=pending-allocation", label: "Pending Trip Allocation", icon: Route },
                 { to: "/fleet/fuel-accounts", label: "Truck & Trip Fuel Accounts", icon: BarChart3 },
               ],
             },
@@ -1689,18 +1699,14 @@ export function Sidebar() {
               {open && (
                 <div className="space-y-0.5 pb-1">
                   {g.items.map(({ to, label, icon: Icon }) => {
-                    const totalFuelActionCount =
-                      fuelBadgeCounts.pendingApproval + fuelBadgeCounts.pendingAllocation;
                     const liveBadgeCount =
-                      to === "/fleet/approvals"
+                      to === "/fleet/fuel-requisition?tab=approvals" || to === "/fleet/approvals"
                         ? fuelBadgeCounts.pendingApproval
-                        : to === "/fleet/fuel-requisition"
-                        ? totalFuelActionCount
+                        : to === "/fleet/fuel-requisition?tab=pending-allocation"
+                        ? fuelBadgeCounts.pendingAllocation
                         : 0;
                     const badgeTone =
-                      to === "/fleet/fuel-requisition" &&
-                      fuelBadgeCounts.pendingApproval === 0 &&
-                      fuelBadgeCounts.pendingAllocation > 0
+                      to === "/fleet/fuel-requisition?tab=pending-allocation"
                         ? "bg-sky-600 text-white"
                         : "bg-amber-600 text-white";
 

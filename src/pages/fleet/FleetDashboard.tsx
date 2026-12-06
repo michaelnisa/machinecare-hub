@@ -923,11 +923,12 @@ export default function FleetDashboard() {
                 <Link
                   to={
                     pendingFuelReqs.length > 0
-                      ? "/fleet/fuel-requisition?stage=pending_approval"
-                      : "/fleet/fuel-requisition?stage=pending_allocation"
+                      ? "/fleet/fuel-requisition?tab=approvals"
+                      : "/fleet/fuel-requisition?tab=pending-allocation"
                   }
                 >
-                  Open Fuel Requisition <ArrowUpRight className="h-3.5 w-3.5" />
+                  {pendingFuelReqs.length > 0 ? "Open Fuel Approvals" : "Open Pending Allocation"}{" "}
+                  <ArrowUpRight className="h-3.5 w-3.5" />
                 </Link>
               </Button>
             </div>
