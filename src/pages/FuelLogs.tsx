@@ -176,7 +176,7 @@ export default function FuelLogs() {
             ))}
           </select>
           <Button variant="outline" onClick={() => setReportOpen(true)} className="gap-1.5 h-9 text-xs font-semibold border-primary/30 text-primary hover:bg-primary/5">
-            <FileDown className="h-4 w-4" /> Fuel Cost Report (PDF)
+            <FileDown className="h-4 w-4" /> Fuel Report by Company (PDF)
           </Button>
           {isEnterpriseFleet(organisation) && (
             <Button variant="outline" asChild className="gap-1.5 h-9 text-xs font-semibold">

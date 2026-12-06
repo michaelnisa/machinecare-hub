@@ -1,6 +1,6 @@
 import { convertToTzs, DEFAULT_USD_TO_TZS_RATE } from "@/services/crossBorderCorridors";
 
-export type FuelReportPeriod = "weekly" | "monthly" | "yearly";
+export type FuelReportPeriod = "weekly" | "monthly" | "yearly" | "custom" | "all";
 
 export interface FuelLogLike {
   id: string;
@@ -98,14 +98,42 @@ function formatReadableDate(iso: string): string {
 
 /**
  * Computes inclusive [startDate, endDate] in YYYY-MM-DD for weekly (Mon–Sun),
- * monthly (YYYY-MM), or yearly (YYYY) fuel cost reporting.
+ * monthly (YYYY-MM), yearly (YYYY), custom range, or all-time fuel reporting.
  */
 export function computeFuelPeriodRange(
   period: FuelReportPeriod,
-  reference: { weekDate?: string; monthValue?: string; yearValue?: string }
+  reference: {
+    weekDate?: string;
+    monthValue?: string;
+    yearValue?: string;
+    customStartDate?: string;
+    customEndDate?: string;
+  }
 ): FuelPeriodRange {
   const now = new Date();
   const todayIso = `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())}`;
+
+  if (period === "all") {
+    return {
+      startDate: "2000-01-01",
+      endDate: "2099-12-31",
+      label: "All Time",
+      fileSlug: "all_time",
+    };
+  }
+
+  if (period === "custom") {
+    const rawStart = (reference.customStartDate || `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-01`).slice(0, 10);
+    const rawEnd = (reference.customEndDate || todayIso).slice(0, 10);
+    const startDate = rawStart <= rawEnd ? rawStart : rawEnd;
+    const endDate = rawStart <= rawEnd ? rawEnd : rawStart;
+    return {
+      startDate,
+      endDate,
+      label: `Custom (${formatReadableDate(startDate)} – ${formatReadableDate(endDate)})`,
+      fileSlug: `custom_${startDate}_to_${endDate}`,
+    };
+  }
 
   if (period === "weekly") {
     const raw = (reference.weekDate || todayIso).slice(0, 10);
@@ -165,6 +193,8 @@ export function buildFuelCostReport(
     weekDate?: string;
     monthValue?: string;
     yearValue?: string;
+    customStartDate?: string;
+    customEndDate?: string;
     machineId?: string;
     station?: string;
     usdToTzsRate?: number;
@@ -175,6 +205,8 @@ export function buildFuelCostReport(
     weekDate: options.weekDate,
     monthValue: options.monthValue,
     yearValue: options.yearValue,
+    customStartDate: options.customStartDate,
+    customEndDate: options.customEndDate,
   });
 
   const machineMap = new Map<string, FuelMachineLike>();

@@ -30,6 +30,8 @@ import { SearchableVehicleSelect } from "@/components/fleet/SearchableVehicleSel
 import { SearchableDriverSelect } from "@/components/fleet/SearchableDriverSelect";
 import { FuelStationSelect } from "@/components/fleet/FuelStationSelect";
 import { FuelOrderPdfDialog } from "@/components/fleet/FuelOrderPdfDialog";
+import { FuelCostReportDialog } from "@/components/fleet/FuelCostReportDialog";
+import { getOrganisationFuelLedger } from "@/services/financeService";
 import {
   SAFE_MACHINE_COLUMNS,
   SAFE_DRIVER_COLUMNS,
@@ -76,6 +78,7 @@ import {
   Search,
   ShieldCheck,
   FileText,
+  FileDown,
   Printer,
   CheckCircle2,
   XCircle,
@@ -192,13 +195,12 @@ type FuelPageMode = "requisitions" | "approvals" | "issue" | "pending-allocation
 
 export default function FuelRequisition() {
   const { organisation, profile, user } = useAuth();
-  const { isManager, isOwner, isAdmin, role } = useUserRole();
+  const { canApproveFuel: canApprove, role } = useUserRole();
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
 
   const activeOrgId = organisation?.id || profile?.organisation_id || "";
   const isEnterprise = isEnterpriseFleet(organisation);
-  const canApprove = Boolean(isManager || isOwner || isAdmin);
 
   const rawTab = searchParams.get("tab") || "";
   const pageMode: FuelPageMode =
@@ -232,9 +234,11 @@ export default function FuelRequisition() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [requisitions, setRequisitions] = useState<FuelRequisitionRecord[]>([]);
+  const [fuelLogs, setFuelLogs] = useState<any[]>([]);
   const [machines, setMachines] = useState<FleetVehicle[]>([]);
   const [drivers, setDrivers] = useState<FleetDriver[]>([]);
   const [trips, setTrips] = useState<any[]>([]);
+  const [reportOpen, setReportOpen] = useState(false);
 
   // Filters (for the Fuel Requisitions overview page + search across each dedicated page)
   const [search, setSearch] = useState("");
@@ -300,7 +304,7 @@ export default function FuelRequisition() {
     else setRefreshing(true);
 
     try {
-      const [reqs, { data: machRows }, { data: drvRows }, { data: tripRows }] =
+      const [reqs, { data: machRows }, { data: drvRows }, { data: tripRows }, ledger] =
         await Promise.all([
           listFuelRequisitions(activeOrgId),
           supabase
@@ -319,9 +323,11 @@ export default function FuelRequisition() {
             .eq("organisation_id", activeOrgId)
             .order("created_at", { ascending: false })
             .limit(400),
+          getOrganisationFuelLedger(activeOrgId).catch(() => ({ logs: [], machines: [], stats: null })),
         ]);
 
       setRequisitions(reqs);
+      setFuelLogs(ledger.logs || []);
       setMachines((machRows || []).map(parseMachine));
       setDrivers((drvRows || []).map(parseDriver));
       setTrips(tripRows || []);
@@ -422,8 +428,8 @@ export default function FuelRequisition() {
       r.receipt_number,
       r.requested_trip_ref,
       r.approval_code,
-      r.requested_by_name,
-      r.approved_by_name,
+      r.created_by_name,
+      r.reviewed_by_name,
     ]
       .filter(Boolean)
       .join(" ")
@@ -458,7 +464,7 @@ export default function FuelRequisition() {
             (r.status === "approved" ||
               r.status === "returned" ||
               r.status === "rejected" ||
-              Boolean(r.approved_at)) &&
+              Boolean(r.reviewed_at)) &&
             matchesSearch(r)
         )
         .slice(0, 20),
@@ -471,7 +477,9 @@ export default function FuelRequisition() {
       (sum, r) => sum + convertToTzs(Number(r.requested_amount || 0), r.currency),
       0
     );
-    const approvedCount = requisitions.filter((r) => Boolean(r.approved_at)).length;
+    const approvedCount = requisitions.filter((r) =>
+      ["approved", "pending_allocation", "allocated", "closed"].includes(r.status)
+    ).length;
     const returnedOrRejected = requisitions.filter(
       (r) => r.status === "returned" || r.status === "rejected"
     ).length;
@@ -941,6 +949,15 @@ export default function FuelRequisition() {
                 <RefreshCw className={cn("h-3.5 w-3.5", refreshing && "animate-spin")} />
                 Refresh
               </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setReportOpen(true)}
+                className="gap-1.5 border-primary/40 text-primary hover:bg-primary/5 font-semibold"
+              >
+                <FileDown className="h-3.5 w-3.5" />
+                Fuel Report by Company (PDF)
+              </Button>
               <Button variant="outline" size="sm" asChild className="gap-1.5">
                 <Link to="/fuel">
                   <Fuel className="h-3.5 w-3.5 text-muted-foreground" />
@@ -1287,13 +1304,23 @@ export default function FuelRequisition() {
                                   </Button>
                                 )}
                                 {canApproveOrReject(r.status) && canApprove && (
-                                  <Button
-                                    size="sm"
-                                    className="h-7 px-2.5 text-[11px] gap-1 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold"
-                                    onClick={() => openReviewModal(r, "approve")}
-                                  >
-                                    <ShieldCheck className="h-3 w-3" /> Review &amp; Approve
-                                  </Button>
+                                  <>
+                                    <Button
+                                      size="sm"
+                                      className="h-7 px-2.5 text-[11px] gap-1 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold"
+                                      onClick={() => openReviewModal(r, "approve")}
+                                    >
+                                      <ShieldCheck className="h-3 w-3" /> Approve
+                                    </Button>
+                                    <Button
+                                      size="sm"
+                                      variant="outline"
+                                      className="h-7 px-2 text-[11px] gap-1 border-rose-500/40 text-rose-700 dark:text-rose-300 hover:bg-rose-500/10"
+                                      onClick={() => openReviewModal(r, "rejected")}
+                                    >
+                                      <XCircle className="h-3 w-3" /> Reject
+                                    </Button>
+                                  </>
                                 )}
                                 {canGenerateAuthorizedPdf(r.status) && (
                                   <Button
@@ -1503,7 +1530,7 @@ export default function FuelRequisition() {
                             {renderStatusBadge(r.status)}
                             <span className="text-xs text-muted-foreground">
                               Submitted {formatDate(r.submitted_at || r.created_at)}
-                              {r.requested_by_name ? ` by ${r.requested_by_name}` : ""}
+                              {r.created_by_name ? ` by ${r.created_by_name}` : ""}
                             </span>
                           </div>
 
@@ -1661,10 +1688,10 @@ export default function FuelRequisition() {
                           </td>
                           <td className="py-2.5 px-4 whitespace-nowrap">{renderStatusBadge(r.status)}</td>
                           <td className="py-2.5 px-4 text-[11px] text-muted-foreground max-w-[260px] truncate">
-                            {r.approved_by_name ? (
+                            {r.reviewed_by_name ? (
                               <span className="text-foreground font-medium">
-                                {r.approved_by_name}
-                                {r.approved_at ? ` · ${formatDate(r.approved_at)}` : ""}
+                                {r.reviewed_by_name}
+                                {r.reviewed_at ? ` · ${formatDate(r.reviewed_at)}` : ""}
                               </span>
                             ) : r.rejection_reason ? (
                               <span className="text-rose-600">{r.rejection_reason}</span>
@@ -1728,6 +1755,15 @@ export default function FuelRequisition() {
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setReportOpen(true)}
+                className="gap-1.5 border-primary/40 text-primary hover:bg-primary/5 font-semibold"
+              >
+                <FileDown className="h-3.5 w-3.5" />
+                Fuel Report by Company (PDF)
+              </Button>
               <Button
                 variant="outline"
                 size="sm"
@@ -1823,8 +1859,8 @@ export default function FuelRequisition() {
                             </Badge>
                           )}
                           <span className="text-xs text-muted-foreground">
-                            Approved by <strong>{r.approved_by_name || "Management"}</strong>
-                            {r.approved_at ? ` · ${formatDate(r.approved_at)}` : ""}
+                            Approved by <strong>{r.reviewed_by_name || "Management"}</strong>
+                            {r.reviewed_at ? ` · ${formatDate(r.reviewed_at)}` : ""}
                           </span>
                         </div>
 
@@ -3007,6 +3043,16 @@ export default function FuelRequisition() {
         confirmLabel="Delete"
         confirmVariant="destructive"
         onConfirm={handleDeleteReq}
+      />
+
+      {/* Fuel Report by Filling Company / Station (PDF & CSV) */}
+      <FuelCostReportDialog
+        open={reportOpen}
+        onOpenChange={setReportOpen}
+        logs={fuelLogs}
+        machines={machines}
+        organisationName={organisation?.name || "LOGISTIXWARE LOGISTICS"}
+        extraStations={requisitions.map((r) => r.filling_station).filter(Boolean)}
       />
     </div>
   );

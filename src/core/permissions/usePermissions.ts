@@ -6,6 +6,7 @@
 import { useEffect, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
+import { isPlatformAdmin } from "@/lib/admin";
 
 export type Role = "owner" | "manager" | "hr" | "accountant" | "engineer" | "technician" | "viewer";
 
@@ -210,6 +211,31 @@ export function isRouteAllowedForScope(pathname: string, scope: DepartmentScope)
   }
 
   return true;
+}
+
+export function canApproveFuelRequisitions(params: {
+  role?: Role | null;
+  departmentScope?: DepartmentScope | null;
+  department?: string | null;
+  position?: string | null;
+  isOwner?: boolean;
+  isManager?: boolean;
+  isAdmin?: boolean;
+}): boolean {
+  if (params.isAdmin || params.isOwner || params.isManager) return true;
+  if (params.role === "owner" || params.role === "manager") return true;
+  if (params.departmentScope === "executive" || params.departmentScope === "fleet_manager") {
+    return true;
+  }
+  const combined = `${params.department || ""} ${params.position || ""}`.toLowerCase();
+  if (
+    /\b(general manager|fleet manager|operations manager|transport manager|managing director)\b/.test(
+      combined
+    )
+  ) {
+    return true;
+  }
+  return false;
 }
 
 export function resolveEffectiveMemberRole(
@@ -472,11 +498,24 @@ export function usePermissions() {
     role === "technician" ||
     (role === "viewer" && isFleetDispatchDept);
 
+  const isAdmin = isPlatformAdmin(user?.email);
+
   const departmentScope = resolveDepartmentScope({
     role,
     department: deptLower,
     isOwner: role === "owner",
     isManager: can("manager"),
+    isAdmin,
+  });
+
+  const canApproveFuel = canApproveFuelRequisitions({
+    role,
+    departmentScope,
+    department: deptLower,
+    position: (profile as any)?.position || (user?.user_metadata?.position as string) || null,
+    isOwner: role === "owner",
+    isManager: can("manager"),
+    isAdmin,
   });
 
   return {
@@ -487,8 +526,10 @@ export function usePermissions() {
     hasPermission,
     canAuthorTemplates,
     canWrite,
+    canApproveFuel,
+    isAdmin,
     isOwner: role === "owner",
-    isManager: can("manager"),
+    isManager: can("manager") || isAdmin,
     isHr: effectiveIsHr,
     isAccountant: effectiveIsAccountant,
     isEngineer: role === "engineer",

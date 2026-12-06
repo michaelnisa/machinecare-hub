@@ -202,13 +202,13 @@ const PRIORITY_BADGES: Record<FleetApprovalPriority, { label: string; badge: str
 };
 
 export default function FleetApprovals() {
-  const { profile, user } = useAuth();
-  const { isManager, isOwner, isAdmin, role } = useUserRole();
-  const { organisation } = useIndustry();
+  const { organisation: authOrg, profile, user } = useAuth();
+  const { isManager, isOwner, isAdmin, canApproveFuel, role } = useUserRole();
+  const { organisation: industryOrg } = useIndustry();
+  const organisation = authOrg || industryOrg;
   const isEnterprise = isEnterpriseFleet(organisation);
   const isMultiDepartment = isEnterprise;
   const canReview = isManager || isOwner || isAdmin || role === "engineer" || role === "accountant";
-  const canApproveFuel = Boolean(isManager || isOwner || isAdmin);
 
   const [searchParams] = useSearchParams();
   const [loading, setLoading] = useState(true);
@@ -219,7 +219,8 @@ export default function FleetApprovals() {
   const [activeTab, setActiveTab] = useState<string>(() => searchParams.get("tab") || "all");
   const [searchQuery, setSearchQuery] = useState("");
 
-  // Fuel Requisition Management Review & PDF modals
+  // Fuel Requisition Management Review, Dossier & PDF modals
+  const [selectedFuelDossier, setSelectedFuelDossier] = useState<FuelRequisitionRecord | null>(null);
   const [fuelReviewTarget, setFuelReviewTarget] = useState<FuelRequisitionRecord | null>(null);
   const [fuelReviewMode, setFuelReviewMode] = useState<"returned" | "rejected">("returned");
   const [fuelReviewReason, setFuelReviewReason] = useState("");
@@ -307,7 +308,7 @@ export default function FleetApprovals() {
   const [quote3Days, setQuote3Days] = useState("7");
   const [selectedVendorForApproval, setSelectedVendorForApproval] = useState<string>("");
 
-  const orgId = profile?.organisation_id || "";
+  const orgId = organisation?.id || profile?.organisation_id || "";
 
   const loadData = async () => {
     if (!orgId) return;
@@ -1065,12 +1066,60 @@ export default function FleetApprovals() {
         />
       ) : (
         <div className="space-y-3">
-          {/* Enterprise Fuel Requisition Approval Requests */}
+          {/* Enterprise Fuel Requisition Approval Requests (Unified Executive Approval Card + Chain Stepper) */}
           {filteredFuelRequisitions.map((freq) => {
             const isPending = freq.status === "pending_approval";
             const isApprovedLike = ["approved", "pending_allocation", "allocated", "closed"].includes(freq.status);
+            const isRejectedOrReturned = freq.status === "rejected" || freq.status === "returned";
             const displayLitres = freq.actual_litres ?? freq.requested_litres;
             const displayAmt = freq.actual_amount ?? freq.requested_amount;
+
+            const fuelChainSteps = [
+              {
+                key: "submitted",
+                label: "Submitted",
+                state: "done" as const,
+              },
+              {
+                key: "approval",
+                label: "Manager Approval",
+                state: isApprovedLike
+                  ? ("done" as const)
+                  : isRejectedOrReturned
+                  ? ("rejected" as const)
+                  : ("current" as const),
+              },
+              {
+                key: "pdf",
+                label: "Authorized PDF",
+                state:
+                  freq.status === "approved"
+                    ? ("current" as const)
+                    : ["pending_allocation", "allocated", "closed"].includes(freq.status)
+                    ? ("done" as const)
+                    : ("upcoming" as const),
+              },
+              {
+                key: "posted",
+                label: "Truck Account (1x)",
+                state:
+                  freq.status === "pending_allocation"
+                    ? ("current" as const)
+                    : ["allocated", "closed"].includes(freq.status)
+                    ? ("done" as const)
+                    : ("upcoming" as const),
+              },
+              {
+                key: "trip",
+                label: "Trip Account & Closed",
+                state:
+                  freq.status === "closed"
+                    ? ("done" as const)
+                    : freq.status === "allocated"
+                    ? ("current" as const)
+                    : ("upcoming" as const),
+              },
+            ];
 
             return (
               <div
@@ -1105,7 +1154,7 @@ export default function FleetApprovals() {
                         }`}
                       >
                         {isPending
-                          ? "Awaiting Management Approval"
+                          ? "Awaiting Manager Approval"
                           : freq.status.replace(/_/g, " ")}
                       </span>
                     </div>
@@ -1145,64 +1194,103 @@ export default function FleetApprovals() {
                   </div>
                 </div>
 
-                <div className="mt-4 pt-3 border-t border-border flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-[11px] text-muted-foreground">
-                    {freq.approval_code
-                      ? `Authorized Code: ${freq.approval_code} · Approved by ${freq.reviewed_by_name || "Management"}`
-                      : "Approved PDF Only · Unique Transaction Control"}
-                  </span>
+                {/* Visual Approval Chain Stepper (Matches Executive Approval Requests) */}
+                <div className="mt-4 pt-3 border-t border-border space-y-3">
+                  <div className="flex flex-wrap items-center gap-1 sm:gap-1.5">
+                    {fuelChainSteps.map((step, idx) => (
+                      <div key={step.key} className="flex items-center">
+                        <div
+                          className={`flex items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] font-medium border ${
+                            step.state === "done"
+                              ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-400"
+                              : step.state === "rejected"
+                              ? "bg-rose-500/10 border-rose-500/30 text-rose-700 dark:text-rose-400"
+                              : step.state === "current"
+                              ? "bg-amber-500/10 border-amber-500/30 text-amber-700 dark:text-amber-400 font-semibold ring-1 ring-amber-500/30"
+                              : "bg-muted/40 border-border text-muted-foreground"
+                          }`}
+                        >
+                          {step.state === "done" && <Check className="h-3 w-3" />}
+                          {step.state === "rejected" && <X className="h-3 w-3" />}
+                          {step.state === "current" && <Clock className="h-3 w-3" />}
+                          <span>{step.label}</span>
+                        </div>
+                        {idx < fuelChainSteps.length - 1 && (
+                          <ArrowRight className="h-3 w-3 text-muted-foreground/50 mx-0.5 shrink-0" />
+                        )}
+                      </div>
+                    ))}
+                  </div>
 
-                  <div className="flex flex-wrap items-center gap-2">
-                    {isPending && canApproveFuel && (
-                      <>
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          onClick={() => {
-                            setFuelReviewTarget(freq);
-                            setFuelReviewMode("returned");
-                            setFuelReviewReason("");
-                          }}
-                          className="gap-1 text-xs h-8 text-orange-700 hover:bg-orange-500/10 border-orange-500/30"
-                        >
-                          <RotateCcw className="h-3.5 w-3.5" /> Return
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          onClick={() => {
-                            setFuelReviewTarget(freq);
-                            setFuelReviewMode("rejected");
-                            setFuelReviewReason("");
-                          }}
-                          className="gap-1 text-xs h-8 text-rose-600 hover:bg-rose-500/10 border-rose-500/30"
-                        >
-                          <X className="h-3.5 w-3.5" /> Reject
-                        </Button>
-                        <Button
-                          size="sm"
-                          onClick={() => void handleQuickApproveFuel(freq)}
-                          className="gap-1 text-xs h-8 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold"
-                        >
-                          <Check className="h-3.5 w-3.5" /> Approve &amp; Unlock PDF
-                        </Button>
-                      </>
-                    )}
-                    {canGenerateAuthorizedPdf(freq.status) && (
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] text-muted-foreground">
+                      {freq.approval_code
+                        ? `Authorized Code: ${freq.approval_code} · Approved by ${freq.reviewed_by_name || "Management"}`
+                        : isPending && !canApproveFuel
+                        ? "Awaiting Manager / GM Authorization"
+                        : "Approved PDF Only · Unique Transaction Control"}
+                    </span>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      {isPending && canApproveFuel && (
+                        <>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => {
+                              setFuelReviewTarget(freq);
+                              setFuelReviewMode("returned");
+                              setFuelReviewReason("");
+                            }}
+                            className="gap-1 text-xs h-8 text-orange-700 hover:bg-orange-500/10 border-orange-500/30"
+                          >
+                            <RotateCcw className="h-3.5 w-3.5" /> Return
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => {
+                              setFuelReviewTarget(freq);
+                              setFuelReviewMode("rejected");
+                              setFuelReviewReason("");
+                            }}
+                            className="gap-1 text-xs h-8 text-rose-600 hover:bg-rose-500/10 border-rose-500/30"
+                          >
+                            <X className="h-3.5 w-3.5" /> Reject
+                          </Button>
+                          <Button
+                            size="sm"
+                            onClick={() => void handleQuickApproveFuel(freq)}
+                            className="gap-1 text-xs h-8 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold"
+                          >
+                            <Check className="h-3.5 w-3.5" /> Approve &amp; Unlock PDF
+                          </Button>
+                        </>
+                      )}
                       <Button
                         size="sm"
                         variant="outline"
-                        onClick={() => setFuelPdfTarget(freq)}
-                        className="gap-1 text-xs h-8 border-primary/30 text-primary hover:bg-primary/10"
+                        onClick={() => setSelectedFuelDossier(freq)}
+                        className="gap-1 text-xs h-8"
                       >
-                        <Printer className="h-3.5 w-3.5" /> Authorized PDF
+                        <Eye className="h-3.5 w-3.5" /> Review Dossier
                       </Button>
-                    )}
-                    <Button variant="ghost" size="sm" asChild className="gap-1 text-xs h-8">
-                      <Link to="/fleet/fuel-requisition">
-                        <ArrowRight className="h-3.5 w-3.5" /> Fuel Dept
-                      </Link>
-                    </Button>
+                      {canGenerateAuthorizedPdf(freq.status) && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => setFuelPdfTarget(freq)}
+                          className="gap-1 text-xs h-8 border-primary/30 text-primary hover:bg-primary/10"
+                        >
+                          <Printer className="h-3.5 w-3.5" /> Authorized PDF
+                        </Button>
+                      )}
+                      <Button variant="ghost" size="sm" asChild className="gap-1 text-xs h-8">
+                        <Link to="/fleet/fuel-requisition">
+                          <ArrowRight className="h-3.5 w-3.5" /> Fuel Dept
+                        </Link>
+                      </Button>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -2328,6 +2416,139 @@ export default function FleetApprovals() {
           </DialogContent>
         </Dialog>
       )}
+
+      {/* Fuel Requisition Executive Dossier & Review Modal */}
+      <Dialog open={!!selectedFuelDossier} onOpenChange={(v) => !v && setSelectedFuelDossier(null)}>
+        <DialogContent className="sm:max-w-xl max-h-[90vh] overflow-y-auto">
+          {selectedFuelDossier && (
+            <>
+              <DialogHeader>
+                <DialogTitle className="flex items-center gap-2 text-base">
+                  <Fuel className="h-5 w-5 text-primary" />
+                  Fuel Requisition Dossier · {selectedFuelDossier.requisition_number}
+                </DialogTitle>
+              </DialogHeader>
+              <div className="space-y-4 text-xs py-1">
+                <div className="grid grid-cols-2 gap-3 rounded-xl border border-border bg-muted/30 p-3.5">
+                  <div>
+                    <span className="text-[10px] uppercase text-muted-foreground block">Truck Plate</span>
+                    <span className="font-mono font-bold text-foreground">{selectedFuelDossier.truck_registration}</span>
+                  </div>
+                  <div>
+                    <span className="text-[10px] uppercase text-muted-foreground block">Driver</span>
+                    <span className="font-semibold text-foreground">{selectedFuelDossier.driver_name}</span>
+                  </div>
+                  <div>
+                    <span className="text-[10px] uppercase text-muted-foreground block">Filling Company / Station</span>
+                    <span className="font-semibold text-foreground">{selectedFuelDossier.filling_station}</span>
+                  </div>
+                  <div>
+                    <span className="text-[10px] uppercase text-muted-foreground block">Fuel Quantity &amp; Total</span>
+                    <span className="font-mono font-bold text-primary">
+                      {formatNumber(selectedFuelDossier.actual_litres ?? selectedFuelDossier.requested_litres)} L ·{" "}
+                      {selectedFuelDossier.currency}{" "}
+                      {formatNumber(selectedFuelDossier.actual_amount ?? selectedFuelDossier.requested_amount)}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-[10px] uppercase text-muted-foreground block">Requested By</span>
+                    <span className="font-medium text-foreground">
+                      {selectedFuelDossier.created_by_name || "Operations"} ({formatDate(selectedFuelDossier.submitted_at || selectedFuelDossier.created_at)})
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-[10px] uppercase text-muted-foreground block">Trip / Transaction Control</span>
+                    <span className="font-mono text-foreground">
+                      {selectedFuelDossier.transaction_id || selectedFuelDossier.requested_trip_ref || "Pending Trip Allocation"}
+                    </span>
+                  </div>
+                </div>
+
+                {selectedFuelDossier.remarks && (
+                  <div className="rounded-lg border border-border bg-card p-3">
+                    <span className="text-[10px] uppercase text-muted-foreground block mb-1">Operational Remarks</span>
+                    <p className="text-foreground">{selectedFuelDossier.remarks}</p>
+                  </div>
+                )}
+
+                {selectedFuelDossier.audit_trail && selectedFuelDossier.audit_trail.length > 0 && (
+                  <div className="space-y-1.5">
+                    <h4 className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
+                      Audit Trail ({selectedFuelDossier.audit_trail.length})
+                    </h4>
+                    <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
+                      {selectedFuelDossier.audit_trail.map((ev) => (
+                        <div
+                          key={ev.id}
+                          className="rounded-lg border border-border bg-card px-3 py-2 flex items-start justify-between gap-2"
+                        >
+                          <div>
+                            <p className="font-semibold text-foreground">{ev.label}</p>
+                            {ev.note && <p className="text-[11px] text-muted-foreground">{ev.note}</p>}
+                          </div>
+                          <div className="text-right text-[10px] text-muted-foreground shrink-0">
+                            <p className="font-medium text-foreground">{ev.actor_name}</p>
+                            <p>{formatDate(ev.timestamp)}</p>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <DialogFooter className="gap-2 border-t border-border pt-3">
+                <Button variant="outline" size="sm" onClick={() => setSelectedFuelDossier(null)}>
+                  Close
+                </Button>
+                {selectedFuelDossier.status === "pending_approval" && canApproveFuel && (
+                  <>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="text-orange-700 border-orange-500/30 hover:bg-orange-500/10 gap-1"
+                      onClick={() => {
+                        const target = selectedFuelDossier;
+                        setSelectedFuelDossier(null);
+                        setFuelReviewTarget(target);
+                        setFuelReviewMode("returned");
+                        setFuelReviewReason("");
+                      }}
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" /> Return
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="text-rose-600 border-rose-500/30 hover:bg-rose-500/10 gap-1"
+                      onClick={() => {
+                        const target = selectedFuelDossier;
+                        setSelectedFuelDossier(null);
+                        setFuelReviewTarget(target);
+                        setFuelReviewMode("rejected");
+                        setFuelReviewReason("");
+                      }}
+                    >
+                      <X className="h-3.5 w-3.5" /> Reject
+                    </Button>
+                    <Button
+                      size="sm"
+                      className="bg-emerald-600 hover:bg-emerald-700 text-white gap-1 font-semibold"
+                      onClick={() => {
+                        const target = selectedFuelDossier;
+                        setSelectedFuelDossier(null);
+                        void handleQuickApproveFuel(target);
+                      }}
+                    >
+                      <Check className="h-3.5 w-3.5" /> Approve &amp; Unlock PDF
+                    </Button>
+                  </>
+                )}
+              </DialogFooter>
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
 
       {/* Fuel Requisition Return / Reject Reason Dialog */}
       <Dialog open={!!fuelReviewTarget} onOpenChange={(v) => !v && setFuelReviewTarget(null)}>

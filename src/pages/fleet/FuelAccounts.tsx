@@ -13,6 +13,7 @@ import {
   type FleetVehicle,
 } from "@/lib/fleet-metadata";
 import { getOrganisationFuelLedger } from "@/services/financeService";
+import { FuelCostReportDialog } from "@/components/fleet/FuelCostReportDialog";
 import {
   listFuelRequisitions,
   buildUnifiedFuelAccountViews,
@@ -30,6 +31,7 @@ import {
   Search,
   RefreshCw,
   FileSpreadsheet,
+  FileDown,
   Lock,
   ArrowRight,
   Sparkles,
@@ -54,6 +56,7 @@ export default function FuelAccounts() {
     tabParam === "audit" ? "audit" : tabParam === "trip" ? "trip" : "truck"
   );
   const [search, setSearch] = useState("");
+  const [reportOpen, setReportOpen] = useState(false);
 
   useEffect(() => {
     if (tabParam === "audit") setActiveView("audit");
@@ -359,6 +362,15 @@ export default function FuelAccounts() {
           <Button variant="outline" size="sm" onClick={() => void loadData(true)} disabled={refreshing} className="gap-1.5">
             <RefreshCw className={cn("h-3.5 w-3.5", refreshing && "animate-spin")} />
             Refresh
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setReportOpen(true)}
+            className="gap-1.5 border-primary/40 text-primary hover:bg-primary/5 font-semibold"
+          >
+            <FileDown className="h-3.5 w-3.5" />
+            Fuel Report by Company (PDF)
           </Button>
           <Button variant="outline" size="sm" onClick={handleExportCsv} className="gap-1.5">
             <FileSpreadsheet className="h-3.5 w-3.5" />
@@ -756,6 +768,14 @@ export default function FuelAccounts() {
           </div>
         )
       )}
+      <FuelCostReportDialog
+        open={reportOpen}
+        onOpenChange={setReportOpen}
+        logs={fuelLogs}
+        machines={machines}
+        organisationName={organisation?.name || "LOGISTIXWARE LOGISTICS"}
+        extraStations={requisitions.map((r) => r.filling_station).filter(Boolean)}
+      />
     </div>
   );
 }

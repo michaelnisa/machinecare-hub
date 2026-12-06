@@ -113,7 +113,7 @@ describe("Weekly / Monthly / Yearly Fuel Cost Report", () => {
     expect(yearly.refillCount).toBe(4);
     expect(yearly.totalCostTzs).toBe(900000 + 650000 + 1200000 + 1500000);
 
-    // Filter by station
+    // Filter by station / filling company
     const asasOnly = buildFuelCostReport(logs, machines, {
       period: "yearly",
       yearValue: "2026",
@@ -121,6 +121,41 @@ describe("Weekly / Monthly / Yearly Fuel Cost Report", () => {
     });
     expect(asasOnly.refillCount).toBe(2);
     expect(asasOnly.totalCostTzs).toBe(2100000);
+
+    // Custom date range + All Time period + case-insensitive filling company match
+    const customRange = computeFuelPeriodRange("custom", {
+      customStartDate: "2026-12-01",
+      customEndDate: "2026-12-10",
+    });
+    expect(customRange.startDate).toBe("2026-12-01");
+    expect(customRange.endDate).toBe("2026-12-10");
+    expect(customRange.fileSlug).toBe("custom_2026-12-01_to_2026-12-10");
+
+    const customOlympic = buildFuelCostReport(logs, machines, {
+      period: "custom",
+      customStartDate: "2026-11-01",
+      customEndDate: "2026-12-31",
+      station: "olympic fuel",
+      usdToTzsRate: 2600,
+    });
+    expect(customOlympic.refillCount).toBe(1);
+    expect(customOlympic.totalCostTzs).toBe(650000);
+
+    const allTimeLakeOil = buildFuelCostReport(logs, machines, {
+      period: "all",
+      station: "lake oil",
+      usdToTzsRate: 2600,
+    });
+    expect(allTimeLakeOil.range.fileSlug).toBe("all_time");
+    expect(allTimeLakeOil.refillCount).toBe(1);
+    expect(allTimeLakeOil.totalCostTzs).toBe(1500000);
+
+    const allTime = buildFuelCostReport(logs, machines, {
+      period: "all",
+      usdToTzsRate: 2600,
+    });
+    expect(allTime.range.fileSlug).toBe("all_time");
+    expect(allTime.refillCount).toBe(4);
   });
 });
 

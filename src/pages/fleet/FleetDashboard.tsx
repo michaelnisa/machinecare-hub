@@ -113,10 +113,9 @@ type OpenWoGroup = { machineId: string; label: string; count: number; highestPri
 export default function FleetDashboard() {
   const navigate = useNavigate();
   const { user, profile, organisation } = useAuth();
-  const { isOwner, isManager, isAdmin, isAccountant } = useUserRole();
+  const { isOwner, isManager, isAccountant, canApproveFuel } = useUserRole();
   const { t } = useI18n();
   const isEnterprise = isEnterpriseFleet(organisation);
-  const canApproveFuel = Boolean(isOwner || isManager || isAdmin);
 
   const companyDisplayName =
     (organisation?.name && organisation.name !== "MachineCare" && organisation.name !== "My Company")

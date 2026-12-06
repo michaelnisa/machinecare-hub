@@ -145,7 +145,7 @@ export default function FinanceFuel() {
               className="gap-1.5 border-primary/40 text-primary hover:bg-primary/5 font-semibold"
             >
               <FileDown className="h-4 w-4" />
-              Fuel Cost Report (PDF)
+              Fuel Report by Company (PDF)
             </Button>
             <Button variant="outline" size="sm" onClick={handleExportCSV} className="gap-1.5">
               <FileSpreadsheet className="h-4 w-4" />

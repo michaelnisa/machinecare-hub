@@ -31,6 +31,8 @@ interface FuelCostReportDialogProps {
   logs: FuelLogLike[];
   machines: FuelMachineLike[];
   organisationName?: string;
+  extraStations?: string[];
+  defaultStation?: string;
 }
 
 export function FuelCostReportDialog({
@@ -39,18 +41,23 @@ export function FuelCostReportDialog({
   logs,
   machines,
   organisationName = "LOGISTIXWARE LOGISTICS",
+  extraStations = [],
+  defaultStation = "all",
 }: FuelCostReportDialogProps) {
   const today = new Date();
   const todayIso = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`;
   const currentMonthIso = todayIso.slice(0, 7);
+  const firstOfMonthIso = `${currentMonthIso}-01`;
   const currentYearStr = String(today.getFullYear());
 
   const [period, setPeriod] = useState<FuelReportPeriod>("monthly");
   const [weekDate, setWeekDate] = useState<string>(todayIso);
   const [monthValue, setMonthValue] = useState<string>(currentMonthIso);
   const [yearValue, setYearValue] = useState<string>(currentYearStr);
+  const [customStartDate, setCustomStartDate] = useState<string>(firstOfMonthIso);
+  const [customEndDate, setCustomEndDate] = useState<string>(todayIso);
   const [machineFilter, setMachineFilter] = useState<string>("all");
-  const [stationFilter, setStationFilter] = useState<string>("all");
+  const [stationFilter, setStationFilter] = useState<string>(defaultStation);
   const [exportingPdf, setExportingPdf] = useState(false);
 
   const sheetRef = useRef<HTMLDivElement>(null);
@@ -69,13 +76,34 @@ export function FuelCostReportDialog({
   }, [logs, currentYearStr, today]);
 
   const availableStations = useMemo(() => {
-    const set = new Set<string>(DEFAULT_FUEL_STATIONS);
-    logs.forEach((l) => {
-      const s = String(l.station || "").trim();
-      if (s) set.add(s);
-    });
-    return Array.from(set);
-  }, [logs]);
+    const map = new Map<string, string>();
+    const addStation = (raw?: string | null) => {
+      const s = String(raw || "").trim();
+      if (!s) return;
+      const key = s.toLowerCase();
+      if (!map.has(key)) map.set(key, s);
+    };
+    DEFAULT_FUEL_STATIONS.forEach(addStation);
+    extraStations.forEach(addStation);
+    logs.forEach((l) => addStation(l.station));
+    return Array.from(map.values());
+  }, [logs, extraStations]);
+
+  // Refill counts per fuel company for the active period & vehicle (for 1-click company chips)
+  const periodCompanySummary = useMemo(
+    () =>
+      buildFuelCostReport(logs, machines, {
+        period,
+        weekDate,
+        monthValue,
+        yearValue,
+        customStartDate,
+        customEndDate,
+        machineId: machineFilter,
+        station: "all",
+      }).byStation,
+    [logs, machines, period, weekDate, monthValue, yearValue, customStartDate, customEndDate, machineFilter]
+  );
 
   const report = useMemo(
     () =>
@@ -84,11 +112,21 @@ export function FuelCostReportDialog({
         weekDate,
         monthValue,
         yearValue,
+        customStartDate,
+        customEndDate,
         machineId: machineFilter,
         station: stationFilter,
       }),
-    [logs, machines, period, weekDate, monthValue, yearValue, machineFilter, stationFilter]
+    [logs, machines, period, weekDate, monthValue, yearValue, customStartDate, customEndDate, machineFilter, stationFilter]
   );
+
+  const companyFileSlug = useMemo(() => {
+    if (stationFilter === "all") return "All_Companies";
+    return stationFilter
+      .trim()
+      .replace(/[^a-zA-Z0-9]+/g, "_")
+      .replace(/^_+|_+$/g, "") || "Station";
+  }, [stationFilter]);
 
   const selectedVehicleLabel = useMemo(() => {
     if (machineFilter === "all") return "All Fleet Vehicles";
@@ -144,7 +182,7 @@ export function FuelCostReportDialog({
         heightLeft -= usableHeight;
       }
 
-      const fileName = `Fuel_Cost_Report_${report.range.fileSlug}.pdf`;
+      const fileName = `Fuel_Report_${companyFileSlug}_${report.range.fileSlug}.pdf`;
       pdf.save(fileName);
       toast.success(`Downloaded ${fileName}`);
     } catch (err: any) {
@@ -163,13 +201,13 @@ export function FuelCostReportDialog({
     const headers = [
       "Date",
       "Vehicle",
-      "Station",
+      "Fuel Company / Station",
       "Odometer (km)",
       "Litres (L)",
       "Original Amount",
       "Currency",
       "Cost (TZS)",
-      "Notes",
+      "Order / Receipt / Notes",
     ];
     const rows = report.transactions.map((t) => [
       t.recorded_at,
@@ -185,11 +223,11 @@ export function FuelCostReportDialog({
     const csv = "data:text/csv;charset=utf-8," + [headers.join(","), ...rows.map((r) => r.join(","))].join("\n");
     const link = document.createElement("a");
     link.href = encodeURI(csv);
-    link.download = `Fuel_Cost_Report_${report.range.fileSlug}.csv`;
+    link.download = `Fuel_Report_${companyFileSlug}_${report.range.fileSlug}.csv`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
-    toast.success("Fuel cost CSV exported");
+    toast.success("Fuel report CSV exported");
   };
 
   return (
@@ -221,10 +259,10 @@ export function FuelCostReportDialog({
             <div>
               <DialogTitle className="flex items-center gap-2 text-lg">
                 <Fuel className="h-5 w-5 text-primary" />
-                Fuel Cost Report (Weekly / Monthly / Yearly)
+                Fuel Report by Filling Company / Station
               </DialogTitle>
               <DialogDescription className="text-xs">
-                Filter fleet fuel costs by week, month, year, vehicle, or station and download as a formatted PDF.
+                Filter fleet fuel refills by filling company (e.g. ASAS Fuel, Lake Oil, Olympic, Total Energy), vehicle, and period — download as PDF or CSV.
               </DialogDescription>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -251,39 +289,57 @@ export function FuelCostReportDialog({
         <div className="rounded-xl border border-border bg-muted/30 p-3.5 space-y-3 print:hidden">
           <div className="flex flex-wrap items-center justify-between gap-3">
             {/* Period Tabs */}
-            <div className="inline-flex rounded-lg border border-border bg-background p-1">
-              {(["weekly", "monthly", "yearly"] as FuelReportPeriod[]).map((p) => (
+            <div className="inline-flex flex-wrap rounded-lg border border-border bg-background p-1 gap-0.5">
+              {(
+                [
+                  { id: "weekly", label: "Weekly" },
+                  { id: "monthly", label: "Monthly" },
+                  { id: "yearly", label: "Yearly" },
+                  { id: "custom", label: "Custom Range" },
+                  { id: "all", label: "All Time" },
+                ] as { id: FuelReportPeriod; label: string }[]
+              ).map((p) => (
                 <button
-                  key={p}
+                  key={p.id}
                   type="button"
-                  onClick={() => setPeriod(p)}
-                  className={`px-3.5 py-1.5 text-xs font-semibold rounded-md capitalize transition-colors cursor-pointer ${
-                    period === p
+                  onClick={() => setPeriod(p.id)}
+                  className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                    period === p.id
                       ? "bg-primary text-primary-foreground shadow-xs"
                       : "text-muted-foreground hover:text-foreground"
                   }`}
                 >
-                  {p}
+                  {p.label}
                 </button>
               ))}
             </div>
 
             {/* Quick This / Last shortcuts */}
-            <div className="flex items-center gap-1.5">
-              <Button type="button" size="sm" variant="outline" className="h-7 text-[11px]" onClick={() => handleShiftPeriod(0)}>
-                {period === "weekly" ? "This Week" : period === "monthly" ? "This Month" : "This Year"}
-              </Button>
-              <Button type="button" size="sm" variant="outline" className="h-7 text-[11px]" onClick={() => handleShiftPeriod(-1)}>
-                {period === "weekly" ? "Last Week" : period === "monthly" ? "Last Month" : "Last Year"}
-              </Button>
-            </div>
+            {(period === "weekly" || period === "monthly" || period === "yearly") && (
+              <div className="flex items-center gap-1.5">
+                <Button type="button" size="sm" variant="outline" className="h-7 text-[11px]" onClick={() => handleShiftPeriod(0)}>
+                  {period === "weekly" ? "This Week" : period === "monthly" ? "This Month" : "This Year"}
+                </Button>
+                <Button type="button" size="sm" variant="outline" className="h-7 text-[11px]" onClick={() => handleShiftPeriod(-1)}>
+                  {period === "weekly" ? "Last Week" : period === "monthly" ? "Last Month" : "Last Year"}
+                </Button>
+              </div>
+            )}
           </div>
 
           <div className="grid gap-3 sm:grid-cols-3">
             <div className="space-y-1">
               <Label className="text-[11px] font-semibold flex items-center gap-1">
                 <Calendar className="h-3 w-3 text-primary" />
-                {period === "weekly" ? "Select Date in Week" : period === "monthly" ? "Select Month" : "Select Year"}
+                {period === "weekly"
+                  ? "Select Date in Week"
+                  : period === "monthly"
+                  ? "Select Month"
+                  : period === "yearly"
+                  ? "Select Year"
+                  : period === "custom"
+                  ? "Custom Date Range"
+                  : "Date Scope"}
               </Label>
               {period === "weekly" && (
                 <Input
@@ -312,6 +368,29 @@ export function FuelCostReportDialog({
                   ))}
                 </select>
               )}
+              {period === "custom" && (
+                <div className="grid grid-cols-2 gap-1.5">
+                  <Input
+                    type="date"
+                    value={customStartDate}
+                    onChange={(e) => setCustomStartDate(e.target.value)}
+                    className="h-8 text-[11px] bg-background px-2"
+                    title="From date"
+                  />
+                  <Input
+                    type="date"
+                    value={customEndDate}
+                    onChange={(e) => setCustomEndDate(e.target.value)}
+                    className="h-8 text-[11px] bg-background px-2"
+                    title="To date"
+                  />
+                </div>
+              )}
+              {period === "all" && (
+                <div className="h-8 rounded-md border border-input bg-background/60 px-2.5 flex items-center text-xs text-muted-foreground">
+                  All recorded fuel transactions
+                </div>
+              )}
             </div>
 
             <div className="space-y-1">
@@ -334,19 +413,59 @@ export function FuelCostReportDialog({
 
             <div className="space-y-1">
               <Label className="text-[11px] font-semibold flex items-center gap-1">
-                <Building2 className="h-3 w-3 text-primary" /> Fuel Station
+                <Building2 className="h-3 w-3 text-primary" /> Fuel Company / Station
               </Label>
               <select
                 value={stationFilter}
                 onChange={(e) => setStationFilter(e.target.value)}
-                className="h-8 w-full rounded-md border border-input bg-background px-2.5 text-xs"
+                className="h-8 w-full rounded-md border border-input bg-background px-2.5 text-xs font-medium"
               >
-                <option value="all">All Fuel Stations</option>
+                <option value="all">All Fuel Companies / Stations</option>
                 {availableStations.map((st) => (
                   <option key={st} value={st}>{st}</option>
                 ))}
               </select>
             </div>
+          </div>
+
+          {/* 1-Click Fuel Company Quick-Select Pills */}
+          <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-border/60">
+            <span className="text-[10.5px] font-semibold text-muted-foreground uppercase tracking-wider mr-1">
+              Quick Filter Company:
+            </span>
+            <button
+              type="button"
+              onClick={() => setStationFilter("all")}
+              className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-colors cursor-pointer ${
+                stationFilter === "all"
+                  ? "bg-primary text-primary-foreground border-primary"
+                  : "bg-background text-foreground border-border hover:border-primary/40"
+              }`}
+            >
+              All Companies ({periodCompanySummary.reduce((s, x) => s + x.refills, 0)})
+            </button>
+            {availableStations.map((st) => {
+              const matched = periodCompanySummary.find(
+                (x) => x.station.toLowerCase() === st.toLowerCase()
+              );
+              const isSelected = stationFilter.toLowerCase() === st.toLowerCase();
+              return (
+                <button
+                  key={st}
+                  type="button"
+                  onClick={() => setStationFilter(st)}
+                  className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-colors cursor-pointer ${
+                    isSelected
+                      ? "bg-amber-600 text-white border-amber-600"
+                      : matched
+                      ? "bg-background text-foreground border-border hover:border-amber-500/50"
+                      : "bg-muted/40 text-muted-foreground border-border/60 hover:text-foreground"
+                  }`}
+                >
+                  {st} {matched ? `(${matched.refills})` : "(0)"}
+                </button>
+              );
+            })}
           </div>
         </div>
 
@@ -363,11 +482,13 @@ export function FuelCostReportDialog({
                 {organisationName}
               </h2>
               <p className="text-xs font-semibold uppercase tracking-wider text-amber-700 mt-0.5">
-                {period.toUpperCase()} FUEL COST &amp; CONSUMPTION REPORT
+                {stationFilter !== "all"
+                  ? `FUEL SUPPLIER / STATION STATEMENT — ${stationFilter.toUpperCase()}`
+                  : `${period === "all" ? "COMPLETE" : period.toUpperCase()} FUEL COST & FILLING COMPANY REPORT`}
               </p>
               <p className="text-[11px] text-slate-600 mt-1">
-                Vehicle Scope: <strong>{selectedVehicleLabel}</strong> · Station Scope:{" "}
-                <strong>{stationFilter === "all" ? "All Stations" : stationFilter}</strong>
+                Vehicle Scope: <strong>{selectedVehicleLabel}</strong> · Fuel Company:{" "}
+                <strong>{stationFilter === "all" ? "All Fuel Companies / Stations" : stationFilter}</strong>
               </p>
             </div>
             <div className="text-right">
@@ -375,7 +496,9 @@ export function FuelCostReportDialog({
                 {report.range.label}
               </div>
               <div className="text-[11px] text-slate-500 mt-1 font-mono">
-                Period: {report.range.startDate} to {report.range.endDate}
+                {period === "all"
+                  ? "Scope: Full Historical Ledger"
+                  : `Period: ${report.range.startDate} to ${report.range.endDate}`}
               </div>
               <div className="text-[10px] text-slate-500 font-mono">
                 Generated: {formatDate(new Date().toISOString())}
