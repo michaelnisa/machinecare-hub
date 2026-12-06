@@ -403,11 +403,13 @@ export default function GpsTripHistory() {
           </div>
 
           <div className="rounded-xl border border-border bg-card p-3 shadow-sm">
-            <span className="text-xs font-medium text-muted-foreground uppercase">Stops & Idling</span>
+            <span className="text-xs font-medium text-muted-foreground uppercase">Stops &amp; Idling</span>
             <div className="text-xl font-bold tracking-tight text-amber-600 mt-1">
               {report.stops.length} Stops ({Math.floor(report.stopDurationMinutes / 60)}h {report.stopDurationMinutes % 60}m)
             </div>
-            <span className="text-[11px] text-muted-foreground">Parked / Station time</span>
+            <span className="text-[11px] text-muted-foreground">
+              Engine Idle: {Math.floor(report.idleDurationMinutes / 60)}h {report.idleDurationMinutes % 60}m
+            </span>
           </div>
 
           <div className="rounded-xl border border-border bg-card p-3 shadow-sm">

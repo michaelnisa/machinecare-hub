@@ -2,9 +2,11 @@ import { useEffect, useRef, useState, useMemo } from "react";
 import { Link } from "react-router-dom";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
+import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   Dialog,
@@ -16,8 +18,19 @@ import {
 import {
   getLiveGpsFleet,
   getRecentVehicleTrail,
+  getGeofences,
+  dispatchVehicleCommand,
   toggleVehicleEngineImmobilizer,
+  getVehicleCommands,
+  cancelGpsCommand,
+  createGpsShareLink,
+  listGpsShareLinks,
+  revokeGpsShareLink,
+  reverseGeocodeCoords,
   type LiveTrackedVehicle,
+  type Geofence,
+  type GpsCommandRecord,
+  type GpsShareLink,
 } from "@/services/gpsService";
 import { GpsNavHeader } from "./GpsNavHeader";
 import { formatNumber } from "@/lib/format";
@@ -45,6 +58,13 @@ import {
   Check,
   MessageSquare,
   MapPin,
+  Target,
+  Satellite,
+  Fuel,
+  Thermometer,
+  Clock,
+  Trash2,
+  Send,
 } from "lucide-react";
 
 export type GpsMarkerStatus = "moving" | "idling" | "stopped" | "offline";
@@ -119,36 +139,53 @@ function createGpsVehicleIcon(
 
 export default function GpsLiveMap() {
   const { organisation, profile } = useAuth();
+  const orgId = organisation?.id || profile?.organisation_id || "";
   const [vehicles, setVehicles] = useState<LiveTrackedVehicle[]>([]);
+  const [geofences, setGeofences] = useState<Geofence[]>([]);
+  const [showGeofences, setShowGeofences] = useState(true);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<"all" | GpsMarkerStatus>("all");
   const [selectedVehicle, setSelectedVehicle] = useState<LiveTrackedVehicle | null>(null);
+  const [selectedAddress, setSelectedAddress] = useState<string | null>(null);
+  const [selectedCommands, setSelectedCommands] = useState<GpsCommandRecord[]>([]);
   const [followingVehicleId, setFollowingVehicleId] = useState<string | null>(null);
   const [mapLayer, setMapLayer] = useState<"streets" | "satellite">("streets");
 
-  // Share Dialog State
+  // Secure Expiring Share Link Dialog State
   const [shareModalOpen, setShareModalOpen] = useState(false);
   const [shareVehicle, setShareVehicle] = useState<LiveTrackedVehicle | null>(null);
+  const [shareExpiryHours, setShareExpiryHours] = useState<number>(24);
+  const [shareLabel, setShareLabel] = useState("");
+  const [shareRecipient, setShareRecipient] = useState("");
+  const [shareLinks, setShareLinks] = useState<GpsShareLink[]>([]);
+  const [activeShareToken, setActiveShareToken] = useState<string | null>(null);
+  const [creatingShare, setCreatingShare] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
 
   const mapContainerRef = useRef<HTMLDivElement>(null);
   const mapInstanceRef = useRef<L.Map | null>(null);
   const markersRef = useRef<Map<string, L.Marker>>(new Map());
+  const geofenceLayersRef = useRef<L.Layer[]>([]);
   const trailPolylineRef = useRef<L.Polyline | null>(null);
   const tileLayerRef = useRef<L.TileLayer | null>(null);
 
   const loadLiveFleet = async () => {
-    const orgId = organisation?.id || profile?.organisation_id;
     if (!orgId) return;
     try {
-      const data = await getLiveGpsFleet(orgId);
+      const [data, zones] = await Promise.all([
+        getLiveGpsFleet(orgId),
+        getGeofences(orgId),
+      ]);
       setVehicles(data);
+      setGeofences(zones.filter((z) => z.active));
 
-      // If currently following a vehicle, update selected reference
       if (followingVehicleId) {
         const updated = data.find((v) => v.vehicleId === followingVehicleId);
+        if (updated) setSelectedVehicle(updated);
+      } else if (selectedVehicle) {
+        const updated = data.find((v) => v.vehicleId === selectedVehicle.vehicleId);
         if (updated) setSelectedVehicle(updated);
       }
     } catch (err: any) {
@@ -160,10 +197,94 @@ export default function GpsLiveMap() {
   };
 
   useEffect(() => {
-    loadLiveFleet();
-    const interval = setInterval(loadLiveFleet, 10000);
-    return () => clearInterval(interval);
-  }, [organisation?.id, profile?.organisation_id]);
+    if (!orgId) return;
+    void loadLiveFleet();
+    const interval = setInterval(() => void loadLiveFleet(), 15000);
+
+    // Real-time stream on latest_vehicle_positions & gps_commands
+    const channel = supabase
+      .channel(`gps-live-map-${orgId}`)
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "latest_vehicle_positions", filter: `organisation_id=eq.${orgId}` },
+        () => void loadLiveFleet()
+      )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "gps_commands", filter: `organisation_id=eq.${orgId}` },
+        () => {
+          if (selectedVehicle) {
+            void getVehicleCommands(orgId, selectedVehicle.vehicleId, 5).then(setSelectedCommands);
+          }
+        }
+      )
+      .subscribe();
+
+    return () => {
+      clearInterval(interval);
+      supabase.removeChannel(channel);
+    };
+  }, [orgId]);
+
+  // Reverse-geocode selected vehicle + load recent 2-way Traccar commands
+  useEffect(() => {
+    if (!selectedVehicle) {
+      setSelectedAddress(null);
+      setSelectedCommands([]);
+      return;
+    }
+    if (orgId) {
+      void getVehicleCommands(orgId, selectedVehicle.vehicleId, 5).then(setSelectedCommands);
+    }
+    if (selectedVehicle.address) {
+      setSelectedAddress(selectedVehicle.address);
+    } else if (selectedVehicle.latitude != null && selectedVehicle.longitude != null) {
+      void reverseGeocodeCoords(selectedVehicle.latitude, selectedVehicle.longitude).then((addr) => {
+        if (addr) setSelectedAddress(addr);
+      });
+    } else {
+      setSelectedAddress(null);
+    }
+  }, [selectedVehicle?.vehicleId, selectedVehicle?.latitude, selectedVehicle?.longitude, orgId]);
+
+  // Render Active Geofence Overlays (Circles + Polygons) on Live Map
+  useEffect(() => {
+    const map = mapInstanceRef.current;
+    if (!map) return;
+
+    geofenceLayersRef.current.forEach((l) => l.remove());
+    geofenceLayersRef.current = [];
+
+    if (!showGeofences) return;
+
+    geofences.forEach((g) => {
+      const color = g.color || "#2563eb";
+      if (g.geofence_type === "polygon" && Array.isArray(g.polygon_coordinates) && g.polygon_coordinates.length >= 3) {
+        const poly = L.polygon(g.polygon_coordinates as L.LatLngExpression[], {
+          color,
+          fillColor: color,
+          fillOpacity: 0.14,
+          weight: 2,
+          dashArray: "6 4",
+        })
+          .addTo(map)
+          .bindTooltip(`${g.name}${g.speed_limit_kmh ? ` (Max ${g.speed_limit_kmh} km/h)` : ""}`);
+        geofenceLayersRef.current.push(poly);
+      } else if (g.center_latitude != null && g.center_longitude != null) {
+        const circle = L.circle([Number(g.center_latitude), Number(g.center_longitude)], {
+          radius: Number(g.radius_meters || 500),
+          color,
+          fillColor: color,
+          fillOpacity: 0.14,
+          weight: 2,
+          dashArray: "6 4",
+        })
+          .addTo(map)
+          .bindTooltip(`${g.name}${g.speed_limit_kmh ? ` (Max ${g.speed_limit_kmh} km/h)` : ""}`);
+        geofenceLayersRef.current.push(circle);
+      }
+    });
+  }, [geofences, showGeofences]);
 
   // Initialize Map
   useEffect(() => {
@@ -355,18 +476,34 @@ export default function GpsLiveMap() {
   const [immobilizing, setImmobilizing] = useState(false);
 
   const handleToggleImmobilizer = async (v: LiveTrackedVehicle) => {
-    const isCut = Boolean((v as any).relay_cut || (v as any).engine_immobilized);
+    const isCut = Boolean(v.engineImmobilized);
     const action = isCut ? "restore engine ignition" : "remotely cut the engine";
-    if (!window.confirm(`Are you sure you want to ${action} for vehicle ${v.plateNumber || v.name}?`)) {
+    const speedWarn =
+      !isCut && v.speedKmh > 10
+        ? `\n\nSAFETY GUARD: Vehicle is moving at ${v.speedKmh} km/h (>10 km/h). The command will be safely queued and executed automatically once speed drops below 10 km/h.`
+        : "";
+    if (!window.confirm(`Are you sure you want to ${action} for vehicle ${v.plateNumber || v.name}?${speedWarn}`)) {
       return;
     }
     setImmobilizing(true);
     try {
       const res = await toggleVehicleEngineImmobilizer(v.vehicleId, !isCut);
       if (res.success) {
-        toast.success(isCut ? "Engine ignition restored successfully" : "Engine cut signal transmitted. Ignition inhibited.");
+        if (res.deferred) {
+          toast.warning(res.message || "Engine cut deferred by highway speed safety guard (>10 km/h).");
+        } else {
+          toast.success(
+            res.message ||
+              (isCut
+                ? "Engine restore command dispatched to Traccar."
+                : "Engine cut command dispatched to Traccar.")
+          );
+        }
         await loadLiveFleet();
-        setSelectedVehicle((prev) => (prev ? ({ ...prev, relay_cut: !isCut, engine_immobilized: !isCut } as any) : null));
+        if (orgId) {
+          const cmds = await getVehicleCommands(orgId, v.vehicleId, 5);
+          setSelectedCommands(cmds);
+        }
       } else {
         toast.error(res.error || "Failed to execute immobilizer command");
       }
@@ -374,6 +511,35 @@ export default function GpsLiveMap() {
       toast.error("Execution failed");
     } finally {
       setImmobilizing(false);
+    }
+  };
+
+  const handlePingNow = async (v: LiveTrackedVehicle) => {
+    setImmobilizing(true);
+    try {
+      const res = await dispatchVehicleCommand(v.vehicleId, "positionSingle");
+      if (res.success) {
+        toast.success(res.message || "Live position poll sent to tracker via Traccar.");
+        if (orgId) {
+          const cmds = await getVehicleCommands(orgId, v.vehicleId, 5);
+          setSelectedCommands(cmds);
+        }
+      } else {
+        toast.error(res.error || "Failed to send ping command");
+      }
+    } finally {
+      setImmobilizing(false);
+    }
+  };
+
+  const handleCancelCmd = async (cmdId: string) => {
+    const res = await cancelGpsCommand(cmdId);
+    if (res.success && orgId && selectedVehicle) {
+      toast.info("Pending hardware command cancelled.");
+      const cmds = await getVehicleCommands(orgId, selectedVehicle.vehicleId, 5);
+      setSelectedCommands(cmds);
+    } else if (res.error) {
+      toast.error(res.error);
     }
   };
 
@@ -398,21 +564,68 @@ export default function GpsLiveMap() {
     }
   };
 
-  const handleOpenShare = (v: LiveTrackedVehicle) => {
+  const handleOpenShare = async (v: LiveTrackedVehicle) => {
     setShareVehicle(v);
     setCopiedLink(false);
+    setShareLabel("");
+    setShareRecipient("");
+    setShareExpiryHours(24);
+    setActiveShareToken(null);
     setShareModalOpen(true);
+    if (orgId) {
+      const existing = await listGpsShareLinks(orgId, v.vehicleId);
+      setShareLinks(existing);
+      const firstActive = existing.find(
+        (l) => !l.revoked_at && new Date(l.expires_at).getTime() > Date.now()
+      );
+      if (firstActive) setActiveShareToken(firstActive.token);
+    }
   };
 
-  const shareUrl = shareVehicle
-    ? `${window.location.origin}/track/${shareVehicle.vehicleId}`
+  const handleCreateSecureShareLink = async () => {
+    if (!orgId || !shareVehicle) return;
+    setCreatingShare(true);
+    try {
+      const res = await createGpsShareLink(orgId, shareVehicle.vehicleId, {
+        expiresInHours: shareExpiryHours,
+        label: shareLabel || `${shareVehicle.plateNumber || shareVehicle.name} Live Tracking`,
+        recipientName: shareRecipient,
+        createdByName: profile?.full_name || "Fleet Controller",
+      });
+      if (!res.success || !res.link) {
+        toast.error(res.error || "Failed to create secure tracking link");
+        return;
+      }
+      setActiveShareToken(res.link.token);
+      setShareLinks((prev) => [res.link!, ...prev]);
+      toast.success("Secure expiring customer tracking link created!");
+    } finally {
+      setCreatingShare(false);
+    }
+  };
+
+  const handleRevokeShare = async (linkId: string) => {
+    const res = await revokeGpsShareLink(linkId);
+    if (res.success && orgId && shareVehicle) {
+      toast.info("Tracking link revoked.");
+      const updated = await listGpsShareLinks(orgId, shareVehicle.vehicleId);
+      setShareLinks(updated);
+      const stillActive = updated.find(
+        (l) => !l.revoked_at && new Date(l.expires_at).getTime() > Date.now()
+      );
+      setActiveShareToken(stillActive?.token || null);
+    }
+  };
+
+  const shareUrl = activeShareToken
+    ? `${window.location.origin}/track/${activeShareToken}`
     : "";
 
   const handleCopyShareLink = () => {
     if (!shareUrl) return;
     navigator.clipboard.writeText(shareUrl);
     setCopiedLink(true);
-    toast.success("Live tracking link copied to clipboard!");
+    toast.success("Secure live tracking link copied!");
     setTimeout(() => setCopiedLink(false), 3000);
   };
 
@@ -619,7 +832,7 @@ export default function GpsLiveMap() {
             </div>
           )}
 
-          {/* Top Right Controls: Map Layer Switcher & Re-center */}
+          {/* Top Right Controls: Map Layer Switcher & Geofence Toggle */}
           <div className="absolute top-3 right-3 z-[1000] flex flex-col gap-2 pointer-events-auto">
             <Button
               size="sm"
@@ -629,6 +842,19 @@ export default function GpsLiveMap() {
             >
               <Layers className="h-3.5 w-3.5 mr-1.5 text-primary" />
               {mapLayer === "streets" ? "Satellite" : "Street"}
+            </Button>
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => setShowGeofences((prev) => !prev)}
+              className={`h-8 px-2.5 backdrop-blur border shadow-md text-xs font-medium ${
+                showGeofences
+                  ? "bg-primary/15 border-primary/40 text-primary"
+                  : "bg-card/90 border-border text-muted-foreground"
+              }`}
+            >
+              <Target className="h-3.5 w-3.5 mr-1.5" />
+              Zones ({geofences.length})
             </Button>
           </div>
 
@@ -682,13 +908,42 @@ export default function GpsLiveMap() {
                 </Button>
               </div>
 
-              <div className="mt-2 text-xs text-muted-foreground truncate">
-                {selectedVehicle.make || selectedVehicle.model
-                  ? `${selectedVehicle.make || ""} ${selectedVehicle.model || ""}`
-                  : selectedVehicle.name}
+              <div className="mt-2 flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                <span className="truncate">
+                  {selectedVehicle.make || selectedVehicle.model
+                    ? `${selectedVehicle.make || ""} ${selectedVehicle.model || ""}`
+                    : selectedVehicle.name}
+                </span>
+                <span
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold shrink-0 border ${
+                    selectedVehicle.connectionMode === "satellite"
+                      ? "bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 border-indigo-500/30"
+                      : selectedVehicle.connectionMode === "dual"
+                      ? "bg-sky-500/15 text-sky-600 dark:text-sky-300 border-sky-500/30"
+                      : "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/30"
+                  }`}
+                >
+                  {selectedVehicle.connectionMode === "satellite" ? (
+                    <Satellite className="h-2.5 w-2.5" />
+                  ) : (
+                    <Radio className="h-2.5 w-2.5" />
+                  )}
+                  {selectedVehicle.connectionMode === "satellite"
+                    ? selectedVehicle.satelliteProvider || "Satellite Link"
+                    : selectedVehicle.connectionMode === "dual"
+                    ? "Dual GSM + Sat"
+                    : "4G Cellular"}
+                </span>
               </div>
 
-              <div className="mt-3 grid grid-cols-2 gap-2 text-[11px] bg-muted/40 p-2.5 rounded-xl border border-border/50">
+              {selectedAddress && (
+                <div className="mt-1.5 text-[11px] text-muted-foreground flex items-start gap-1">
+                  <MapPin className="h-3 w-3 text-primary shrink-0 mt-0.5" />
+                  <span className="line-clamp-2">{selectedAddress}</span>
+                </div>
+              )}
+
+              <div className="mt-2.5 grid grid-cols-2 gap-2 text-[11px] bg-muted/40 p-2.5 rounded-xl border border-border/50">
                 <div>
                   <span className="text-muted-foreground block text-[10px] uppercase">Speed</span>
                   <span className="font-semibold text-emerald-600 font-mono">
@@ -708,14 +963,30 @@ export default function GpsLiveMap() {
                   </span>
                 </div>
                 <div>
-                  <span className="text-muted-foreground block text-[10px] uppercase">Battery</span>
+                  <span className="text-muted-foreground block text-[10px] uppercase">Battery / Sats</span>
                   <span className="font-mono text-foreground">
-                    {selectedVehicle.batteryVoltage ? `${selectedVehicle.batteryVoltage} V` : "—"}
+                    {selectedVehicle.batteryVoltage ? `${selectedVehicle.batteryVoltage}V` : "—"} · {selectedVehicle.satelliteCount || 0} Sats
                   </span>
                 </div>
+                {selectedVehicle.fuelLevelLitres != null && (
+                  <div>
+                    <span className="text-muted-foreground block text-[10px] uppercase">Fuel Tank (LLS)</span>
+                    <span className="font-mono font-semibold text-amber-600 inline-flex items-center gap-1">
+                      <Fuel className="h-3 w-3" /> {formatNumber(selectedVehicle.fuelLevelLitres)} L
+                    </span>
+                  </div>
+                )}
+                {selectedVehicle.temperatureC != null && (
+                  <div>
+                    <span className="text-muted-foreground block text-[10px] uppercase">Cargo Temp</span>
+                    <span className="font-mono font-semibold text-sky-600 inline-flex items-center gap-1">
+                      <Thermometer className="h-3 w-3" /> {selectedVehicle.temperatureC}°C
+                    </span>
+                  </div>
+                )}
               </div>
 
-              {/* Action Buttons: Follow / Go with it, Share, Replay, Immobilizer */}
+              {/* Action Buttons: Follow / Go with it, Share */}
               <div className="mt-3 grid grid-cols-2 gap-2">
                 <Button
                   size="sm"
@@ -734,69 +1005,114 @@ export default function GpsLiveMap() {
                 <Button
                   size="sm"
                   variant="outline"
-                  onClick={() => handleOpenShare(selectedVehicle)}
+                  onClick={() => void handleOpenShare(selectedVehicle)}
                   className="h-8 text-xs font-medium border-border hover:bg-muted"
                 >
                   <Share2 className="h-3.5 w-3.5 mr-1 text-primary" />
-                  Share Link
+                  Secure Share
                 </Button>
               </div>
 
-              {/* Remote Immobilizer Action Strip */}
+              {/* Real 2-Way Traccar Hardware Command Strip */}
               {(() => {
-                const isCut = Boolean((selectedVehicle as any).relay_cut || (selectedVehicle as any).engine_immobilized);
+                const isCut = Boolean(selectedVehicle.engineImmobilized);
+                const latestCmd = selectedCommands[0] || null;
                 return (
-                  <div className="mt-3 pt-3 border-t border-border flex items-center justify-between gap-2">
-                    <div>
-                      <div className="text-[10px] uppercase text-muted-foreground font-medium">Remote Relay</div>
-                      <div className="text-xs font-semibold">
-                        {isCut ? (
-                          <span className="text-rose-600 inline-flex items-center gap-1">
-                            <ZapOff className="h-3 w-3" /> Cut (Inhibited)
-                          </span>
-                        ) : (
-                          <span className="text-emerald-600 inline-flex items-center gap-1">
-                            <Zap className="h-3 w-3" /> Normal (Ready)
-                          </span>
-                        )}
+                  <div className="mt-3 pt-3 border-t border-border space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <div className="text-[10px] uppercase text-muted-foreground font-medium">Traccar 2-Way Relay</div>
+                        <div className="text-xs font-semibold">
+                          {isCut ? (
+                            <span className="text-rose-600 inline-flex items-center gap-1">
+                              <ZapOff className="h-3 w-3" /> Cut (Inhibited)
+                            </span>
+                          ) : (
+                            <span className="text-emerald-600 inline-flex items-center gap-1">
+                              <Zap className="h-3 w-3" /> Normal (Ready)
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1">
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={immobilizing}
+                          onClick={() => void handlePingNow(selectedVehicle)}
+                          className="h-7 text-[11px] px-2"
+                          title="Send positionSingle ping via Traccar"
+                        >
+                          <Send className="h-3 w-3 mr-1 text-primary" />
+                          Ping
+                        </Button>
+                        <Link
+                          to={`/gps/replay?vehicleId=${selectedVehicle.vehicleId}`}
+                          className="h-7 text-[11px] px-2 inline-flex items-center rounded-lg border border-border hover:bg-muted text-muted-foreground font-medium"
+                        >
+                          <History className="h-3 w-3 mr-1 text-primary" />
+                          Replay
+                        </Link>
+                        <Button
+                          size="sm"
+                          variant={isCut ? "default" : "destructive"}
+                          disabled={immobilizing}
+                          onClick={() => void handleToggleImmobilizer(selectedVehicle)}
+                          className={`h-7 text-[11px] px-2 font-semibold ${
+                            isCut
+                              ? "bg-emerald-600 hover:bg-emerald-700 text-white"
+                              : "bg-rose-600 hover:bg-rose-700 text-white"
+                          }`}
+                        >
+                          {immobilizing ? (
+                            "..."
+                          ) : isCut ? (
+                            <>
+                              <Power className="h-3 w-3 mr-1" /> Restore
+                            </>
+                          ) : (
+                            <>
+                              <PowerOff className="h-3 w-3 mr-1" /> Cut
+                            </>
+                          )}
+                        </Button>
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-1.5">
-                      <Link
-                        to={`/gps/replay?vehicleId=${selectedVehicle.vehicleId}`}
-                        className="h-7 text-xs px-2.5 inline-flex items-center rounded-lg border border-border hover:bg-muted text-muted-foreground font-medium"
-                      >
-                        <History className="h-3 w-3 mr-1 text-primary" />
-                        Replay
-                      </Link>
-
-                      <Button
-                        size="sm"
-                        variant={isCut ? "default" : "destructive"}
-                        disabled={immobilizing}
-                        onClick={() => handleToggleImmobilizer(selectedVehicle)}
-                        className={`h-7 text-xs px-2.5 font-semibold ${
-                          isCut
-                            ? "bg-emerald-600 hover:bg-emerald-700 text-white"
-                            : "bg-rose-600 hover:bg-rose-700 text-white"
-                        }`}
-                      >
-                        {immobilizing ? (
-                          "Sending..."
-                        ) : isCut ? (
-                          <>
-                            <Power className="h-3 w-3 mr-1" />
-                            Restore
-                          </>
-                        ) : (
-                          <>
-                            <PowerOff className="h-3 w-3 mr-1" />
-                            Cut
-                          </>
+                    {latestCmd && (
+                      <div className="rounded-lg bg-muted/50 border border-border/60 px-2.5 py-1.5 text-[10px] flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <span className="font-mono font-bold text-foreground">{latestCmd.command_type}</span>
+                          <span className="mx-1 text-muted-foreground">·</span>
+                          <span
+                            className={`font-semibold uppercase ${
+                              latestCmd.status === "sent" || latestCmd.status === "acknowledged"
+                                ? "text-emerald-600"
+                                : latestCmd.status === "deferred_speed_guard"
+                                ? "text-amber-600"
+                                : latestCmd.status === "failed"
+                                ? "text-rose-600"
+                                : "text-sky-600"
+                            }`}
+                          >
+                            {latestCmd.status.replace(/_/g, " ")}
+                          </span>
+                          {latestCmd.response_message && (
+                            <p className="text-muted-foreground truncate">{latestCmd.response_message}</p>
+                          )}
+                        </div>
+                        {(latestCmd.status === "queued" || latestCmd.status === "deferred_speed_guard") && (
+                          <button
+                            type="button"
+                            onClick={() => void handleCancelCmd(latestCmd.id)}
+                            className="text-rose-600 hover:underline font-semibold shrink-0"
+                          >
+                            Cancel
+                          </button>
                         )}
-                      </Button>
-                    </div>
+                      </div>
+                    )}
                   </div>
                 );
               })()}
@@ -805,59 +1121,176 @@ export default function GpsLiveMap() {
         </div>
       </div>
 
-      {/* Share Tracking Link Modal */}
+      {/* Secure Expiring Customer Share Link Modal */}
       <Dialog open={shareModalOpen} onOpenChange={setShareModalOpen}>
-        <DialogContent className="max-w-md">
+        <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
               <Share2 className="h-5 w-5 text-primary" />
-              Share Live Tracking with Customer
+              Secure Customer Live Tracking Link
             </DialogTitle>
-            <DialogDescription>
-              Anyone with this link can watch vehicle{" "}
-              <strong>{shareVehicle?.plateNumber || shareVehicle?.name}</strong> live on their phone or desktop in real-time without signing in.
+            <DialogDescription className="text-xs">
+              Generate a signed, expiring live tracking link for{" "}
+              <strong>{shareVehicle?.plateNumber || shareVehicle?.name}</strong>. Customers can view live location without signing in and you can revoke access anytime.
             </DialogDescription>
           </DialogHeader>
 
-          <div className="space-y-4 py-2">
-            <div className="flex items-center gap-2">
-              <Input
-                readOnly
-                value={shareUrl}
-                className="font-mono text-xs h-9 bg-muted/60"
-              />
+          <div className="space-y-4 py-1 text-xs">
+            <div className="grid grid-cols-2 gap-2.5">
+              <div>
+                <Label className="text-[11px]">Link Label / Trip Reference</Label>
+                <Input
+                  placeholder="e.g. Load #442 Dar → Lusaka"
+                  value={shareLabel}
+                  onChange={(e) => setShareLabel(e.target.value)}
+                  className="mt-1 h-8 text-xs"
+                />
+              </div>
+              <div>
+                <Label className="text-[11px]">Customer / Recipient</Label>
+                <Input
+                  placeholder="e.g. Bonite Bottlers"
+                  value={shareRecipient}
+                  onChange={(e) => setShareRecipient(e.target.value)}
+                  className="mt-1 h-8 text-xs"
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <Clock className="h-3.5 w-3.5 text-muted-foreground" />
+                <span className="text-[11px] font-medium text-muted-foreground">Expires in:</span>
+                {[
+                  { h: 2, label: "2h" },
+                  { h: 12, label: "12h" },
+                  { h: 24, label: "24h" },
+                  { h: 72, label: "3 Days" },
+                  { h: 168, label: "7 Days" },
+                ].map((opt) => (
+                  <button
+                    key={opt.h}
+                    type="button"
+                    onClick={() => setShareExpiryHours(opt.h)}
+                    className={`px-2 py-1 rounded text-[11px] font-semibold border transition-colors ${
+                      shareExpiryHours === opt.h
+                        ? "bg-primary text-primary-foreground border-primary"
+                        : "bg-muted/40 text-muted-foreground border-border hover:text-foreground"
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
               <Button
                 size="sm"
-                onClick={handleCopyShareLink}
-                className="h-9 px-3 gap-1 shrink-0"
+                onClick={() => void handleCreateSecureShareLink()}
+                disabled={creatingShare}
+                className="h-8 text-xs font-semibold"
               >
-                {copiedLink ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
-                {copiedLink ? "Copied" : "Copy"}
+                {creatingShare ? "Generating..." : "Generate New Link"}
               </Button>
             </div>
 
-            <div className="flex items-center gap-2">
-              <a
-                href={`https://wa.me/?text=${encodeURIComponent(
-                  `Track vehicle ${shareVehicle?.plateNumber || shareVehicle?.name} live: ${shareUrl}`
-                )}`}
-                target="_blank"
-                rel="noreferrer"
-                className="flex-1 h-9 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-xs inline-flex items-center justify-center gap-1.5 transition-colors"
-              >
-                <MessageSquare className="h-3.5 w-3.5" />
-                Share via WhatsApp
-              </a>
+            {shareUrl && (
+              <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-3 space-y-2.5">
+                <div className="flex items-center gap-2">
+                  <Input
+                    readOnly
+                    value={shareUrl}
+                    className="font-mono text-[11px] h-8 bg-background"
+                  />
+                  <Button
+                    size="sm"
+                    onClick={handleCopyShareLink}
+                    className="h-8 px-3 gap-1 shrink-0"
+                  >
+                    {copiedLink ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                    {copiedLink ? "Copied" : "Copy"}
+                  </Button>
+                </div>
 
-              <a
-                href={`sms:?body=${encodeURIComponent(
-                  `Track vehicle ${shareVehicle?.plateNumber || shareVehicle?.name} live: ${shareUrl}`
-                )}`}
-                className="h-9 px-4 rounded-md border border-border hover:bg-muted text-foreground font-semibold text-xs inline-flex items-center justify-center gap-1.5 transition-colors"
-              >
-                SMS
-              </a>
-            </div>
+                <div className="flex items-center gap-2">
+                  <a
+                    href={`https://wa.me/?text=${encodeURIComponent(
+                      `Track vehicle ${shareVehicle?.plateNumber || shareVehicle?.name} live: ${shareUrl}`
+                    )}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="flex-1 h-8 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-xs inline-flex items-center justify-center gap-1.5 transition-colors"
+                  >
+                    <MessageSquare className="h-3.5 w-3.5" />
+                    Share via WhatsApp
+                  </a>
+                  <a
+                    href={`sms:?body=${encodeURIComponent(
+                      `Track vehicle ${shareVehicle?.plateNumber || shareVehicle?.name} live: ${shareUrl}`
+                    )}`}
+                    className="h-8 px-4 rounded-md border border-border hover:bg-muted text-foreground font-semibold text-xs inline-flex items-center justify-center gap-1.5 transition-colors"
+                  >
+                    SMS
+                  </a>
+                </div>
+              </div>
+            )}
+
+            {shareLinks.length > 0 && (
+              <div className="space-y-1.5 pt-2 border-t border-border">
+                <div className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider">
+                  Issued Share Links ({shareLinks.length})
+                </div>
+                <div className="space-y-1.5 max-h-40 overflow-y-auto pr-1">
+                  {shareLinks.map((lnk) => {
+                    const isExpired = new Date(lnk.expires_at).getTime() <= Date.now();
+                    const isActive = !lnk.revoked_at && !isExpired;
+                    return (
+                      <div
+                        key={lnk.id}
+                        className="flex items-center justify-between gap-2 rounded-lg border border-border bg-muted/30 px-2.5 py-1.5 text-[11px]"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-semibold text-foreground truncate">
+                            {lnk.label || "Live Tracking Link"}
+                            {lnk.recipient_name ? ` · ${lnk.recipient_name}` : ""}
+                          </div>
+                          <div className="text-[10px] text-muted-foreground">
+                            {lnk.revoked_at
+                              ? "Revoked"
+                              : isExpired
+                              ? "Expired"
+                              : `Expires ${new Date(lnk.expires_at).toLocaleString()}`}{" "}
+                            · {lnk.access_count || 0} views
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {isActive && (
+                            <>
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                className="h-6 px-2 text-[10px]"
+                                onClick={() => setActiveShareToken(lnk.token)}
+                              >
+                                Select
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                className="h-6 w-6 p-0 text-rose-600 hover:bg-rose-500/10"
+                                title="Revoke Link"
+                                onClick={() => void handleRevokeShare(lnk.id)}
+                              >
+                                <Trash2 className="h-3 w-3" />
+                              </Button>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
         </DialogContent>
       </Dialog>

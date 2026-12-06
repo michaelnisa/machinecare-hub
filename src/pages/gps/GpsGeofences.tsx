@@ -20,6 +20,7 @@ import {
 import {
   getGeofences,
   createGeofence,
+  updateGeofence,
   deleteGeofence,
   Geofence,
 } from "@/services/gpsService";
@@ -32,20 +33,27 @@ import {
   ArrowLeft,
   CheckCircle2,
   Layers,
+  Pentagon,
+  Circle,
+  Undo2,
+  Power,
 } from "lucide-react";
 import { toast } from "sonner";
 
 export default function GpsGeofences() {
-  const { organisation } = useAuth();
+  const { organisation, profile } = useAuth();
+  const orgId = organisation?.id || profile?.organisation_id || "";
   const [loading, setLoading] = useState(true);
   const [geofences, setGeofences] = useState<Geofence[]>([]);
 
-  // Create Modal
+  // Create Modal + Interactive Polygon Drawing State
   const [modalOpen, setModalOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [geofenceType, setGeofenceType] = useState<"circle" | "polygon">("circle");
+  const [drawingPolygon, setDrawingPolygon] = useState(false);
+  const [polygonPoints, setPolygonPoints] = useState<[number, number][]>([]);
   const [centerLat, setCenterLat] = useState("-6.8211");
   const [centerLng, setCenterLng] = useState("39.2812");
   const [radiusMeters, setRadiusMeters] = useState("1000");
@@ -57,12 +65,18 @@ export default function GpsGeofences() {
   const mapContainerRef = useRef<HTMLDivElement>(null);
   const mapInstanceRef = useRef<L.Map | null>(null);
   const geofenceLayersRef = useRef<Map<string, L.Layer>>(new Map());
+  const draftLayersRef = useRef<L.Layer[]>([]);
+  const drawingPolygonRef = useRef(false);
+
+  useEffect(() => {
+    drawingPolygonRef.current = drawingPolygon;
+  }, [drawingPolygon]);
 
   const loadData = async () => {
-    if (!organisation?.id) return;
+    if (!orgId) return;
     setLoading(true);
     try {
-      const data = await getGeofences(organisation.id);
+      const data = await getGeofences(orgId);
       setGeofences(data);
     } catch (err) {
       toast.error("Failed to load geofences");
@@ -72,8 +86,8 @@ export default function GpsGeofences() {
   };
 
   useEffect(() => {
-    loadData();
-  }, [organisation?.id]);
+    void loadData();
+  }, [orgId]);
 
   // Initialize Map
   useEffect(() => {
@@ -89,10 +103,16 @@ export default function GpsGeofences() {
       maxZoom: 19,
     }).addTo(map);
 
-    // Map click handler to pre-fill coordinates
     map.on("click", (e: L.LeafletMouseEvent) => {
-      setCenterLat(e.latlng.lat.toFixed(6));
-      setCenterLng(e.latlng.lng.toFixed(6));
+      if (drawingPolygonRef.current) {
+        setPolygonPoints((prev) => [
+          ...prev,
+          [Number(e.latlng.lat.toFixed(6)), Number(e.latlng.lng.toFixed(6))],
+        ]);
+      } else {
+        setCenterLat(e.latlng.lat.toFixed(6));
+        setCenterLng(e.latlng.lng.toFixed(6));
+      }
     });
 
     mapInstanceRef.current = map;
@@ -103,12 +123,53 @@ export default function GpsGeofences() {
     };
   }, []);
 
-  // Render Geofence Shapes
+  // Render live draft polygon preview while drawing
   useEffect(() => {
     const map = mapInstanceRef.current;
     if (!map) return;
 
-    // Clear existing
+    draftLayersRef.current.forEach((l) => l.remove());
+    draftLayersRef.current = [];
+
+    if (polygonPoints.length === 0) return;
+
+    polygonPoints.forEach((pt, idx) => {
+      const marker = L.circleMarker(pt, {
+        radius: 6,
+        fillColor: "#10b981",
+        color: "#ffffff",
+        weight: 2,
+        fillOpacity: 1,
+      })
+        .addTo(map)
+        .bindTooltip(`Vertex #${idx + 1}`);
+      draftLayersRef.current.push(marker);
+    });
+
+    if (polygonPoints.length >= 3) {
+      const poly = L.polygon(polygonPoints as L.LatLngExpression[], {
+        color: "#10b981",
+        fillColor: "#10b981",
+        fillOpacity: 0.25,
+        weight: 2.5,
+        dashArray: "5 4",
+      }).addTo(map);
+      draftLayersRef.current.push(poly);
+    } else if (polygonPoints.length === 2) {
+      const line = L.polyline(polygonPoints as L.LatLngExpression[], {
+        color: "#10b981",
+        weight: 2.5,
+        dashArray: "5 4",
+      }).addTo(map);
+      draftLayersRef.current.push(line);
+    }
+  }, [polygonPoints]);
+
+  // Render Saved Geofence Shapes (Circles AND Polygons!)
+  useEffect(() => {
+    const map = mapInstanceRef.current;
+    if (!map) return;
+
     geofenceLayersRef.current.forEach((layer) => layer.remove());
     geofenceLayersRef.current.clear();
 
@@ -116,50 +177,87 @@ export default function GpsGeofences() {
     let count = 0;
 
     geofences.forEach((g) => {
-      if (g.geofence_type === "circle" && g.center_latitude != null && g.center_longitude != null) {
-        const circle = L.circle([g.center_latitude, g.center_longitude], {
-          radius: g.radius_meters || 1000,
-          color: g.color || "#2563eb",
-          fillColor: g.color || "#2563eb",
-          fillOpacity: 0.25,
+      const zoneColor = g.active ? g.color || "#2563eb" : "#94a3b8";
+      if (g.geofence_type === "polygon" && Array.isArray(g.polygon_coordinates) && g.polygon_coordinates.length >= 3) {
+        const poly = L.polygon(g.polygon_coordinates as L.LatLngExpression[], {
+          color: zoneColor,
+          fillColor: zoneColor,
+          fillOpacity: g.active ? 0.25 : 0.08,
           weight: 2,
         }).addTo(map);
-
-        circle.bindPopup(
-          `<div><strong>${g.name}</strong></div>
-           <div class="text-xs text-gray-500">${g.description || "Geofenced zone"}</div>
-           <div class="text-xs mt-1">Radius: ${g.radius_meters || 1000}m</div>`
+        poly.bindPopup(
+          `<div><strong>${g.name}</strong> (${g.active ? "Active" : "Paused"})</div>
+           <div class="text-xs text-gray-500">${g.description || "Polygon zone"}</div>
+           <div class="text-xs mt-1">${g.polygon_coordinates.length} vertices${g.speed_limit_kmh ? ` · Max ${g.speed_limit_kmh} km/h` : ""}</div>`
         );
-
+        geofenceLayersRef.current.set(g.id, poly);
+        g.polygon_coordinates.forEach((pt) => bounds.extend(pt));
+        count++;
+      } else if (g.center_latitude != null && g.center_longitude != null) {
+        const circle = L.circle([g.center_latitude, g.center_longitude], {
+          radius: g.radius_meters || 1000,
+          color: zoneColor,
+          fillColor: zoneColor,
+          fillOpacity: g.active ? 0.25 : 0.08,
+          weight: 2,
+        }).addTo(map);
+        circle.bindPopup(
+          `<div><strong>${g.name}</strong> (${g.active ? "Active" : "Paused"})</div>
+           <div class="text-xs text-gray-500">${g.description || "Circular zone"}</div>
+           <div class="text-xs mt-1">Radius: ${g.radius_meters || 1000}m${g.speed_limit_kmh ? ` · Max ${g.speed_limit_kmh} km/h` : ""}</div>`
+        );
         geofenceLayersRef.current.set(g.id, circle);
         bounds.extend([g.center_latitude, g.center_longitude]);
         count++;
       }
     });
 
-    if (count > 0) {
+    if (count > 0 && !drawingPolygon) {
       map.fitBounds(bounds, { padding: [50, 50], maxZoom: 14 });
     }
-  }, [geofences]);
+  }, [geofences, drawingPolygon]);
+
+  const handleToggleActive = async (g: Geofence) => {
+    const res = await updateGeofence(g.id, { active: !g.active });
+    if (res.success) {
+      toast.success(`Geofence '${g.name}' ${!g.active ? "activated" : "paused"}`);
+      void loadData();
+    } else {
+      toast.error(res.error || "Failed to update geofence");
+    }
+  };
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!organisation?.id) return;
+    if (!orgId) return;
     if (!name.trim()) {
       toast.error("Please enter a geofence name.");
+      return;
+    }
+    if (geofenceType === "polygon" && polygonPoints.length < 3) {
+      toast.error("Please click at least 3 corner points on the map to define a polygon zone.");
       return;
     }
 
     setSubmitting(true);
     try {
-      const res = await createGeofence(organisation.id, {
+      const centroidLat =
+        geofenceType === "polygon"
+          ? polygonPoints.reduce((s, p) => s + p[0], 0) / polygonPoints.length
+          : Number(centerLat);
+      const centroidLng =
+        geofenceType === "polygon"
+          ? polygonPoints.reduce((s, p) => s + p[1], 0) / polygonPoints.length
+          : Number(centerLng);
+
+      const res = await createGeofence(orgId, {
         name: name.trim(),
         description: description.trim() || null,
         geofence_type: geofenceType,
-        center_latitude: Number(centerLat),
-        center_longitude: Number(centerLng),
-        radius_meters: Number(radiusMeters || 1000),
-        polygon_coordinates: null,
+        center_latitude: Number(centroidLat.toFixed(6)),
+        center_longitude: Number(centroidLng.toFixed(6)),
+        radius_meters: geofenceType === "circle" ? Number(radiusMeters || 1000) : null,
+        polygon_coordinates: geofenceType === "polygon" ? polygonPoints : null,
         speed_limit_kmh: speedLimit ? Number(speedLimit) : null,
         color,
         entry_alert: entryAlert,
@@ -169,11 +267,16 @@ export default function GpsGeofences() {
 
       if (!res.success) throw new Error(res.error || "Failed to create geofence");
 
-      toast.success("Geofence perimeter created successfully!");
+      toast.success(
+        `${geofenceType === "polygon" ? "Polygon" : "Circular"} geofence perimeter created!`
+      );
       setModalOpen(false);
+      setDrawingPolygon(false);
+      setPolygonPoints([]);
       setName("");
       setDescription("");
-      loadData();
+      setSpeedLimit("");
+      void loadData();
     } catch (err: any) {
       toast.error(err.message || "Failed to create geofence");
     } finally {
@@ -217,10 +320,75 @@ export default function GpsGeofences() {
           </p>
         </div>
 
-        <Button onClick={() => setModalOpen(true)} className="gap-1.5 text-xs">
-          <Plus className="h-4 w-4" />
-          Create Geofence
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          {drawingPolygon ? (
+            <>
+              <span className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 border border-emerald-500/30 px-2.5 py-1 rounded-md">
+                Click map corners ({polygonPoints.length} pts)
+              </span>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => setPolygonPoints((prev) => prev.slice(0, -1))}
+                disabled={polygonPoints.length === 0}
+                className="gap-1 text-xs"
+              >
+                <Undo2 className="h-3.5 w-3.5" /> Undo
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  setDrawingPolygon(false);
+                  setPolygonPoints([]);
+                }}
+                className="text-xs"
+              >
+                Cancel
+              </Button>
+              <Button
+                size="sm"
+                disabled={polygonPoints.length < 3}
+                onClick={() => {
+                  setGeofenceType("polygon");
+                  setModalOpen(true);
+                }}
+                className="gap-1.5 text-xs bg-emerald-600 hover:bg-emerald-700 text-white"
+              >
+                <CheckCircle2 className="h-3.5 w-3.5" /> Save Polygon ({polygonPoints.length})
+              </Button>
+            </>
+          ) : (
+            <>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  setGeofenceType("polygon");
+                  setPolygonPoints([]);
+                  setDrawingPolygon(true);
+                  toast.info("Polygon Draw Mode: click 3+ corners on the map, then click 'Save Polygon'.");
+                }}
+                className="gap-1.5 text-xs"
+              >
+                <Pentagon className="h-4 w-4 text-emerald-600" />
+                Draw Polygon Zone
+              </Button>
+              <Button
+                size="sm"
+                onClick={() => {
+                  setGeofenceType("circle");
+                  setDrawingPolygon(false);
+                  setModalOpen(true);
+                }}
+                className="gap-1.5 text-xs"
+              >
+                <Circle className="h-4 w-4" />
+                Create Circle Zone
+              </Button>
+            </>
+          )}
+        </div>
       </div>
 
       <div className="grid gap-4 lg:grid-cols-3">
@@ -257,23 +425,39 @@ export default function GpsGeofences() {
                         <span className="font-semibold text-xs text-foreground truncate">{g.name}</span>
                       </div>
                       <p className="text-[11px] text-muted-foreground truncate mt-0.5">{g.description || "Circular zone"}</p>
-                      <div className="flex items-center gap-2 mt-1 text-[10px] text-muted-foreground">
-                        <span>Radius: {g.radius_meters || 1000}m</span>
+                      <div className="flex flex-wrap items-center gap-2 mt-1 text-[10px] text-muted-foreground">
+                        <span>
+                          {g.geofence_type === "polygon"
+                            ? `Polygon (${g.polygon_coordinates?.length || 0} pts)`
+                            : `Radius: ${g.radius_meters || 1000}m`}
+                        </span>
                         {g.speed_limit_kmh && (
                           <span className="font-semibold text-amber-600">Limit: {g.speed_limit_kmh} km/h</span>
                         )}
-                        <span>{g.entry_alert ? "Entry Alert" : ""}</span>
+                        <span>{g.entry_alert ? "Entry" : ""}{g.entry_alert && g.exit_alert ? "/" : ""}{g.exit_alert ? "Exit" : ""}</span>
+                        {!g.active && <span className="text-rose-500 font-semibold">Paused</span>}
                       </div>
                     </div>
 
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      className="h-8 w-8 p-0 text-muted-foreground hover:text-rose-600"
-                      onClick={() => handleDelete(g.id, g.name)}
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </Button>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        title={g.active ? "Pause Geofence" : "Activate Geofence"}
+                        className={`h-8 w-8 p-0 ${g.active ? "text-emerald-600" : "text-muted-foreground"}`}
+                        onClick={() => void handleToggleActive(g)}
+                      >
+                        <Power className="h-3.5 w-3.5" />
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="h-8 w-8 p-0 text-muted-foreground hover:text-rose-600"
+                        onClick={() => handleDelete(g.id, g.name)}
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </Button>
+                    </div>
                   </div>
                 ))
               )}
@@ -317,50 +501,73 @@ export default function GpsGeofences() {
               />
             </div>
 
-            <div className="grid grid-cols-2 gap-2">
-              <div>
-                <Label className="text-xs">Center Latitude *</Label>
-                <Input
-                  required
-                  value={centerLat}
-                  onChange={(e) => setCenterLat(e.target.value)}
-                  className="mt-1 font-mono text-xs"
-                />
-              </div>
-              <div>
-                <Label className="text-xs">Center Longitude *</Label>
-                <Input
-                  required
-                  value={centerLng}
-                  onChange={(e) => setCenterLng(e.target.value)}
-                  className="mt-1 font-mono text-xs"
-                />
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 gap-2">
-              <div>
-                <Label className="text-xs">Radius (Meters) *</Label>
-                <Input
-                  type="number"
-                  required
-                  value={radiusMeters}
-                  onChange={(e) => setRadiusMeters(e.target.value)}
-                  className="mt-1 text-xs"
-                />
-                <div className="flex gap-1 mt-1">
-                  {["250", "500", "1000", "2000"].map((r) => (
-                    <button
-                      key={r}
-                      type="button"
-                      onClick={() => setRadiusMeters(r)}
-                      className="px-1.5 py-0.5 rounded bg-muted text-[10px] hover:bg-muted/80 text-muted-foreground"
-                    >
-                      {Number(r) >= 1000 ? `${Number(r) / 1000}km` : `${r}m`}
-                    </button>
-                  ))}
+            {geofenceType === "polygon" ? (
+              <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/5 p-3 space-y-1">
+                <div className="font-semibold text-emerald-700 dark:text-emerald-400">
+                  Polygon Shape Ready ({polygonPoints.length} vertices mapped)
+                </div>
+                <div className="text-[11px] text-muted-foreground">
+                  Set an optional inside-zone speed limit and entry/exit alerts below.
                 </div>
               </div>
+            ) : (
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <Label className="text-xs">Center Latitude *</Label>
+                  <Input
+                    required
+                    value={centerLat}
+                    onChange={(e) => setCenterLat(e.target.value)}
+                    className="mt-1 font-mono text-xs"
+                  />
+                </div>
+                <div>
+                  <Label className="text-xs">Center Longitude *</Label>
+                  <Input
+                    required
+                    value={centerLng}
+                    onChange={(e) => setCenterLng(e.target.value)}
+                    className="mt-1 font-mono text-xs"
+                  />
+                </div>
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 gap-2">
+              {geofenceType === "circle" ? (
+                <div>
+                  <Label className="text-xs">Radius (Meters) *</Label>
+                  <Input
+                    type="number"
+                    required
+                    value={radiusMeters}
+                    onChange={(e) => setRadiusMeters(e.target.value)}
+                    className="mt-1 text-xs"
+                  />
+                  <div className="flex gap-1 mt-1">
+                    {["250", "500", "1000", "2000"].map((r) => (
+                      <button
+                        key={r}
+                        type="button"
+                        onClick={() => setRadiusMeters(r)}
+                        className="px-1.5 py-0.5 rounded bg-muted text-[10px] hover:bg-muted/80 text-muted-foreground"
+                      >
+                        {Number(r) >= 1000 ? `${Number(r) / 1000}km` : `${r}m`}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                <div>
+                  <Label className="text-xs">Zone Color</Label>
+                  <Input
+                    type="color"
+                    value={color}
+                    onChange={(e) => setColor(e.target.value)}
+                    className="mt-1 h-9 p-1 cursor-pointer"
+                  />
+                </div>
+              )}
 
               <div>
                 <Label className="text-xs">Speed Limit (km/h)</Label>

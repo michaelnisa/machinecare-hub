@@ -2,33 +2,44 @@ import { useEffect, useRef, useState, useMemo } from "react";
 import { useParams, Link } from "react-router-dom";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
-import { getSingleLiveVehicle, getRecentVehicleTrail, type LiveTrackedVehicle } from "@/services/gpsService";
+import {
+  fetchPublicTrackedVehicle,
+  getSingleLiveVehicle,
+  getRecentVehicleTrail,
+  type LiveTrackedVehicle,
+} from "@/services/gpsService";
 import { supabase } from "@/integrations/supabase/client";
 import { formatNumber } from "@/lib/format";
 import { Button } from "@/components/ui/button";
 import { toast } from "sonner";
 import {
   Truck,
-  Navigation,
-  Compass,
   Radio,
-  ExternalLink,
   Layers,
-  RefreshCw,
   Clock,
-  BatteryCharging,
-  Gauge,
   MapPin,
-  CheckCircle2,
   AlertTriangle,
   LocateFixed,
-  Eye,
   Share2,
+  Satellite,
+  ShieldAlert,
 } from "lucide-react";
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export default function CustomerLiveTrack() {
   const { vehicleId } = useParams<{ vehicleId: string }>();
+  const tokenOrId = (vehicleId || "").trim();
+  const isLegacyUuid = UUID_REGEX.test(tokenOrId);
+
   const [vehicle, setVehicle] = useState<LiveTrackedVehicle | null>(null);
+  const [shareMeta, setShareMeta] = useState<{
+    label?: string | null;
+    recipientName?: string | null;
+    expiresAt: string;
+    organisationName: string;
+  } | null>(null);
+  const [linkError, setLinkError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [isFollowing, setIsFollowing] = useState(true);
   const [mapLayer, setMapLayer] = useState<"streets" | "satellite">("streets");
@@ -40,14 +51,48 @@ export default function CustomerLiveTrack() {
   const trailPolylineRef = useRef<L.Polyline | null>(null);
   const tileLayerRef = useRef<L.TileLayer | null>(null);
 
-  // Load vehicle data
+  const applyTrail = (coords: [number, number][]) => {
+    if (!mapInstanceRef.current || coords.length <= 1) return;
+    if (trailPolylineRef.current) {
+      mapInstanceRef.current.removeLayer(trailPolylineRef.current);
+    }
+    trailPolylineRef.current = L.polyline(coords, {
+      color: "#059669",
+      weight: 5,
+      opacity: 0.85,
+      lineJoin: "round",
+    }).addTo(mapInstanceRef.current);
+  };
+
+  // Load vehicle data (uses secure gps-public-track Edge Function for signed tokens!)
   const loadVehicle = async () => {
-    if (!vehicleId) return;
+    if (!tokenOrId) return;
     try {
-      const data = await getSingleLiveVehicle(vehicleId);
-      if (data) {
-        setVehicle(data);
-        setLastRefreshed(new Date());
+      if (!isLegacyUuid) {
+        const res = await fetchPublicTrackedVehicle(tokenOrId);
+        if (!res.ok) {
+          setLinkError(res.error || "This live tracking link is no longer active.");
+          setVehicle(null);
+          return;
+        }
+        setLinkError(null);
+        if (res.share) setShareMeta(res.share);
+        if (res.vehicle) {
+          setVehicle(res.vehicle);
+          setLastRefreshed(new Date());
+        }
+        if (res.trail && res.trail.length > 1) {
+          applyTrail(res.trail);
+        }
+      } else {
+        const data = await getSingleLiveVehicle(tokenOrId);
+        if (data) {
+          setLinkError(null);
+          setVehicle(data);
+          setLastRefreshed(new Date());
+        } else {
+          setLinkError("This tracking link requires a signed customer share token from the dispatcher.");
+        }
       }
     } catch (err) {
       console.error("Failed to load vehicle live telemetry:", err);
@@ -57,15 +102,15 @@ export default function CustomerLiveTrack() {
   };
 
   useEffect(() => {
-    loadVehicle();
-    const interval = setInterval(loadVehicle, 5000); // 5s refresh for customers
+    void loadVehicle();
+    const interval = setInterval(() => void loadVehicle(), 6000);
     return () => clearInterval(interval);
-  }, [vehicleId]);
+  }, [tokenOrId]);
 
-  // Realtime subscription
+  // Realtime subscription (for authenticated legacy UUID viewers)
   useEffect(() => {
-    if (!vehicleId) return;
-    const channelName = `customer-track:${vehicleId}:${Date.now()}`;
+    if (!tokenOrId || !isLegacyUuid) return;
+    const channelName = `customer-track:${tokenOrId}:${Date.now()}`;
     const channel = supabase
       .channel(channelName)
       .on(
@@ -74,16 +119,16 @@ export default function CustomerLiveTrack() {
           event: "*",
           schema: "public",
           table: "latest_vehicle_positions",
-          filter: `vehicle_id=eq.${vehicleId}`,
+          filter: `vehicle_id=eq.${tokenOrId}`,
         },
-        () => loadVehicle()
+        () => void loadVehicle()
       )
       .subscribe();
 
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [vehicleId]);
+  }, [tokenOrId, isLegacyUuid]);
 
   // Initialize Map
   useEffect(() => {
@@ -142,23 +187,13 @@ export default function CustomerLiveTrack() {
     }
   };
 
-  // Initial trail load
+  // Initial trail load (legacy UUID only — signed tokens receive trail from gps-public-track)
   useEffect(() => {
-    if (!vehicleId || !mapInstanceRef.current) return;
-    getRecentVehicleTrail(vehicleId, 60).then((coords) => {
-      if (coords.length > 1 && mapInstanceRef.current) {
-        if (trailPolylineRef.current) {
-          mapInstanceRef.current.removeLayer(trailPolylineRef.current);
-        }
-        trailPolylineRef.current = L.polyline(coords, {
-          color: "#059669",
-          weight: 5,
-          opacity: 0.85,
-          lineJoin: "round",
-        }).addTo(mapInstanceRef.current);
-      }
+    if (!tokenOrId || !isLegacyUuid || !mapInstanceRef.current) return;
+    getRecentVehicleTrail(tokenOrId, 60).then((coords) => {
+      applyTrail(coords);
     });
-  }, [vehicleId]);
+  }, [tokenOrId, isLegacyUuid]);
 
   // Update Marker & Auto-Follow Camera
   useEffect(() => {
@@ -268,10 +303,17 @@ export default function CustomerLiveTrack() {
             <Radio className="h-4 w-4 animate-pulse" />
           </div>
           <div>
-            <div className="text-xs font-bold tracking-tight">MachineCare Live Track</div>
+            <div className="text-xs font-bold tracking-tight">
+              {shareMeta?.organisationName || "MachineCare Live Track"}
+            </div>
             <div className="flex items-center gap-1.5 text-[10px] text-emerald-400 font-semibold">
               <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-ping" />
-              Live Telemetry Stream
+              {shareMeta?.label || "Live Telemetry Stream"}
+              {shareMeta?.expiresAt && (
+                <span className="text-white/60 ml-1 inline-flex items-center gap-0.5">
+                  · <Clock className="h-2.5 w-2.5" /> Valid until {new Date(shareMeta.expiresAt).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}
+                </span>
+              )}
             </div>
           </div>
         </div>
@@ -320,11 +362,19 @@ export default function CustomerLiveTrack() {
             <Radio className="h-6 w-6 animate-spin mx-auto text-emerald-400 mb-2" />
             <p className="text-sm font-semibold">Connecting to vehicle satellite GPS...</p>
           </div>
-        ) : !vehicle ? (
+        ) : linkError || !vehicle ? (
           <div className="rounded-3xl bg-slate-900/95 backdrop-blur-xl border border-white/10 p-6 text-white text-center shadow-2xl">
-            <AlertTriangle className="h-6 w-6 mx-auto text-amber-400 mb-2" />
-            <p className="text-sm font-semibold">Vehicle position unavailable</p>
-            <p className="text-xs text-white/60 mt-1">Please check with the dispatcher or support team.</p>
+            {linkError ? (
+              <ShieldAlert className="h-6 w-6 mx-auto text-rose-400 mb-2" />
+            ) : (
+              <AlertTriangle className="h-6 w-6 mx-auto text-amber-400 mb-2" />
+            )}
+            <p className="text-sm font-semibold">
+              {linkError || "Vehicle position unavailable"}
+            </p>
+            <p className="text-xs text-white/60 mt-1">
+              Ask the fleet dispatcher for a fresh customer live tracking link.
+            </p>
           </div>
         ) : (
           <div className="rounded-3xl bg-slate-900/95 backdrop-blur-xl border border-white/10 p-5 text-white shadow-2xl animate-fade-in">
@@ -338,8 +388,15 @@ export default function CustomerLiveTrack() {
                   <h2 className="text-lg font-bold font-mono tracking-wider text-white">
                     {vehicle.plateNumber || vehicle.name}
                   </h2>
-                  <p className="text-xs text-white/60">
-                    {vehicle.make || vehicle.model ? `${vehicle.make || ""} ${vehicle.model || ""}` : vehicle.name}
+                  <p className="text-xs text-white/60 flex items-center gap-1.5 flex-wrap">
+                    <span>
+                      {vehicle.make || vehicle.model ? `${vehicle.make || ""} ${vehicle.model || ""}` : vehicle.name}
+                    </span>
+                    {vehicle.connectionMode === "satellite" && (
+                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-indigo-500/20 border border-indigo-400/40 text-indigo-300 text-[10px] font-semibold">
+                        <Satellite className="h-2.5 w-2.5" /> {vehicle.satelliteProvider || "Satellite"}
+                      </span>
+                    )}
                   </p>
                 </div>
               </div>

@@ -60,3 +60,9 @@ verify_jwt = false
 [functions.telemetry-ingest]
 verify_jwt = false
 
+[functions.gps-public-track]
+verify_jwt = false
+
+[functions.gps-command-dispatch]
+verify_jwt = false
+

@@ -32,6 +32,7 @@ import {
   Zap,
   ZapOff,
   Download,
+  Printer,
   AlertTriangle,
   CheckCircle2,
   Calendar,
@@ -71,7 +72,14 @@ export default function GpsTelematicsKpis() {
     try {
       const res = await toggleVehicleEngineImmobilizer(vehicleId, !currentCut);
       if (res.success) {
-        toast.success(currentCut ? "Engine ignition restored" : "Vehicle engine cut command transmitted");
+        if (res.deferred) {
+          toast.warning(res.message || "Engine cut deferred by highway speed safety guard (>10 km/h).");
+        } else {
+          toast.success(
+            res.message ||
+              (currentCut ? "Engine restore command dispatched to Traccar" : "Engine cut command dispatched to Traccar")
+          );
+        }
         await loadKpis();
       } else {
         toast.error(res.error || "Failed to execute immobilizer command");
@@ -159,7 +167,11 @@ export default function GpsTelematicsKpis() {
             </Select>
           </div>
 
-          <Button size="sm" variant="outline" onClick={handleExportCsv} disabled={!data || loading} className="gap-1.5 text-xs">
+          <Button size="sm" variant="outline" onClick={() => window.print()} disabled={!data || loading} className="gap-1.5 text-xs print:hidden">
+            <Printer className="h-3.5 w-3.5" />
+            Print / PDF Report
+          </Button>
+          <Button size="sm" variant="outline" onClick={handleExportCsv} disabled={!data || loading} className="gap-1.5 text-xs print:hidden">
             <Download className="h-3.5 w-3.5" />
             Export Telematics CSV
           </Button>

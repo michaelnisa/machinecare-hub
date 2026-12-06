@@ -21,12 +21,12 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
+import { supabase } from "@/integrations/supabase/client";
 import {
   getGpsAlerts,
   acknowledgeGpsAlert,
   GpsAlert,
 } from "@/services/gpsService";
-import { syncTrakzeeAlerts } from "@/services/trakzeeService";
 import { formatDate } from "@/lib/format";
 import {
   AlertTriangle,
@@ -42,16 +42,18 @@ import {
   Gauge,
   Target,
   RefreshCw,
-  FileText,
+  Radio,
 } from "lucide-react";
 import { toast } from "sonner";
 
 export default function GpsAlerts() {
-  const { organisation } = useAuth();
+  const { organisation, profile } = useAuth();
+  const orgId = organisation?.id || profile?.organisation_id || "";
   const [loading, setLoading] = useState(true);
   const [alerts, setAlerts] = useState<GpsAlert[]>([]);
   const [search, setSearch] = useState("");
   const [severityFilter, setSeverityFilter] = useState("all");
+  const [typeFilter, setTypeFilter] = useState("all");
   const [statusFilter, setStatusFilter] = useState("all");
 
   // Acknowledge Dialog
@@ -59,40 +61,12 @@ export default function GpsAlerts() {
   const [selectedAlert, setSelectedAlert] = useState<GpsAlert | null>(null);
   const [ackNotes, setAckNotes] = useState("");
   const [submittingAck, setSubmittingAck] = useState(false);
-  const [syncing, setSyncing] = useState(false);
-
-  const handleSyncTrakzee = async () => {
-    if (!organisation?.id) return;
-    setSyncing(true);
-    try {
-      const res = await syncTrakzeeAlerts(organisation.id);
-      if (!res.success) {
-        toast.error(res.error || "Failed to sync Trakzee alerts");
-        return;
-      }
-      const checked = res.diagnostics?.vehicles_live_count ?? 0;
-      if (res.alerts_inserted > 0) {
-        toast.success(
-          `Synced ${res.alerts_inserted} new Trakzee alert${res.alerts_inserted === 1 ? "" : "s"}${checked > 0 ? ` across ${checked} live trucks` : ""}`
-        );
-      } else {
-        toast.info(
-          `Trakzee sync complete${checked > 0 ? ` (${checked} live trucks scanned)` : ""}. No new alerts detected.`
-        );
-      }
-      await loadData();
-    } catch (err: any) {
-      toast.error(err?.message || "Failed to sync Trakzee alerts");
-    } finally {
-      setSyncing(false);
-    }
-  };
 
   const loadData = async () => {
-    if (!organisation?.id) return;
+    if (!orgId) return;
     setLoading(true);
     try {
-      const data = await getGpsAlerts(organisation.id);
+      const data = await getGpsAlerts(orgId);
       setAlerts(data);
     } catch (err) {
       toast.error("Failed to load GPS alerts");
@@ -102,8 +76,22 @@ export default function GpsAlerts() {
   };
 
   useEffect(() => {
-    loadData();
-  }, [organisation?.id]);
+    if (!orgId) return;
+    void loadData();
+
+    const channel = supabase
+      .channel(`gps-alerts-live-${orgId}`)
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "gps_alerts", filter: `organisation_id=eq.${orgId}` },
+        () => void loadData()
+      )
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(channel);
+    };
+  }, [orgId]);
 
   const metrics = useMemo(() => {
     let criticalCount = 0;
@@ -122,6 +110,10 @@ export default function GpsAlerts() {
   const filtered = useMemo(() => {
     return alerts.filter((a) => {
       if (severityFilter !== "all" && a.severity !== severityFilter) return false;
+      if (typeFilter !== "all") {
+        if (typeFilter === "geofence" && !a.alert_type.includes("geofence")) return false;
+        else if (typeFilter !== "geofence" && a.alert_type !== typeFilter) return false;
+      }
       if (statusFilter === "unack" && a.is_acknowledged) return false;
       if (statusFilter === "ack" && !a.is_acknowledged) return false;
       if (search.trim()) {
@@ -133,7 +125,7 @@ export default function GpsAlerts() {
       }
       return true;
     });
-  }, [alerts, severityFilter, statusFilter, search]);
+  }, [alerts, severityFilter, typeFilter, statusFilter, search]);
 
   const handleOpenAck = (alert: GpsAlert) => {
     setSelectedAlert(alert);
@@ -185,27 +177,24 @@ export default function GpsAlerts() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <Link to="/fleet/truck-alerts">
-            <Button variant="outline" className="gap-2">
-              <FileText className="h-4 w-4 text-primary" />
-              Truck Alerts Report
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3 py-1 text-xs font-semibold text-emerald-700 dark:text-emerald-400">
+            <Radio className="h-3.5 w-3.5 animate-pulse" />
+            Live Traccar + Satellite Feed
+          </span>
+          <Link to="/gps/live-map">
+            <Button variant="outline" size="sm" className="gap-1.5 text-xs">
+              <MapPin className="h-3.5 w-3.5 text-primary" />
+              Live Map
             </Button>
           </Link>
           <Button
-            onClick={handleSyncTrakzee}
-            disabled={syncing}
-            className="gap-2 bg-rose-600 hover:bg-rose-700 text-white"
-          >
-            <RefreshCw className={cn("h-4 w-4", syncing && "animate-spin")} />
-            {syncing ? "Syncing..." : "Sync Trakzee Alerts"}
-          </Button>
-          <Button
             variant="outline"
-            onClick={loadData}
+            size="sm"
+            onClick={() => void loadData()}
             disabled={loading}
-            className="gap-2"
+            className="gap-1.5 text-xs"
           >
-            <RefreshCw className={cn("h-4 w-4", loading && "animate-spin")} />
+            <RefreshCw className={cn("h-3.5 w-3.5", loading && "animate-spin")} />
             Refresh
           </Button>
         </div>
@@ -281,6 +270,24 @@ export default function GpsAlerts() {
               <SelectItem value="critical">Critical Only</SelectItem>
               <SelectItem value="warning">Warning Only</SelectItem>
               <SelectItem value="info">Info Only</SelectItem>
+            </SelectContent>
+          </Select>
+
+          <Select value={typeFilter} onValueChange={setTypeFilter}>
+            <SelectTrigger className="w-[180px]">
+              <SelectValue placeholder="Alert Type" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">All Alert Types</SelectItem>
+              <SelectItem value="overspeed">Road Overspeed</SelectItem>
+              <SelectItem value="geofence">Geofence Entry/Exit/Speed</SelectItem>
+              <SelectItem value="power_cut">Power Cut / Tamper</SelectItem>
+              <SelectItem value="fuel_theft_drop">Fuel Theft Drop</SelectItem>
+              <SelectItem value="engine_immobilized">Engine Immobilized</SelectItem>
+              <SelectItem value="sos_panic">SOS Panic</SelectItem>
+              <SelectItem value="harsh_braking">Harsh Braking</SelectItem>
+              <SelectItem value="device_offline">Tracker Offline</SelectItem>
+              <SelectItem value="low_battery">Low Battery</SelectItem>
             </SelectContent>
           </Select>
 

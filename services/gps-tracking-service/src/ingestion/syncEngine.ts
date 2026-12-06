@@ -1,67 +1,81 @@
 import { createClient, SupabaseClient } from "@supabase/supabase-js";
 import { config } from "../config";
-import { TraccarPosition } from "../traccar/client";
+import { TraccarClient, TraccarPosition } from "../traccar/client";
 import { normalizeTraccarPosition, NormalizedPosition } from "./normalizer";
 import { AlertEvaluator } from "../alerts/alertEvaluator";
+import { CommandDispatcher } from "./commandDispatcher";
 
 interface DeviceMapping {
   deviceId: string;
   vehicleId: string;
   organisationId: string;
   imei: string;
+  name: string;
   traccarDeviceId?: number;
+  connectivityMode?: "cellular" | "satellite" | "dual";
+  satelliteProvider?: string | null;
 }
 
 export class GpsSyncEngine {
   private supabase: SupabaseClient;
+  private traccarClient: TraccarClient | null = null;
+  private commandDispatcher: CommandDispatcher | null = null;
   private alertEvaluator: AlertEvaluator;
-  private imeiMap: Map<string, DeviceMapping> = new Map(); // imei -> mapping
-  private traccarIdMap: Map<number, DeviceMapping> = new Map(); // traccarDeviceId -> mapping
-  private latestPositionsCache: Map<string, NormalizedPosition> = new Map(); // vehicleId -> last pos
+  private imeiMap: Map<string, DeviceMapping> = new Map();
+  private traccarIdMap: Map<number, DeviceMapping> = new Map();
+  private latestPositionsCache: Map<string, NormalizedPosition> = new Map();
   private positionBatch: any[] = [];
-  private retryQueue: any[] = []; // In-memory resilient buffer for Supabase write failures
+  private retryQueue: any[] = [];
   private readonly maxRetryBufferSize: number = 5000;
-  private retryDelayMs: number = 1000;
   private isFlushing: boolean = false;
   private flushTimer: NodeJS.Timeout | null = null;
   private offlineCheckTimer: NodeJS.Timeout | null = null;
 
-  // Deduplication suppression set: "vehicleId:recordedAt"
   private recentPingsCache: Set<string> = new Set();
   private readonly maxCacheEntries: number = 10000;
-
-  // Rate limiter for unmapped device logging
   private unmappedImeiLogTime: Map<string, number> = new Map();
 
-  constructor() {
+  constructor(traccarClient?: TraccarClient) {
     this.supabase = createClient(config.supabase.url, config.supabase.serviceRoleKey, {
       auth: { persistSession: false },
     });
     this.alertEvaluator = new AlertEvaluator(this.supabase);
+    if (traccarClient) {
+      this.traccarClient = traccarClient;
+      this.commandDispatcher = new CommandDispatcher(this.supabase, traccarClient);
+    }
+  }
+
+  public getSupabaseClient(): SupabaseClient {
+    return this.supabase;
   }
 
   public async initialize() {
-    console.log("[SyncEngine] Initializing and loading active GPS device assignments...");
+    console.log("[SyncEngine] Initializing and syncing GPS devices with Traccar...");
     await this.refreshDeviceMappings();
 
-    // Start background batch flusher for vehicle_positions breadcrumbs
+    if (this.commandDispatcher) {
+      this.commandDispatcher.start();
+    }
+
     this.flushTimer = setInterval(() => {
-      this.flushPositionsBatch();
+      void this.flushPositionsBatch();
     }, config.telematics.batchFlushIntervalMs);
 
-    // Periodic check for devices offline > 24 hours (runs every 15 minutes)
     this.offlineCheckTimer = setInterval(() => {
-      this.checkOfflineDevices();
+      void this.checkOfflineDevices();
     }, 15 * 60 * 1000);
 
-    // Run first offline check shortly after startup
     setTimeout(() => {
-      this.checkOfflineDevices();
+      void this.checkOfflineDevices();
     }, 10000);
   }
 
+  /**
+   * Loads active assignments AND automatically syncs missing traccar_device_id values
+   * so newly registered trackers never have live packets dropped!
+   */
   public async refreshDeviceMappings() {
-    // Query active vehicle GPS assignments
     const { data: assignments, error } = await this.supabase
       .from("vehicle_gps_assignments")
       .select(`
@@ -73,7 +87,10 @@ export class GpsSyncEngine {
         gps_devices:device_id (
           id,
           imei,
-          traccar_device_id
+          name,
+          traccar_device_id,
+          connectivity_mode,
+          satellite_provider
         )
       `)
       .eq("status", "active");
@@ -83,37 +100,76 @@ export class GpsSyncEngine {
       return;
     }
 
+    // Fetch Traccar devices once so we can map/provision any device whose traccar_device_id is null
+    const traccarByImei = new Map<string, number>();
+    if (this.traccarClient && !config.telematics.simulationMode) {
+      try {
+        const traccarDevices = await this.traccarClient.getDevices();
+        traccarDevices.forEach((td) => {
+          if (td.uniqueId) traccarByImei.set(String(td.uniqueId).trim(), td.id);
+        });
+      } catch (err: any) {
+        console.warn(`[SyncEngine] Unable to fetch Traccar device registry: ${err.message}`);
+      }
+    }
+
     this.imeiMap.clear();
     this.traccarIdMap.clear();
 
-    (assignments || []).forEach((row: any) => {
+    for (const row of (assignments || []) as any[]) {
       const dev = row.gps_devices;
-      if (dev && dev.imei) {
-        const mapping: DeviceMapping = {
-          deviceId: dev.id,
-          vehicleId: row.vehicle_id,
-          organisationId: row.organisation_id,
-          imei: dev.imei.trim(),
-          traccarDeviceId: dev.traccar_device_id,
-        };
-        this.imeiMap.set(mapping.imei, mapping);
-        if (dev.traccar_device_id) {
-          this.traccarIdMap.set(dev.traccar_device_id, mapping);
+      if (!dev || !dev.imei) continue;
+
+      const cleanImei = String(dev.imei).trim();
+      let traccarId: number | undefined = dev.traccar_device_id
+        ? Number(dev.traccar_device_id)
+        : traccarByImei.get(cleanImei);
+
+      // Auto-provision in Traccar if missing and Traccar API is reachable
+      if (!traccarId && this.traccarClient && !config.telematics.simulationMode) {
+        try {
+          const ensured = await this.traccarClient.ensureDevice(cleanImei, dev.name || cleanImei);
+          traccarId = ensured.id;
+          traccarByImei.set(cleanImei, ensured.id);
+          console.log(`[SyncEngine] Auto-provisioned device ${cleanImei} -> Traccar ID #${traccarId}`);
+        } catch (err: any) {
+          console.warn(`[SyncEngine] Could not auto-provision ${cleanImei} in Traccar: ${err.message}`);
         }
       }
-    });
 
-    console.log(`[SyncEngine] Active device mappings loaded: ${this.imeiMap.size} devices mapped to fleet vehicles.`);
+      // Persist newly discovered traccar_device_id back to Supabase
+      if (traccarId && Number(dev.traccar_device_id) !== traccarId) {
+        await this.supabase
+          .from("gps_devices")
+          .update({ traccar_device_id: traccarId })
+          .eq("id", dev.id);
+      }
+
+      const mapping: DeviceMapping = {
+        deviceId: dev.id,
+        vehicleId: row.vehicle_id,
+        organisationId: row.organisation_id,
+        imei: cleanImei,
+        name: dev.name || cleanImei,
+        traccarDeviceId: traccarId,
+        connectivityMode: dev.connectivity_mode || "cellular",
+        satelliteProvider: dev.satellite_provider || null,
+      };
+
+      this.imeiMap.set(mapping.imei, mapping);
+      if (traccarId) {
+        this.traccarIdMap.set(traccarId, mapping);
+      }
+    }
+
+    console.log(
+      `[SyncEngine] Active mappings loaded: ${this.imeiMap.size} devices (${this.traccarIdMap.size} linked to Traccar IDs).`
+    );
   }
 
-  /**
-   * Process a burst batch of positions (e.g. after GSM network reconnection)
-   * Sorted strictly by recorded_at ascending so chronological transitions are preserved.
-   */
   public async processPositionsBatch(positions: TraccarPosition[], explicitImei?: string) {
     if (!positions || positions.length === 0) return;
 
-    // Chronological sort: earlier satellite timestamp first
     const sorted = [...positions].sort((a, b) => {
       const tA = new Date(a.deviceTime || a.fixTime).getTime();
       const tB = new Date(b.deviceTime || b.fixTime).getTime();
@@ -125,38 +181,43 @@ export class GpsSyncEngine {
     }
   }
 
-  /**
-   * Process a single incoming position from Traccar WebSocket or REST
-   */
   public async processPosition(pos: TraccarPosition, explicitImei?: string) {
     let mapping: DeviceMapping | undefined;
 
     if (explicitImei) {
-      mapping = this.imeiMap.get(explicitImei);
+      mapping = this.imeiMap.get(explicitImei.trim());
     } else if (pos.deviceId) {
       mapping = this.traccarIdMap.get(pos.deviceId);
     }
 
+    // Dynamic fallback: if unknown Traccar deviceId arrives, refresh mappings once before dropping
+    if (!mapping && pos.deviceId) {
+      const key = `traccarId:${pos.deviceId}`;
+      const lastLogged = this.unmappedImeiLogTime.get(key) || 0;
+      if (Date.now() - lastLogged > 60 * 1000) {
+        this.unmappedImeiLogTime.set(key, Date.now());
+        await this.refreshDeviceMappings();
+        mapping = this.traccarIdMap.get(pos.deviceId);
+      }
+    }
+
     if (!mapping) {
-      // Diagnostic logging for unmapped device (rate-limited to once every 10 mins)
       const imeiKey = explicitImei || `traccarId:${pos.deviceId}`;
       const lastLogged = this.unmappedImeiLogTime.get(imeiKey) || 0;
       if (Date.now() - lastLogged > 10 * 60 * 1000) {
-        console.warn(`[SyncEngine] Position received from unmapped device (${imeiKey}). Device not assigned to any vehicle.`);
+        console.warn(`[SyncEngine] Unmapped device packet (${imeiKey}). Assign tracker to a vehicle in /gps/devices.`);
         this.unmappedImeiLogTime.set(imeiKey, Date.now());
       }
       return;
     }
 
-    // Duplicate Ping Suppression: discard duplicate packets retransmitted by hardware
     const recordedTimestamp = pos.deviceTime || pos.fixTime;
     const dedupeKey = `${mapping.vehicleId}:${recordedTimestamp}`;
     if (this.recentPingsCache.has(dedupeKey)) {
-      return; // Duplicate ping ignored
+      return;
     }
     this.recentPingsCache.add(dedupeKey);
     if (this.recentPingsCache.size > this.maxCacheEntries) {
-      // Clean oldest 2,000 entries
       const iter = this.recentPingsCache.values();
       for (let i = 0; i < 2000; i++) {
         const next = iter.next();
@@ -170,17 +231,19 @@ export class GpsSyncEngine {
       mapping.vehicleId,
       mapping.deviceId,
       mapping.organisationId,
-      prevPos ? { latitude: prevPos.latitude, longitude: prevPos.longitude, recordedAt: prevPos.recordedAt } : undefined
+      prevPos ? { latitude: prevPos.latitude, longitude: prevPos.longitude, recordedAt: prevPos.recordedAt } : undefined,
+      {
+        connectivityMode: mapping.connectivityMode,
+        satelliteProvider: mapping.satelliteProvider,
+      }
     );
 
     if (!normalized) return;
 
     this.latestPositionsCache.set(mapping.vehicleId, normalized);
 
-    // 1. Update latest_vehicle_positions (upsert)
     await this.updateLatestPosition(normalized);
 
-    // 2. Queue for historical vehicle_positions batch insert
     this.positionBatch.push({
       organisation_id: normalized.organisationId,
       vehicle_id: normalized.vehicleId,
@@ -195,21 +258,31 @@ export class GpsSyncEngine {
       battery_voltage: normalized.batteryVoltage,
       satellite_count: normalized.satelliteCount,
       accuracy_m: normalized.accuracyM,
-      recorded_at: normalized.recordedAt, // Preserved satellite fix timestamp
-      received_at: normalized.receivedAt, // Ingestion timestamp
+      connection_mode: normalized.connectionMode,
+      satellite_provider: normalized.satelliteProvider || null,
+      fuel_level_litres: normalized.fuelLevelLitres ?? null,
+      temperature_c: normalized.temperatureC ?? null,
+      driver_rfid: normalized.driverRfid || null,
+      recorded_at: normalized.recordedAt,
+      received_at: normalized.receivedAt,
       raw_attributes: normalized.rawAttributes,
     });
 
     if (this.positionBatch.length >= config.telematics.maxBatchSize) {
-      this.flushPositionsBatch();
+      void this.flushPositionsBatch();
     }
 
-    // 3. Evaluate alerts (overspeed, geofences, power cut, low battery)
+    // Evaluate speed-guarded deferred engineStop commands if vehicle slowed down
+    if (this.commandDispatcher) {
+      this.commandDispatcher
+        .evaluateDeferredSpeedGuard(normalized.vehicleId, normalized.speedKmh)
+        .catch((err) => console.error("[SyncEngine] Deferred command check error:", err.message));
+    }
+
     this.alertEvaluator.evaluate(normalized).catch((err) => {
       console.error("[SyncEngine] Alert evaluation error:", err.message);
     });
 
-    // 4. Update machines table with live telematics telemetry
     this.updateVehicleMetrics(normalized).catch((err) => {
       console.error("[SyncEngine] Error updating machine record:", err.message);
     });
@@ -233,6 +306,11 @@ export class GpsSyncEngine {
         satellite_count: pos.satelliteCount,
         accuracy_m: pos.accuracyM,
         odometer_km: pos.odometerKm,
+        connection_mode: pos.connectionMode,
+        satellite_provider: pos.satelliteProvider || null,
+        fuel_level_litres: pos.fuelLevelLitres ?? null,
+        temperature_c: pos.temperatureC ?? null,
+        driver_rfid: pos.driverRfid || null,
         address: pos.address,
         recorded_at: pos.recordedAt,
         received_at: pos.receivedAt,
@@ -256,39 +334,35 @@ export class GpsSyncEngine {
         motion_status: pos.motionStatus,
         satellites: pos.satelliteCount,
         external_power: pos.externalPower,
+        connection_mode: pos.connectionMode,
+        satellite_provider: pos.satelliteProvider || null,
+        fuel_level_litres: pos.fuelLevelLitres ?? null,
+        temperature_c: pos.temperatureC ?? null,
       },
     };
 
-    // Update odometer if valid and greater than zero
     if (pos.odometerKm != null && pos.odometerKm > 0) {
       updatePayload.current_odometer_km = pos.odometerKm;
     }
 
     await this.supabase.from("machines").update(updatePayload).eq("id", pos.vehicleId);
 
-    // Update device last communication time
     await this.supabase
       .from("gps_devices")
       .update({ last_communication_at: pos.recordedAt, status: "active" })
       .eq("id", pos.deviceId);
   }
 
-  /**
-   * Resilient batch flush with in-memory retry buffer
-   * Prevents silent telemetry loss during Supabase maintenance or network glitches.
-   */
   private async flushPositionsBatch() {
     if (this.isFlushing) return;
     if (this.positionBatch.length === 0 && this.retryQueue.length === 0) return;
 
     this.isFlushing = true;
 
-    // Build batch prioritizing retryQueue items first
     const batch: any[] = [];
     while (this.retryQueue.length > 0 && batch.length < config.telematics.maxBatchSize) {
       batch.push(this.retryQueue.shift());
     }
-
     while (this.positionBatch.length > 0 && batch.length < config.telematics.maxBatchSize) {
       batch.push(this.positionBatch.shift());
     }
@@ -300,33 +374,20 @@ export class GpsSyncEngine {
 
     try {
       const { error } = await this.supabase.from("vehicle_positions").insert(batch);
-      if (error) {
-        throw error;
-      }
-      // Success: reset retry backoff
-      this.retryDelayMs = 1000;
+      if (error) throw error;
     } catch (err: any) {
       console.error(
         `[SyncEngine] Supabase write failed (${err.message}). Buffering ${batch.length} positions in retry queue.`
       );
-
-      // Re-queue items back to retry buffer (capping at max buffer size)
       this.retryQueue.unshift(...batch);
       if (this.retryQueue.length > this.maxRetryBufferSize) {
-        console.warn(`[SyncEngine] Retry buffer full (${this.retryQueue.length}). Dropping oldest records.`);
         this.retryQueue.splice(0, this.retryQueue.length - this.maxRetryBufferSize);
       }
-
-      // Exponential backoff up to 30s
-      this.retryDelayMs = Math.min(this.retryDelayMs * 2, 30000);
     } finally {
       this.isFlushing = false;
     }
   }
 
-  /**
-   * Detects devices that have not communicated for > 24 hours and creates alerts
-   */
   public async checkOfflineDevices(thresholdHours: number = 24) {
     try {
       const cutoff = new Date(Date.now() - thresholdHours * 60 * 60 * 1000).toISOString();
@@ -349,41 +410,41 @@ export class GpsSyncEngine {
         .or(`last_communication_at.lt.${cutoff},last_communication_at.is.null`)
         .neq("status", "offline");
 
-      if (error) {
-        console.error("[SyncEngine] Error querying offline devices:", error.message);
-        return;
-      }
+      if (error || !offlineDevices || offlineDevices.length === 0) return;
 
-      for (const dev of offlineDevices || []) {
-        // Mark device as offline
+      const nowIso = new Date().toISOString();
+      for (const dev of offlineDevices as any[]) {
         await this.supabase.from("gps_devices").update({ status: "offline" }).eq("id", dev.id);
+        const assign = Array.isArray(dev.vehicle_gps_assignments)
+          ? dev.vehicle_gps_assignments[0]
+          : dev.vehicle_gps_assignments;
+        if (!assign?.vehicle_id) continue;
 
-        const assignment = (dev as any).vehicle_gps_assignments?.[0];
-        const vehicle = assignment?.vehicle;
-        const vehicleLabel = vehicle ? `${vehicle.name} (${vehicle.plate_number || "No Plate"})` : "Vehicle";
+        await this.supabase
+          .from("latest_vehicle_positions")
+          .update({ motion_status: "offline" })
+          .eq("vehicle_id", assign.vehicle_id);
 
-        // Insert warning alert
         await this.supabase.from("gps_alerts").insert({
           organisation_id: dev.organisation_id,
-          vehicle_id: assignment?.vehicle_id,
+          vehicle_id: assign.vehicle_id,
           device_id: dev.id,
           alert_type: "device_offline",
           severity: "warning",
-          title: `GPS Tracker Offline > ${thresholdHours} Hours`,
-          message: `Tracker ${dev.imei} on ${vehicleLabel} has not transmitted a telematics ping in over ${thresholdHours} hours. Verify power and SIM network.`,
-          event_time: new Date().toISOString(),
+          title: `Tracker Offline > ${thresholdHours}h (${dev.name})`,
+          message: `Device IMEI ${dev.imei} has not transmitted GPS telemetry for over ${thresholdHours} hours.`,
+          event_time: nowIso,
         });
-
-        console.log(`[SyncEngine] Device ${dev.imei} flagged as offline (>24h). Alert generated.`);
       }
     } catch (err: any) {
-      console.error("[SyncEngine] checkOfflineDevices error:", err.message);
+      console.error("[SyncEngine] Offline watchdog error:", err.message);
     }
   }
 
   public stop() {
     if (this.flushTimer) clearInterval(this.flushTimer);
     if (this.offlineCheckTimer) clearInterval(this.offlineCheckTimer);
-    this.flushPositionsBatch();
+    if (this.commandDispatcher) this.commandDispatcher.stop();
+    void this.flushPositionsBatch();
   }
 }

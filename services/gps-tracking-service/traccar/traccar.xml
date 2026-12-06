@@ -4,51 +4,42 @@
     <entry key='config.default'>./conf/default.xml</entry>
 
     <!-- =================================================================== -->
-    <!-- DATABASE CONFIGURATION                                              -->
-    <!-- Default H2 embedded database (for quick setup) or PostgreSQL        -->
-    <!-- To switch to PostgreSQL: uncomment PostgreSQL lines and comment H2  -->
+    <!-- PRODUCTION POSTGRESQL DATABASE (Replaces embedded H2)               -->
     <!-- =================================================================== -->
-    <entry key='database.driver'>org.h2.Driver</entry>
-    <entry key='database.url'>jdbc:h2:./data/database</entry>
-    <entry key='database.user'>sa</entry>
-    <entry key='database.password'></entry>
-
-    <!-- PostgreSQL Configuration (Production) -->
-    <!--
     <entry key='database.driver'>org.postgresql.Driver</entry>
-    <entry key='database.url'>jdbc:postgresql://localhost:5432/traccar</entry>
+    <entry key='database.url'>jdbc:postgresql://traccar-db:5432/traccar</entry>
     <entry key='database.user'>traccar</entry>
     <entry key='database.password'>TraccarSecurePassword2026!</entry>
-    -->
 
     <!-- =================================================================== -->
-    <!-- WEB & REST API INTERFACE                                            -->
-    <!-- Internal binding: 127.0.0.1:8082 (Reverse proxied by Nginx)          -->
+    <!-- WEB & REST API INTERFACE (Proxied behind Nginx SSL on VPS)          -->
     <!-- =================================================================== -->
     <entry key='web.port'>8082</entry>
     <entry key='web.address'>0.0.0.0</entry>
     <entry key='web.timeout'>120000</entry>
 
     <!-- =================================================================== -->
-    <!-- SUPPORTED GPS HARDWARE DEVICE PROTOCOLS                            -->
-    <!-- Teltonika FMC920 / FMB920 (Port 5027 TCP/UDP)                       -->
-    <!-- Concox / Jimi IoT GT06 / JM-VL03 (Port 5023 TCP)                    -->
-    <!-- Coban / TK103 (Port 5005 TCP)                                       -->
-    <!-- Suntech (Port 5011 TCP)                                             -->
-    <!-- Queclink (Port 5004 TCP)                                            -->
+    <!-- CELLULAR + SATELLITE / DUAL-MODE GPS HARDWARE PROTOCOLS             -->
+    <!-- Teltonika FMC920 / FMC130 / FMC650 + TSM232 Iridium (5027 TCP/UDP)  -->
+    <!-- OsmAnd / Satellite HTTP Bridge (5055 HTTP)                          -->
+    <!-- Iridium SBD DirectIP Satellite (5128 TCP)                           -->
+    <!-- Concox / Jimi IoT GT06 / JM-VL03 (5023 TCP)                         -->
+    <!-- Queclink GV300 / GV65 / GV350 (5004 TCP)                            -->
+    <!-- Suntech (5011 TCP) · Coban / TK103 (5005 TCP)                       -->
     <!-- =================================================================== -->
     <entry key='teltonika.port'>5027</entry>
+    <entry key='osmand.port'>5055</entry>
+    <entry key='iridium.port'>5128</entry>
     <entry key='gt06.port'>5023</entry>
-    <entry key='coban.port'>5005</entry>
-    <entry key='suntech.port'>5011</entry>
     <entry key='queclink.port'>5004</entry>
+    <entry key='suntech.port'>5011</entry>
+    <entry key='coban.port'>5005</entry>
 
-    <!-- Connection Timeout: 5 minutes idle threshold -->
-    <entry key='server.timeout'>300</entry>
+    <!-- Connection Timeout: 10 minutes idle threshold (friendly to satellite SBD) -->
+    <entry key='server.timeout'>600</entry>
 
     <!-- =================================================================== -->
     <!-- TELEMETRY FILTERING & ACCURACY SAFEGUARDS                           -->
-    <!-- Drops multipath jitter, 0,0 lat/lon, and duplicate parked pings     -->
     <!-- =================================================================== -->
     <entry key='filter.enable'>true</entry>
     <entry key='filter.invalid'>true</entry>
@@ -57,14 +48,18 @@
     <entry key='filter.distance'>15</entry>
     <entry key='filter.maxSpeed'>180</entry>
 
-    <!-- Geocoder disabled locally to conserve VPS memory & network overhead -->
-    <entry key='geocoder.enable'>false</entry>
+    <!-- Reverse Geocoding via OpenStreetMap Nominatim (cached every 150m) -->
+    <entry key='geocoder.enable'>true</entry>
+    <entry key='geocoder.type'>nominatim</entry>
+    <entry key='geocoder.url'>https://nominatim.openstreetmap.org/reverse</entry>
+    <entry key='geocoder.reuseDistance'>150</entry>
+    <entry key='geocoder.ignorePositions'>false</entry>
 
-    <!-- Logging configuration -->
+    <!-- Logging -->
     <entry key='logger.level'>info</entry>
     <entry key='logger.file'>./logs/tracker-server.log</entry>
     <entry key='logger.rotate'>true</entry>
 
     <!-- Notification dispatch -->
-    <entry key='notificator.types'>web,mail</entry>
+    <entry key='notificator.types'>web</entry>
 </properties>

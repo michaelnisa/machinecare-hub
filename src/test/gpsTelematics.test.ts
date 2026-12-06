@@ -4,6 +4,8 @@ import {
   knotsToKmh,
   isPointInCircleGeofence,
   isPointInPolygonGeofence,
+  computeRouteMetricsFromBreadcrumbs,
+  type RouteBreadcrumb,
 } from "../services/gpsService";
 
 describe("GPS Telematics Engine & Geofencing Math", () => {
@@ -129,6 +131,69 @@ describe("GPS Telematics Engine & Geofencing Math", () => {
       const deltaKm = calculateHaversineDistance(p1Lat, p1Lon, p2Lat, p2Lon);
       expect(deltaKm).toBeLessThan(150);
       expect(deltaKm).toBeGreaterThan(1);
+    });
+  });
+
+  describe("Exact Breadcrumb Route Metrics (Distance, Driving, Idling, Stops)", () => {
+    it("should compute accurate Haversine distance and separate driving, idling, and stopped durations", () => {
+      const base = new Date("2026-12-06T08:00:00Z").getTime();
+      const atMin = (m: number) => new Date(base + m * 60000).toISOString();
+
+      const breadcrumbs: RouteBreadcrumb[] = [
+        // 08:00 start driving
+        { latitude: -6.8235, longitude: 39.2695, speedKmh: 0, heading: 270, ignition: true, recordedAt: atMin(0) },
+        // 08:05 moving ~5 km west
+        { latitude: -6.8235, longitude: 39.2245, speedKmh: 60, heading: 270, ignition: true, recordedAt: atMin(5) },
+        // 08:10 moving ~5 km further west
+        { latitude: -6.8235, longitude: 39.1795, speedKmh: 80, heading: 270, ignition: true, recordedAt: atMin(10) },
+        // 08:15 idling (ignition ON, speed 0)
+        { latitude: -6.8235, longitude: 39.1795, speedKmh: 0, heading: 270, ignition: true, recordedAt: atMin(15) },
+        // 08:20 still idling (5 min)
+        { latitude: -6.8235, longitude: 39.1795, speedKmh: 1, heading: 270, ignition: true, recordedAt: atMin(20) },
+        // 08:30 stopped (ignition OFF, speed 0)
+        { latitude: -6.8235, longitude: 39.1795, speedKmh: 0, heading: 270, ignition: false, recordedAt: atMin(30) },
+        // 08:35 resumes driving
+        { latitude: -6.8235, longitude: 39.1345, speedKmh: 55, heading: 270, ignition: true, recordedAt: atMin(35) },
+      ];
+
+      const metrics = computeRouteMetricsFromBreadcrumbs(breadcrumbs);
+
+      // 3 moving segments of ~0.045 deg lon near equator (~5 km each = ~15 km total)
+      expect(metrics.totalDistanceKm).toBeGreaterThan(14);
+      expect(metrics.totalDistanceKm).toBeLessThan(16);
+      expect(metrics.maxSpeedKmh).toBe(80);
+      expect(metrics.avgSpeedKmh).toBe(65); // (60+80+55)/3 = 65
+      expect(metrics.drivingDurationMinutes).toBe(15); // 5 + 5 + 5
+      expect(metrics.idleDurationMinutes).toBe(10); // 5 + 5
+      expect(metrics.stopDurationMinutes).toBe(10); // 10
+      expect(metrics.stops.length).toBe(1);
+      expect(metrics.stops[0].durationMinutes).toBe(20); // 08:15 to 08:35
+    });
+
+    it("should discard >150 km GPS multipath teleport jumps from total distance", () => {
+      const base = new Date("2026-12-06T09:00:00Z").getTime();
+      const atMin = (m: number) => new Date(base + m * 60000).toISOString();
+
+      const breadcrumbs: RouteBreadcrumb[] = [
+        { latitude: -6.8235, longitude: 39.2695, speedKmh: 50, heading: 0, ignition: true, recordedAt: atMin(0) },
+        // Impossible jump to Nairobi (~670 km in 1 minute)
+        { latitude: -1.2921, longitude: 36.8219, speedKmh: 50, heading: 0, ignition: true, recordedAt: atMin(1) },
+        // Normal short leg near Nairobi (~1.1 km)
+        { latitude: -1.3021, longitude: 36.8219, speedKmh: 60, heading: 180, ignition: true, recordedAt: atMin(2) },
+      ];
+
+      const metrics = computeRouteMetricsFromBreadcrumbs(breadcrumbs);
+      expect(metrics.totalDistanceKm).toBeGreaterThan(0.5);
+      expect(metrics.totalDistanceKm).toBeLessThan(3);
+    });
+
+    it("should handle empty or single-point routes cleanly", () => {
+      const empty = computeRouteMetricsFromBreadcrumbs([]);
+      expect(empty.totalDistanceKm).toBe(0);
+      expect(empty.drivingDurationMinutes).toBe(0);
+      expect(empty.idleDurationMinutes).toBe(0);
+      expect(empty.stopDurationMinutes).toBe(0);
+      expect(empty.stops).toEqual([]);
     });
   });
 });

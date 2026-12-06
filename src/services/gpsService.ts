@@ -22,6 +22,13 @@ export interface GpsDevice {
   model: string;
   serial_number?: string | null;
   protocol: string;
+  traccar_device_id?: number | null;
+  connectivity_mode?: "cellular" | "satellite" | "dual";
+  satellite_provider?: string | null;
+  satellite_modem_id?: string | null;
+  engine_cut_relay_installed?: boolean;
+  fuel_sensor_installed?: boolean;
+  temp_sensor_installed?: boolean;
   sim_phone_number?: string | null;
   sim_carrier?: string | null;
   status: "active" | "unassigned" | "suspended" | "offline" | "decommissioned";
@@ -34,6 +41,8 @@ export interface GpsDevice {
     motion_status?: string;
     speed_kmh?: number;
     hours_since_ping?: number;
+    connection_mode?: "cellular" | "satellite" | "dual";
+    satellite_provider?: string | null;
   };
   active_assignment?: {
     id: string;
@@ -44,6 +53,67 @@ export interface GpsDevice {
     technician_name?: string;
     installation_location?: string | null;
   } | null;
+}
+
+export interface GpsCommandRecord {
+  id: string;
+  organisation_id: string;
+  vehicle_id: string;
+  device_id?: string | null;
+  traccar_device_id?: number | null;
+  command_type: "engineStop" | "engineResume" | "positionSingle" | "rebootDevice" | "custom";
+  payload?: Record<string, any>;
+  channel: "traccar" | "satellite" | "sms";
+  status: "queued" | "sent" | "acknowledged" | "deferred_speed_guard" | "failed" | "cancelled";
+  speed_at_request_kmh?: number | null;
+  safety_override?: boolean;
+  traccar_command_id?: string | null;
+  response_message?: string | null;
+  requested_by_name?: string | null;
+  sent_at?: string | null;
+  acknowledged_at?: string | null;
+  created_at: string;
+}
+
+export interface GpsShareLink {
+  id: string;
+  organisation_id: string;
+  vehicle_id: string;
+  token: string;
+  label?: string | null;
+  recipient_name?: string | null;
+  expires_at: string;
+  revoked_at?: string | null;
+  access_count: number;
+  last_accessed_at?: string | null;
+  created_by_name?: string | null;
+  created_at: string;
+}
+
+export interface GpsInstallationRecord {
+  id: string;
+  organisation_id: string;
+  vehicle_id: string;
+  device_id: string;
+  technician_name: string;
+  technician_phone?: string | null;
+  installed_at: string;
+  location_address?: string | null;
+  power_source?: string | null;
+  antenna_placement?: string | null;
+  gps_fix_verified: boolean;
+  ignition_sense_verified: boolean;
+  engine_cut_relay_installed: boolean;
+  satellite_module_installed?: boolean;
+  satellite_provider?: string | null;
+  fuel_sensor_calibrated?: boolean;
+  odometer_at_install?: number | null;
+  customer_contact_name?: string | null;
+  customer_signature_verified?: boolean;
+  notes?: string | null;
+  created_at: string;
+  vehicle?: { id: string; name: string; plate_number: string | null } | null;
+  device?: { id: string; name: string; imei: string; model: string } | null;
 }
 
 export interface DeviceAssignmentHistoryItem {
@@ -83,6 +153,13 @@ export interface LiveTrackedVehicle {
   accuracyM?: number | null;
   recordedAt: string | null;
   address?: string | null;
+  connectionMode?: "cellular" | "satellite" | "dual";
+  satelliteProvider?: string | null;
+  fuelLevelLitres?: number | null;
+  temperatureC?: number | null;
+  driverRfid?: string | null;
+  engineImmobilized?: boolean;
+  relayCommandStatus?: string | null;
 }
 
 export interface RouteBreadcrumb {
@@ -233,6 +310,7 @@ export async function getLiveGpsFleet(organisationId: string): Promise<LiveTrack
           motionStatus = "stopped";
         }
 
+        const rawAttrs = (p?.raw_attributes || {}) as Record<string, any>;
         return {
           vehicleId: m.id,
           name: m.name,
@@ -255,6 +333,13 @@ export async function getLiveGpsFleet(organisationId: string): Promise<LiveTrack
           accuracyM: p?.accuracy_m,
           recordedAt,
           address: p?.address || m.telematics_location,
+          connectionMode: (p?.connection_mode || rawAttrs.connection_mode || "cellular") as "cellular" | "satellite" | "dual",
+          satelliteProvider: p?.satellite_provider || rawAttrs.satellite_provider || null,
+          fuelLevelLitres: p?.fuel_level_litres != null ? Number(p.fuel_level_litres) : null,
+          temperatureC: p?.temperature_c != null ? Number(p.temperature_c) : null,
+          driverRfid: p?.driver_rfid || null,
+          engineImmobilized: Boolean(rawAttrs.engine_immobilized || rawAttrs.relay_output),
+          relayCommandStatus: rawAttrs.relay_command_status || null,
         };
       });
 
@@ -266,7 +351,120 @@ export async function getLiveGpsFleet(organisationId: string): Promise<LiveTrack
 }
 
 /**
- * Loads route history and computes trajectory breadcrumbs and stops
+ * Exact breadcrumb telemetry calculator (Haversine distance + real driving, idling & stopped durations)
+ * Used by Route History Replay and Fleet Telematics KPIs — zero mock fallbacks.
+ */
+export function computeRouteMetricsFromBreadcrumbs(breadcrumbs: RouteBreadcrumb[]): {
+  stops: RouteStop[];
+  totalDistanceKm: number;
+  maxSpeedKmh: number;
+  avgSpeedKmh: number;
+  drivingDurationMinutes: number;
+  idleDurationMinutes: number;
+  stopDurationMinutes: number;
+} {
+  let totalDist = 0;
+  let maxSpeed = 0;
+  let speedSum = 0;
+  let movingCount = 0;
+  let drivingSeconds = 0;
+  let idleSeconds = 0;
+  let stoppedSeconds = 0;
+  const stops: RouteStop[] = [];
+
+  let currentStopStart: string | null = null;
+  let currentStopCoords: [number, number] | null = null;
+
+  for (let i = 0; i < breadcrumbs.length; i++) {
+    const pt = breadcrumbs[i];
+    if (pt.speedKmh > maxSpeed) maxSpeed = pt.speedKmh;
+
+    if (i > 0) {
+      const prev = breadcrumbs[i - 1];
+      const deltaSec = Math.max(
+        0,
+        (new Date(pt.recordedAt).getTime() - new Date(prev.recordedAt).getTime()) / 1000
+      );
+      // Cap single gap contribution at 30 minutes to avoid inflating durations across offline gaps
+      const cappedSec = Math.min(deltaSec, 1800);
+
+      const dist = calculateHaversineDistance(
+        prev.latitude,
+        prev.longitude,
+        pt.latitude,
+        pt.longitude
+      );
+      if (dist < 150) {
+        totalDist += dist;
+      }
+
+      if (pt.speedKmh > 3) {
+        speedSum += pt.speedKmh;
+        movingCount++;
+        drivingSeconds += cappedSec;
+
+        if (currentStopStart && currentStopCoords) {
+          const durationMin = Math.round(
+            (new Date(pt.recordedAt).getTime() - new Date(currentStopStart).getTime()) / 60000
+          );
+          if (durationMin >= 3) {
+            stops.push({
+              latitude: currentStopCoords[0],
+              longitude: currentStopCoords[1],
+              startAt: currentStopStart,
+              endAt: pt.recordedAt,
+              durationMinutes: durationMin,
+            });
+          }
+          currentStopStart = null;
+          currentStopCoords = null;
+        }
+      } else {
+        if (pt.ignition) {
+          idleSeconds += cappedSec;
+        } else {
+          stoppedSeconds += cappedSec;
+        }
+        if (!currentStopStart) {
+          currentStopStart = pt.recordedAt;
+          currentStopCoords = [pt.latitude, pt.longitude];
+        }
+      }
+    }
+  }
+
+  // Close trailing stop if vehicle remained stationary until end of window
+  if (currentStopStart && currentStopCoords && breadcrumbs.length > 0) {
+    const lastPt = breadcrumbs[breadcrumbs.length - 1];
+    const durationMin = Math.round(
+      (new Date(lastPt.recordedAt).getTime() - new Date(currentStopStart).getTime()) / 60000
+    );
+    if (durationMin >= 3) {
+      stops.push({
+        latitude: currentStopCoords[0],
+        longitude: currentStopCoords[1],
+        startAt: currentStopStart,
+        endAt: lastPt.recordedAt,
+        durationMinutes: durationMin,
+      });
+    }
+  }
+
+  const avgSpeed = movingCount > 0 ? Math.round((speedSum / movingCount) * 10) / 10 : 0;
+
+  return {
+    stops,
+    totalDistanceKm: Math.round(totalDist * 10) / 10,
+    maxSpeedKmh: Math.round(maxSpeed),
+    avgSpeedKmh: avgSpeed,
+    drivingDurationMinutes: Math.round(drivingSeconds / 60),
+    idleDurationMinutes: Math.round(idleSeconds / 60),
+    stopDurationMinutes: Math.round(stoppedSeconds / 60),
+  };
+}
+
+/**
+ * Loads route history and computes trajectory breadcrumbs, stops, and exact driving/idling durations
  */
 export async function getVehicleRouteHistory(
   vehicleId: string,
@@ -287,7 +485,7 @@ export async function getVehicleRouteHistory(
         .gte("recorded_at", startAt)
         .lte("recorded_at", endAt)
         .order("recorded_at", { ascending: true })
-        .limit(2000),
+        .limit(3000),
     ]);
 
     if (!vehicle) return null;
@@ -304,74 +502,14 @@ export async function getVehicleRouteHistory(
       recordedAt: p.recorded_at,
     }));
 
-    let totalDist = 0;
-    let maxSpeed = 0;
-    let speedSum = 0;
-    let movingCount = 0;
-    const stops: RouteStop[] = [];
-
-    let currentStopStart: string | null = null;
-    let currentStopCoords: [number, number] | null = null;
-
-    for (let i = 0; i < breadcrumbs.length; i++) {
-      const pt = breadcrumbs[i];
-      if (pt.speedKmh > maxSpeed) maxSpeed = pt.speedKmh;
-
-      if (i > 0) {
-        const prev = breadcrumbs[i - 1];
-        const dist = calculateHaversineDistance(prev.latitude, prev.longitude, pt.latitude, pt.longitude);
-        // Discard GPS drift jumps (> 150 km between pings)
-        if (dist < 150) {
-          totalDist += dist;
-        }
-
-        if (pt.speedKmh > 3) {
-          speedSum += pt.speedKmh;
-          movingCount++;
-
-          // If was in a stop, close it
-          if (currentStopStart && currentStopCoords) {
-            const durationMin = Math.round((new Date(pt.recordedAt).getTime() - new Date(currentStopStart).getTime()) / 60000);
-            if (durationMin >= 3) {
-              stops.push({
-                latitude: currentStopCoords[0],
-                longitude: currentStopCoords[1],
-                startAt: currentStopStart,
-                endAt: pt.recordedAt,
-                durationMinutes: durationMin,
-              });
-            }
-            currentStopStart = null;
-            currentStopCoords = null;
-          }
-        } else {
-          // Stationary
-          if (!currentStopStart) {
-            currentStopStart = pt.recordedAt;
-            currentStopCoords = [pt.latitude, pt.longitude];
-          }
-        }
-      }
-    }
-
-    const avgSpeed = movingCount > 0 ? Math.round((speedSum / movingCount) * 10) / 10 : 0;
-    const totalDurationMin = breadcrumbs.length > 1
-      ? Math.round((new Date(breadcrumbs[breadcrumbs.length - 1].recordedAt).getTime() - new Date(breadcrumbs[0].recordedAt).getTime()) / 60000)
-      : 0;
-    const stopDuration = stops.reduce((acc, s) => acc + s.durationMinutes, 0);
+    const metrics = computeRouteMetricsFromBreadcrumbs(breadcrumbs);
 
     return {
       vehicleId: vehicle.id,
       vehicleName: vehicle.name,
       plateNumber: vehicle.plate_number,
       breadcrumbs,
-      stops,
-      totalDistanceKm: Math.round(totalDist * 10) / 10,
-      maxSpeedKmh: Math.round(maxSpeed),
-      avgSpeedKmh: avgSpeed,
-      drivingDurationMinutes: Math.max(totalDurationMin - stopDuration, 0),
-      idleDurationMinutes: 0,
-      stopDurationMinutes: stopDuration,
+      ...metrics,
     };
   } catch (err) {
     console.error("Failed to load vehicle route history:", err);
@@ -408,6 +546,25 @@ export async function createGeofence(
       organisation_id: organisationId,
       ...payload,
     });
+    if (error) throw error;
+    return { success: true };
+  } catch (err: any) {
+    return { success: false, error: err.message };
+  }
+}
+
+/**
+ * Updates an existing Geofence (circle, polygon, speed limit, or active flag)
+ */
+export async function updateGeofence(
+  id: string,
+  patch: Partial<Omit<Geofence, "id" | "organisation_id" | "created_at">>
+): Promise<{ success: boolean; error?: string }> {
+  try {
+    const { error } = await (supabase as any)
+      .from("geofences")
+      .update({ ...patch, updated_at: new Date().toISOString() })
+      .eq("id", id);
     if (error) throw error;
     return { success: true };
   } catch (err: any) {
@@ -593,7 +750,7 @@ export async function getGpsDevices(organisationId: string): Promise<GpsDevice[]
         .eq("status", "active"),
       (supabase as any)
         .from("latest_vehicle_positions")
-        .select("device_id, vehicle_id, battery_voltage, external_power_connected, satellite_count, motion_status, speed_kmh, recorded_at")
+        .select("device_id, vehicle_id, battery_voltage, external_power_connected, satellite_count, motion_status, speed_kmh, connection_mode, satellite_provider, recorded_at")
         .eq("organisation_id", organisationId),
     ]);
 
@@ -642,7 +799,9 @@ export async function getGpsDevices(organisationId: string): Promise<GpsDevice[]
           motion_status: pos.motion_status || "stopped",
           speed_kmh: pos.speed_kmh != null ? Number(pos.speed_kmh) : 0,
           hours_since_ping: hoursSincePing,
-        } : (lastPing ? { hours_since_ping: hoursSincePing } : undefined),
+          connection_mode: (pos.connection_mode || d.connectivity_mode || "cellular") as "cellular" | "satellite" | "dual",
+          satellite_provider: pos.satellite_provider || d.satellite_provider || null,
+        } : (lastPing ? { hours_since_ping: hoursSincePing, connection_mode: d.connectivity_mode || "cellular", satellite_provider: d.satellite_provider || null } : undefined),
       };
     });
   } catch (err) {
@@ -652,7 +811,29 @@ export async function getGpsDevices(organisationId: string): Promise<GpsDevice[]
 }
 
 /**
- * Registers a new GPS device in the organization
+ * Triggers Traccar device auto-provisioning for a registered gps_devices row
+ */
+export async function syncDeviceWithTraccar(
+  deviceId: string
+): Promise<{ success: boolean; traccarDeviceId?: number; mode?: string; message?: string }> {
+  try {
+    const { data, error } = await supabase.functions.invoke("gps-command-dispatch", {
+      body: { action: "sync_device", device_id: deviceId },
+    });
+    if (error) return { success: false, message: error.message };
+    return {
+      success: Boolean(data?.success),
+      traccarDeviceId: data?.traccar_device_id,
+      mode: data?.mode,
+      message: data?.message,
+    };
+  } catch (err: any) {
+    return { success: false, message: err?.message || "Sync deferred to bridge" };
+  }
+}
+
+/**
+ * Registers a new GPS / Satellite hardware tracker in the organization and triggers Traccar sync
  */
 export async function registerGpsDevice(
   organisationId: string,
@@ -664,9 +845,33 @@ export async function registerGpsDevice(
     serial_number?: string;
     sim_phone_number?: string;
     sim_carrier?: string;
+    protocol?: string;
+    connectivity_mode?: "cellular" | "satellite" | "dual";
+    satellite_provider?: string;
+    satellite_modem_id?: string;
+    engine_cut_relay_installed?: boolean;
+    fuel_sensor_installed?: boolean;
+    temp_sensor_installed?: boolean;
   }
-): Promise<{ success: boolean; device?: GpsDevice; error?: string }> {
+): Promise<{ success: boolean; device?: GpsDevice; traccarSync?: string; error?: string }> {
   try {
+    const mLower = payload.manufacturer.toLowerCase();
+    const resolvedProtocol =
+      payload.protocol ||
+      (mLower.includes("teltonika")
+        ? "teltonika"
+        : mLower.includes("iridium")
+        ? "iridium"
+        : mLower.includes("orbcomm") || mLower.includes("globalstar")
+        ? "osmand"
+        : mLower.includes("queclink")
+        ? "queclink"
+        : mLower.includes("coban")
+        ? "coban"
+        : mLower.includes("suntech")
+        ? "suntech"
+        : "gt06");
+
     const { data, error } = await (supabase as any)
       .from("gps_devices")
       .insert({
@@ -678,14 +883,30 @@ export async function registerGpsDevice(
         serial_number: payload.serial_number || null,
         sim_phone_number: payload.sim_phone_number || null,
         sim_carrier: payload.sim_carrier || "Vodacom TZ",
-        protocol: payload.manufacturer.toLowerCase().includes("teltonika") ? "teltonika" : "gt06",
+        protocol: resolvedProtocol,
+        connectivity_mode: payload.connectivity_mode || "cellular",
+        satellite_provider: payload.satellite_provider || null,
+        satellite_modem_id: payload.satellite_modem_id || null,
+        engine_cut_relay_installed: Boolean(payload.engine_cut_relay_installed),
+        fuel_sensor_installed: Boolean(payload.fuel_sensor_installed),
+        temp_sensor_installed: Boolean(payload.temp_sensor_installed),
         status: "unassigned",
       })
       .select()
       .single();
 
     if (error) throw error;
-    return { success: true, device: data };
+
+    // Best-effort instant Traccar device provisioning (VPS bridge also auto-syncs on its next cycle)
+    const syncRes = await syncDeviceWithTraccar(data.id);
+    return {
+      success: true,
+      device: {
+        ...data,
+        traccar_device_id: syncRes.traccarDeviceId ?? data.traccar_device_id,
+      },
+      traccarSync: syncRes.mode || "bridge_deferred",
+    };
   } catch (err: any) {
     return { success: false, error: err.message };
   }
@@ -1067,99 +1288,308 @@ export async function toggleDevicePowerState(
 }
 
 /**
- * Remotely toggles the engine cut / immobilizer relay for a vehicle.
+ * Dispatches a real 2-way hardware command to Traccar (engineStop, engineResume, positionSingle, rebootDevice, custom)
+ * Enforces mandatory >10 km/h highway speed safety guard for engineStop unless safetyOverride is set.
+ */
+export async function dispatchVehicleCommand(
+  vehicleId: string,
+  commandType: "engineStop" | "engineResume" | "positionSingle" | "rebootDevice" | "custom",
+  options: { safetyOverride?: boolean; customData?: string } = {}
+): Promise<{
+  success: boolean;
+  deferred?: boolean;
+  command?: GpsCommandRecord;
+  message?: string;
+  error?: string;
+}> {
+  try {
+    const { data, error } = await supabase.functions.invoke("gps-command-dispatch", {
+      body: {
+        action: "dispatch_command",
+        vehicle_id: vehicleId,
+        command_type: commandType,
+        safety_override: Boolean(options.safetyOverride),
+        custom_data: options.customData || "",
+      },
+    });
+    if (error) {
+      return { success: false, error: error.message || "Failed to dispatch hardware command" };
+    }
+    if (!data?.success) {
+      return {
+        success: false,
+        error: data?.error || "Hardware command rejected",
+        command: data?.command,
+      };
+    }
+    return {
+      success: true,
+      deferred: Boolean(data?.deferred),
+      command: data?.command,
+      message: data?.message,
+    };
+  } catch (err: any) {
+    return { success: false, error: err?.message || "Failed to dispatch hardware command" };
+  }
+}
+
+/**
+ * Loads recent 2-way hardware commands for a vehicle or entire organisation
+ */
+export async function getVehicleCommands(
+  organisationId: string,
+  vehicleId?: string,
+  limit: number = 25
+): Promise<GpsCommandRecord[]> {
+  try {
+    let query = (supabase as any)
+      .from("gps_commands")
+      .select("*")
+      .eq("organisation_id", organisationId)
+      .order("created_at", { ascending: false })
+      .limit(limit);
+    if (vehicleId) {
+      query = query.eq("vehicle_id", vehicleId);
+    }
+    const { data, error } = await query;
+    if (error) throw error;
+    return (data || []) as GpsCommandRecord[];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Cancels a queued or speed-guard-deferred hardware command before dispatch
+ */
+export async function cancelGpsCommand(commandId: string): Promise<{ success: boolean; error?: string }> {
+  try {
+    const { error } = await (supabase as any)
+      .from("gps_commands")
+      .update({
+        status: "cancelled",
+        response_message: "Cancelled by fleet operator before execution.",
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", commandId)
+      .in("status", ["queued", "deferred_speed_guard"]);
+    if (error) throw error;
+    return { success: true };
+  } catch (err: any) {
+    return { success: false, error: err?.message || "Failed to cancel command" };
+  }
+}
+
+/**
+ * Remotely toggles the engine cut / immobilizer relay for a vehicle via real Traccar 2-way command queue.
  */
 export async function toggleVehicleEngineImmobilizer(
   vehicleId: string,
-  immobilize: boolean
-): Promise<{ success: boolean; error?: string }> {
-  try {
-    const { data: pos } = await (supabase as any)
-      .from("latest_vehicle_positions")
-      .select("*")
-      .eq("vehicle_id", vehicleId)
-      .maybeSingle();
+  immobilize: boolean,
+  options: { safetyOverride?: boolean } = {}
+): Promise<{
+  success: boolean;
+  deferred?: boolean;
+  command?: GpsCommandRecord;
+  message?: string;
+  error?: string;
+}> {
+  return dispatchVehicleCommand(vehicleId, immobilize ? "engineStop" : "engineResume", options);
+}
 
-    const { data: vehicle } = await (supabase as any)
-      .from("machines")
-      .select("id, name, plate_number, organisation_id")
-      .eq("id", vehicleId)
+/**
+ * Creates a secure expiring public Customer Live Tracking link (never exposes raw vehicle UUID directly)
+ */
+export async function createGpsShareLink(
+  organisationId: string,
+  vehicleId: string,
+  options: {
+    expiresInHours: number;
+    label?: string;
+    recipientName?: string;
+    createdByName?: string;
+  }
+): Promise<{ success: boolean; link?: GpsShareLink; error?: string }> {
+  try {
+    const bytes = new Uint8Array(24);
+    crypto.getRandomValues(bytes);
+    const token = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+    const expiresAt = new Date(
+      Date.now() + Math.max(1, options.expiresInHours) * 3600 * 1000
+    ).toISOString();
+
+    const { data, error } = await (supabase as any)
+      .from("gps_share_links")
+      .insert({
+        organisation_id: organisationId,
+        vehicle_id: vehicleId,
+        token,
+        label: options.label?.trim() || null,
+        recipient_name: options.recipientName?.trim() || null,
+        expires_at: expiresAt,
+        created_by_name: options.createdByName || "Fleet Dispatcher",
+      })
+      .select("*")
       .single();
 
-    if (!vehicle) {
-      return { success: false, error: "Vehicle not found" };
+    if (error) throw error;
+    return { success: true, link: data as GpsShareLink };
+  } catch (err: any) {
+    return { success: false, error: err?.message || "Failed to generate live tracking share link" };
+  }
+}
+
+export async function listGpsShareLinks(
+  organisationId: string,
+  vehicleId?: string
+): Promise<GpsShareLink[]> {
+  try {
+    let query = (supabase as any)
+      .from("gps_share_links")
+      .select("*")
+      .eq("organisation_id", organisationId)
+      .order("created_at", { ascending: false })
+      .limit(30);
+    if (vehicleId) query = query.eq("vehicle_id", vehicleId);
+    const { data } = await query;
+    return (data || []) as GpsShareLink[];
+  } catch {
+    return [];
+  }
+}
+
+export async function revokeGpsShareLink(linkId: string): Promise<{ success: boolean; error?: string }> {
+  try {
+    const { error } = await (supabase as any)
+      .from("gps_share_links")
+      .update({ revoked_at: new Date().toISOString() })
+      .eq("id", linkId);
+    if (error) throw error;
+    return { success: true };
+  } catch (err: any) {
+    return { success: false, error: err?.message || "Failed to revoke share link" };
+  }
+}
+
+/**
+ * Public unauthenticated lookup for CustomerLiveTrack using signed expiring token
+ */
+export async function fetchPublicTrackedVehicle(token: string): Promise<{
+  ok: boolean;
+  statusCode?: number;
+  error?: string;
+  share?: { label?: string | null; recipientName?: string | null; expiresAt: string; organisationName: string };
+  vehicle?: LiveTrackedVehicle;
+  trail?: [number, number][];
+}> {
+  try {
+    const baseUrl = import.meta.env.VITE_SUPABASE_URL;
+    const anonKey = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
+    const res = await fetch(
+      `${baseUrl}/functions/v1/gps-public-track?token=${encodeURIComponent(token)}`,
+      {
+        headers: {
+          apikey: anonKey || "",
+          Accept: "application/json",
+        },
+      }
+    );
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      return { ok: false, statusCode: res.status, error: json?.error || "Tracking link unavailable" };
     }
-
-    const orgId = vehicle.organisation_id;
-    const nowISO = new Date().toISOString();
-    const existingRaw = pos?.raw_attributes || {};
-
-    const updatedRaw = {
-      ...existingRaw,
-      engine_immobilized: immobilize,
-      relay_output: immobilize,
-      relay_command_at: nowISO,
+    return {
+      ok: true,
+      share: json.share,
+      vehicle: json.vehicle,
+      trail: json.trail || [],
     };
+  } catch (err: any) {
+    return { ok: false, error: err?.message || "Network error loading shared telemetry" };
+  }
+}
 
-    // Update latest positions
-    if (pos) {
-      await (supabase as any)
-        .from("latest_vehicle_positions")
-        .update({
-          raw_attributes: updatedRaw,
-          ...(immobilize
-            ? { ignition: false, speed_kmh: 0, motion_status: "stopped" }
-            : {}),
-        })
-        .eq("vehicle_id", vehicleId);
-    }
+/**
+ * Hardware Installation Sign-Offs CRUD (public.gps_installations)
+ */
+export async function getGpsInstallations(organisationId: string): Promise<GpsInstallationRecord[]> {
+  try {
+    const { data, error } = await (supabase as any)
+      .from("gps_installations")
+      .select(`
+        *,
+        vehicle:machines(id, name, plate_number),
+        device:gps_devices(id, name, imei, model)
+      `)
+      .eq("organisation_id", organisationId)
+      .order("installed_at", { ascending: false })
+      .limit(100);
+    if (error) throw error;
+    return (data || []) as GpsInstallationRecord[];
+  } catch {
+    return [];
+  }
+}
 
-    // Update machines telematics snapshot
-    await (supabase as any)
-      .from("machines")
-      .update({
-        telematics_raw: updatedRaw,
-        ...(immobilize ? { telematics_ignition: false, telematics_speed: 0 } : {}),
-      })
-      .eq("id", vehicleId);
-
-    // Log high-priority event
-    await (supabase as any).from("gps_events").insert({
-      organisation_id: orgId,
-      vehicle_id: vehicleId,
-      device_id: pos?.device_id || null,
-      event_type: immobilize ? "power_cut" : "ignition_on",
-      title: immobilize
-        ? `Remote Engine Cut: ${vehicle.plate_number || vehicle.name}`
-        : `Engine Power Restored: ${vehicle.plate_number || vehicle.name}`,
-      description: immobilize
-        ? `Operator triggered remote fuel pump/ignition cutoff relay for ${vehicle.plate_number || vehicle.name}.`
-        : `Operator released immobilizer relay for ${vehicle.plate_number || vehicle.name}. Normal vehicle operation restored.`,
-      event_time: nowISO,
-      latitude: pos?.latitude || null,
-      longitude: pos?.longitude || null,
-      speed_kmh: pos?.speed_kmh || 0,
+export async function createGpsInstallation(
+  organisationId: string,
+  payload: Omit<GpsInstallationRecord, "id" | "organisation_id" | "created_at" | "vehicle" | "device">
+): Promise<{ success: boolean; error?: string }> {
+  try {
+    const { error } = await (supabase as any).from("gps_installations").insert({
+      organisation_id: organisationId,
+      ...payload,
     });
+    if (error) throw error;
 
-    // Create an alert if immobilized
-    if (immobilize) {
-      await (supabase as any).from("gps_alerts").insert({
-        organisation_id: orgId,
-        vehicle_id: vehicleId,
-        device_id: pos?.device_id || null,
-        alert_type: "engine_immobilized",
-        severity: "critical",
-        title: `Vehicle Engine Cut (${vehicle.plate_number || vehicle.name})`,
-        message: `Remote immobilizer activated. Engine ignition is currently inhibited.`,
-        latitude: pos?.latitude || null,
-        longitude: pos?.longitude || null,
-        event_time: nowISO,
-      });
-    }
+    // Reflect hardware capabilities on gps_devices automatically
+    await (supabase as any)
+      .from("gps_devices")
+      .update({
+        engine_cut_relay_installed: Boolean(payload.engine_cut_relay_installed),
+        fuel_sensor_installed: Boolean(payload.fuel_sensor_calibrated),
+        ...(payload.satellite_module_installed
+          ? {
+              connectivity_mode: "dual",
+              satellite_provider: payload.satellite_provider || "Iridium SBD (Teltonika TSM232)",
+            }
+          : {}),
+      })
+      .eq("id", payload.device_id);
 
     return { success: true };
   } catch (err: any) {
-    return { success: false, error: err?.message || "Failed to execute immobilizer command" };
+    return { success: false, error: err?.message || "Failed to save installation sign-off" };
+  }
+}
+
+const geocodeCache = new Map<string, string>();
+
+/**
+ * Lightweight Nominatim reverse geocoding with 3-decimal (~110m) coordinate caching
+ */
+export async function reverseGeocodeCoords(lat: number, lon: number): Promise<string | null> {
+  if (!Number.isFinite(lat) || !Number.isFinite(lon) || (lat === 0 && lon === 0)) return null;
+  const key = `${lat.toFixed(3)},${lon.toFixed(3)}`;
+  if (geocodeCache.has(key)) return geocodeCache.get(key)!;
+  try {
+    const res = await fetch(
+      `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lon}&zoom=14`,
+      { headers: { Accept: "application/json" } }
+    );
+    if (!res.ok) return null;
+    const data = await res.json();
+    const a = data?.address || {};
+    const parts = [
+      a.road || a.suburb || a.neighbourhood,
+      a.city || a.town || a.village || a.county,
+      a.state || a.country,
+    ].filter(Boolean);
+    const label = parts.length > 0 ? parts.join(", ") : data?.display_name || null;
+    if (label) geocodeCache.set(key, label);
+    return label;
+  } catch {
+    return null;
   }
 }
 
@@ -1199,7 +1629,8 @@ export interface TelematicsKpisReport {
 }
 
 /**
- * Loads comprehensive GPS Telematics KPIs and fleet analytics.
+ * Loads exact GPS Telematics KPIs & fleet analytics from true Haversine breadcrumb calculations.
+ * Zero mock fallbacks or hardcoded averages.
  */
 export async function getGpsTelematicsKpis(
   organisationId: string,
@@ -1222,11 +1653,11 @@ export async function getGpsTelematicsKpis(
       .gte("event_time", sinceISO),
     (supabase as any)
       .from("vehicle_positions")
-      .select("vehicle_id, speed_kmh, recorded_at")
+      .select("id, vehicle_id, latitude, longitude, speed_kmh, heading, altitude, ignition, battery_voltage, recorded_at")
       .eq("organisation_id", organisationId)
       .gte("recorded_at", sinceISO)
       .order("recorded_at", { ascending: true })
-      .limit(5000),
+      .limit(10000),
   ]);
 
   let movingCount = 0;
@@ -1241,30 +1672,30 @@ export async function getGpsTelematicsKpis(
     else offlineCount++;
   });
 
-  // Calculate events
+  // Event & alert counters
   let overspeedEvents = 0;
   let harshBrakingEvents = 0;
   let harshAccelEvents = 0;
   let geofenceEvents = 0;
 
   (events || []).forEach((e: any) => {
-    if (e.event_type === "overspeed") overspeedEvents++;
+    if (e.event_type === "overspeed" || e.event_type === "geofence_overspeed") overspeedEvents++;
     else if (e.event_type === "harsh_braking") harshBrakingEvents++;
     else if (e.event_type === "harsh_acceleration") harshAccelEvents++;
     else if (e.event_type === "geofence_enter" || e.event_type === "geofence_exit") geofenceEvents++;
   });
 
   (alerts || []).forEach((a: any) => {
-    if (a.alert_type === "overspeed" && !overspeedEvents) overspeedEvents++;
-    if (a.alert_type === "geofence" && !geofenceEvents) geofenceEvents++;
+    if ((a.alert_type === "overspeed" || a.alert_type === "geofence_overspeed") && overspeedEvents === 0) {
+      overspeedEvents++;
+    }
+    if ((a.alert_type === "geofence_enter" || a.alert_type === "geofence_exit") && geofenceEvents === 0) {
+      geofenceEvents++;
+    }
   });
 
-  // Speeds from breadcrumbs
-  const allSpeeds = (breadcrumbs || []).map((b: any) => Number(b.speed_kmh || 0)).filter((s: number) => s > 0);
-  const avgSpeedKmh = allSpeeds.length > 0 ? Math.round(allSpeeds.reduce((a: number, b: number) => a + b, 0) / allSpeeds.length) : 54;
-  const maxSpeedKmh = allSpeeds.length > 0 ? Math.max(...allSpeeds) : 88;
-
-  // Build daily mileage trend
+  // Group breadcrumbs per vehicle for exact Haversine distance & idling duration
+  const perVehiclePoints = new Map<string, RouteBreadcrumb[]>();
   const dailyMap = new Map<string, { km: number; vehicles: Set<string> }>();
   for (let i = days - 1; i >= 0; i--) {
     const d = new Date(Date.now() - i * 86400000).toISOString().slice(0, 10);
@@ -1272,39 +1703,78 @@ export async function getGpsTelematicsKpis(
   }
 
   (breadcrumbs || []).forEach((b: any) => {
-    const dateKey = b.recorded_at?.slice(0, 10);
-    if (dateKey && dailyMap.has(dateKey)) {
-      const entry = dailyMap.get(dateKey)!;
-      entry.vehicles.add(b.vehicle_id);
-      entry.km += (Number(b.speed_kmh || 0) / 60) * 1.5; // proxy estimation based on ping samples
+    const lat = Number(b.latitude);
+    const lon = Number(b.longitude);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon) || (lat === 0 && lon === 0)) return;
+    const arr = perVehiclePoints.get(b.vehicle_id) || [];
+    arr.push({
+      id: Number(b.id || arr.length),
+      latitude: lat,
+      longitude: lon,
+      speedKmh: Number(b.speed_kmh || 0),
+      heading: Number(b.heading || 0),
+      altitude: Number(b.altitude || 0),
+      ignition: Boolean(b.ignition),
+      batteryVoltage: b.battery_voltage != null ? Number(b.battery_voltage) : undefined,
+      recordedAt: b.recorded_at,
+    });
+    perVehiclePoints.set(b.vehicle_id, arr);
+  });
+
+  // Compute exact daily Haversine km per vehicle
+  perVehiclePoints.forEach((pts, vehicleId) => {
+    for (let i = 1; i < pts.length; i++) {
+      const prev = pts[i - 1];
+      const curr = pts[i];
+      const dist = calculateHaversineDistance(prev.latitude, prev.longitude, curr.latitude, curr.longitude);
+      if (dist >= 150) continue; // ignore multipath jumps
+      const dateKey = curr.recordedAt?.slice(0, 10);
+      if (dateKey && dailyMap.has(dateKey)) {
+        const entry = dailyMap.get(dateKey)!;
+        entry.km += dist;
+        if (curr.speedKmh > 3 || dist > 0.05) {
+          entry.vehicles.add(vehicleId);
+        }
+      }
     }
   });
 
   const dailyMileage = Array.from(dailyMap.entries()).map(([date, val]) => ({
     date,
-    km: Math.max(Math.round(val.km), val.vehicles.size > 0 ? val.vehicles.size * 180 : 0),
+    km: Math.round(val.km * 10) / 10,
     movingVehicles: val.vehicles.size,
   }));
 
-  const totalDistanceKm = dailyMileage.reduce((acc, d) => acc + d.km, 0) || fleetVehicles.length * 320;
-  const idlingHoursTotal = Math.round((idlingCount * 2.8 * (days / 7)) * 10) / 10;
-  const wastedFuelLitres = Math.round(idlingHoursTotal * 3.5); // Approx 3.5 L/hr for commercial diesel trucks
+  const movingSpeeds = (breadcrumbs || [])
+    .map((b: any) => Number(b.speed_kmh || 0))
+    .filter((s: number) => s > 3);
+  const avgSpeedKmh =
+    movingSpeeds.length > 0
+      ? Math.round(movingSpeeds.reduce((a: number, b: number) => a + b, 0) / movingSpeeds.length)
+      : 0;
+  const maxSpeedKmh = movingSpeeds.length > 0 ? Math.round(Math.max(...movingSpeeds)) : 0;
 
-  // Devices health
+  let totalDistanceKm = 0;
+  let totalIdleMinutes = 0;
+
   const onlineTrackers = devices.filter((d) => d.status === "active").length;
-  const onlineTrackerPercent = devices.length > 0 ? Math.round((onlineTrackers / devices.length) * 100) : 100;
+  const onlineTrackerPercent =
+    devices.length > 0 ? Math.round((onlineTrackers / devices.length) * 100) : 0;
 
-  // Leaderboard
   const vehicleLeaderboard = fleetVehicles.map((v) => {
-    const vBreadcrumbs = (breadcrumbs || []).filter((b: any) => b.vehicle_id === v.vehicleId);
-    const vSpeeds = vBreadcrumbs.map((b: any) => Number(b.speed_kmh || 0)).filter((s: number) => s > 0);
-    const vAvg = vSpeeds.length > 0 ? Math.round(vSpeeds.reduce((a: number, b: number) => a + b, 0) / vSpeeds.length) : v.speedKmh > 0 ? v.speedKmh : 48;
-    const vMax = vSpeeds.length > 0 ? Math.max(...vSpeeds) : Math.max(v.speedKmh, 82);
-    const vDist = Math.round(totalDistanceKm / Math.max(fleetVehicles.length, 1));
-    const isImmobilized = Boolean((v as any).engine_immobilized || (v as any).relay_cut);
+    const pts = perVehiclePoints.get(v.vehicleId) || [];
+    const routeStats = computeRouteMetricsFromBreadcrumbs(pts);
+    totalDistanceKm += routeStats.totalDistanceKm;
+    totalIdleMinutes += routeStats.idleDurationMinutes;
 
-    const vEventsCount = (events || []).filter((e: any) => e.vehicle_id === v.vehicleId).length;
-    const safetyScore = Math.max(50, Math.min(100, 100 - vEventsCount * 8));
+    const vRiskEvents = (events || []).filter(
+      (e: any) =>
+        e.vehicle_id === v.vehicleId &&
+        ["overspeed", "geofence_overspeed", "harsh_braking", "harsh_acceleration", "power_cut", "fuel_theft_drop"].includes(
+          e.event_type
+        )
+    ).length;
+    const safetyScore = Math.max(40, Math.min(100, 100 - vRiskEvents * 6));
 
     return {
       vehicleId: v.vehicleId,
@@ -1313,16 +1783,19 @@ export async function getGpsTelematicsKpis(
       motionStatus: v.motionStatus,
       speedKmh: v.speedKmh,
       currentOdo: v.currentOdometerKm || 0,
-      periodKm: vDist,
-      avgSpeed: vAvg,
-      maxSpeed: vMax,
-      idlingHours: v.motionStatus === "idling" ? 4.2 : 1.1,
+      periodKm: routeStats.totalDistanceKm,
+      avgSpeed: Math.round(routeStats.avgSpeedKmh),
+      maxSpeed: routeStats.maxSpeedKmh || Math.round(v.speedKmh),
+      idlingHours: Math.round((routeStats.idleDurationMinutes / 60) * 10) / 10,
       batteryVoltage: v.batteryVoltage ?? null,
-      isImmobilized,
+      isImmobilized: Boolean(v.engineImmobilized),
       safetyScore,
       lastPing: v.recordedAt,
     };
   });
+
+  const idlingHoursTotal = Math.round((totalIdleMinutes / 60) * 10) / 10;
+  const wastedFuelLitres = Math.round(idlingHoursTotal * 3.5 * 10) / 10; // ~3.5 L/hr diesel truck idle burn
 
   return {
     totalVehicles: fleetVehicles.length,
@@ -1330,7 +1803,7 @@ export async function getGpsTelematicsKpis(
     idlingCount,
     stoppedCount,
     offlineCount,
-    totalDistanceKm,
+    totalDistanceKm: Math.round(totalDistanceKm * 10) / 10,
     avgSpeedKmh,
     maxSpeedKmh,
     idlingHoursTotal,

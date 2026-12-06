@@ -1,19 +1,42 @@
 version: "3.8"
 
 services:
+  traccar-db:
+    image: postgres:16-alpine
+    container_name: machinecare-traccar-db
+    restart: always
+    environment:
+      - POSTGRES_DB=traccar
+      - POSTGRES_USER=traccar
+      - POSTGRES_PASSWORD=${TRACCAR_DB_PASSWORD:-TraccarSecurePassword2026!}
+    volumes:
+      - traccar_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U traccar -d traccar"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
   traccar:
     image: traccar/traccar:latest
     container_name: machinecare-traccar
     restart: always
+    depends_on:
+      traccar-db:
+        condition: service_healthy
     ports:
-      - "8082:8082" # Web & REST API
-      - "5027:5027" # Teltonika FMC920 protocol
-      - "5023:5023" # GT06 / Jimi IoT / Concox protocol
+      - "8082:8082" # Web & REST API (Reverse proxy via Nginx SSL)
+      - "5027:5027" # Teltonika FMC920 / FMC130 / FMC650 + TSM232 Iridium Satellite (TCP/UDP)
+      - "5027:5027/udp"
+      - "5055:5055" # OsmAnd / Satellite HTTP Gateway (ORBCOMM / Globalstar / Skylo NTN)
+      - "5128:5128" # Iridium SBD / DirectIP Satellite Protocol
+      - "5023:5023" # GT06 / Jimi IoT / Concox
+      - "5004:5004" # Queclink GV300 / GV65 / GV350
+      - "5011:5011" # Suntech
       - "5005:5005" # Coban / TK103
     volumes:
       - ./traccar/traccar.xml:/opt/traccar/conf/traccar.xml:ro
       - ./traccar/logs:/opt/traccar/logs
-      - ./traccar/data:/opt/traccar/data
 
   gps-bridge:
     build: .
@@ -22,11 +45,16 @@ services:
     environment:
       - TRACCAR_API_URL=http://traccar:8082/api
       - TRACCAR_WS_URL=ws://traccar:8082/api/socket
-      - TRACCAR_ADMIN_USER=admin
+      - TRACCAR_ADMIN_USER=${TRACCAR_ADMIN_USER:-admin}
       - TRACCAR_ADMIN_PASSWORD=${TRACCAR_ADMIN_PASSWORD}
       - SUPABASE_URL=${SUPABASE_URL}
       - SUPABASE_SERVICE_ROLE_KEY=${SUPABASE_SERVICE_ROLE_KEY}
-      - OVERSPEED_THRESHOLD_KMH=90
-      - BATCH_FLUSH_INTERVAL_MS=3000
+      - OVERSPEED_THRESHOLD_KMH=${OVERSPEED_THRESHOLD_KMH:-90}
+      - BATCH_FLUSH_INTERVAL_MS=${BATCH_FLUSH_INTERVAL_MS:-3000}
+      - CRITICAL_ALERT_DISPATCH=${CRITICAL_ALERT_DISPATCH:-true}
+      - SIMULATION_MODE=${SIMULATION_MODE:-false}
     depends_on:
       - traccar
+
+volumes:
+  traccar_pgdata:

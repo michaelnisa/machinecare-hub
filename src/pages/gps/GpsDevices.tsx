@@ -24,16 +24,21 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   getGpsDevices,
   registerGpsDevice,
+  syncDeviceWithTraccar,
   assignDeviceToVehicle,
   unassignDevice,
   replaceDeviceOnVehicle,
   getDeviceAssignmentHistory,
+  getGpsInstallations,
+  createGpsInstallation,
   validateImei,
   computeDeviceHealthSummary,
   toggleDevicePowerState,
   GpsDevice,
   DeviceAssignmentHistoryItem,
+  GpsInstallationRecord,
 } from "@/services/gpsService";
+import { Checkbox } from "@/components/ui/checkbox";
 import { supabase } from "@/integrations/supabase/client";
 import { formatDate } from "@/lib/format";
 import {
@@ -63,6 +68,9 @@ import {
   XCircle,
   Power,
   PowerOff,
+  Satellite,
+  ClipboardCheck,
+  Copy,
 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -70,10 +78,12 @@ export default function GpsDevices() {
   const { organisation } = useAuth();
   const [loading, setLoading] = useState(true);
   const [devices, setDevices] = useState<GpsDevice[]>([]);
+  const [installations, setInstallations] = useState<GpsInstallationRecord[]>([]);
   const [vehicles, setVehicles] = useState<{ id: string; name: string; plate_number: string | null }[]>([]);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
   const [activeTab, setActiveTab] = useState("inventory");
+  const [syncingDeviceId, setSyncingDeviceId] = useState<string | null>(null);
 
   // Register Modal
   const [registerModalOpen, setRegisterModalOpen] = useState(false);
@@ -85,6 +95,33 @@ export default function GpsDevices() {
   const [regSimPhone, setRegSimPhone] = useState("");
   const [regCarrier, setRegCarrier] = useState("Vodacom TZ");
   const [regSerial, setRegSerial] = useState("");
+  const [regConnMode, setRegConnMode] = useState<"cellular" | "satellite" | "dual">("cellular");
+  const [regSatProvider, setRegSatProvider] = useState("Iridium SBD (Teltonika TSM232)");
+  const [regSatModemId, setRegSatModemId] = useState("");
+  const [regRelayInstalled, setRegRelayInstalled] = useState(false);
+  const [regFuelSensor, setRegFuelSensor] = useState(false);
+  const [regTempSensor, setRegTempSensor] = useState(false);
+
+  // Installation Sign-off Modal
+  const [installModalOpen, setInstallModalOpen] = useState(false);
+  const [submittingInstall, setSubmittingInstall] = useState(false);
+  const [instDeviceId, setInstDeviceId] = useState("");
+  const [instVehicleId, setInstVehicleId] = useState("");
+  const [instTechName, setInstTechName] = useState("");
+  const [instTechPhone, setInstTechPhone] = useState("");
+  const [instLocation, setInstLocation] = useState("Dar es Salaam Yard");
+  const [instPowerSource, setInstPowerSource] = useState("Permanent 12V/24V + Ignition ACC");
+  const [instAntenna, setInstAntenna] = useState("Hidden under plastic windshield cowl");
+  const [instGpsVerified, setInstGpsVerified] = useState(true);
+  const [instIgnVerified, setInstIgnVerified] = useState(true);
+  const [instRelay, setInstRelay] = useState(false);
+  const [instSatModule, setInstSatModule] = useState(false);
+  const [instSatProvider, setInstSatProvider] = useState("Iridium SBD (Teltonika TSM232)");
+  const [instFuelCal, setInstFuelCal] = useState(false);
+  const [instOdo, setInstOdo] = useState("");
+  const [instCustomerName, setInstCustomerName] = useState("");
+  const [instCustomerSigned, setInstCustomerSigned] = useState(true);
+  const [instNotes, setInstNotes] = useState("");
 
   // Assign Modal
   const [assignModalOpen, setAssignModalOpen] = useState(false);
@@ -114,8 +151,9 @@ export default function GpsDevices() {
     if (!organisation?.id) return;
     setLoading(true);
     try {
-      const [devs, { data: vList }] = await Promise.all([
+      const [devs, installs, { data: vList }] = await Promise.all([
         getGpsDevices(organisation.id),
+        getGpsInstallations(organisation.id),
         (supabase as any)
           .from("machines")
           .select("id, name, plate_number")
@@ -125,6 +163,7 @@ export default function GpsDevices() {
       ]);
 
       setDevices(devs);
+      setInstallations(installs);
       setVehicles(vList || []);
     } catch (err) {
       toast.error("Failed to load GPS devices");
@@ -190,22 +229,92 @@ export default function GpsDevices() {
         model: regModel,
         sim_phone_number: regSimPhone.trim() || undefined,
         sim_carrier: regCarrier,
+        connectivity_mode: regConnMode,
+        satellite_provider: regConnMode === "cellular" ? undefined : regSatProvider,
+        satellite_modem_id: regSatModemId.trim() || undefined,
+        engine_cut_relay_installed: regRelayInstalled,
+        fuel_sensor_installed: regFuelSensor,
+        temp_sensor_installed: regTempSensor,
         serial_number: regSerial.trim() || undefined,
       });
 
       if (!res.success) throw new Error(res.error || "Failed to register device");
 
-      toast.success("GPS Hardware tracker registered successfully!");
+      toast.success(
+        res.device?.traccar_device_id
+          ? `Tracker registered & synced to Traccar (#${res.device.traccar_device_id})!`
+          : "GPS/Satellite tracker registered (queued for Traccar Bridge auto-sync)!"
+      );
       setRegisterModalOpen(false);
       setRegImei("");
       setRegName("");
       setRegSerial("");
       setRegSimPhone("");
-      loadData();
+      setRegConnMode("cellular");
+      setRegSatModemId("");
+      setRegRelayInstalled(false);
+      setRegFuelSensor(false);
+      setRegTempSensor(false);
+      void loadData();
     } catch (err: any) {
       toast.error(err.message || "Failed to register GPS device");
     } finally {
       setSubmittingReg(false);
+    }
+  };
+
+  const handleSyncToTraccar = async (dev: GpsDevice) => {
+    setSyncingDeviceId(dev.id);
+    try {
+      const res = await syncDeviceWithTraccar(dev.id);
+      if (res.traccarDeviceId) {
+        toast.success(`Linked ${dev.imei} to Traccar Device #${res.traccarDeviceId}`);
+        void loadData();
+      } else {
+        toast.info(res.message || "Queued for VPS Traccar Bridge auto-sync.");
+      }
+    } finally {
+      setSyncingDeviceId(null);
+    }
+  };
+
+  const handleSaveInstallationSignoff = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!organisation?.id || !instDeviceId || !instVehicleId || !instTechName.trim()) {
+      toast.error("Please select a device, vehicle, and technician name.");
+      return;
+    }
+    setSubmittingInstall(true);
+    try {
+      const res = await createGpsInstallation(organisation.id, {
+        device_id: instDeviceId,
+        vehicle_id: instVehicleId,
+        technician_name: instTechName.trim(),
+        technician_phone: instTechPhone.trim() || null,
+        installed_at: new Date().toISOString(),
+        location_address: instLocation.trim() || null,
+        power_source: instPowerSource.trim() || null,
+        antenna_placement: instAntenna.trim() || null,
+        gps_fix_verified: instGpsVerified,
+        ignition_sense_verified: instIgnVerified,
+        engine_cut_relay_installed: instRelay,
+        satellite_module_installed: instSatModule,
+        satellite_provider: instSatModule ? instSatProvider : null,
+        fuel_sensor_calibrated: instFuelCal,
+        odometer_at_install: instOdo ? Number(instOdo) : 0,
+        customer_contact_name: instCustomerName.trim() || null,
+        customer_signature_verified: instCustomerSigned,
+        notes: instNotes.trim() || null,
+      });
+      if (!res.success) throw new Error(res.error || "Failed to save sign-off");
+      toast.success("Hardware installation sign-off recorded!");
+      setInstallModalOpen(false);
+      setInstNotes("");
+      void loadData();
+    } catch (err: any) {
+      toast.error(err.message || "Failed to save installation sign-off");
+    } finally {
+      setSubmittingInstall(false);
     }
   };
 
@@ -454,11 +563,15 @@ export default function GpsDevices() {
           <TabsList className="bg-muted">
             <TabsTrigger value="inventory" className="gap-1.5 text-xs">
               <Cpu className="h-3.5 w-3.5" />
-              Hardware Inventory & Assignments
+              Hardware Inventory &amp; Assignments
             </TabsTrigger>
             <TabsTrigger value="health" className="gap-1.5 text-xs">
               <Activity className="h-3.5 w-3.5" />
-              Health & Telematics Diagnostics
+              Health &amp; Diagnostics
+            </TabsTrigger>
+            <TabsTrigger value="installations" className="gap-1.5 text-xs">
+              <ClipboardCheck className="h-3.5 w-3.5" />
+              Installation Sign-Offs &amp; Traccar/Satellite Setup
             </TabsTrigger>
           </TabsList>
 
@@ -568,8 +681,28 @@ export default function GpsDevices() {
                             ) : (
                               <span className="text-muted-foreground">—</span>
                             )}
-                            <div className="text-[11px] text-muted-foreground">
-                              {d.sim_carrier || "Vodacom TZ"}
+                            <div className="text-[11px] text-muted-foreground flex flex-wrap items-center gap-1 mt-0.5">
+                              <span>{d.sim_carrier || "Vodacom TZ"}</span>
+                              {d.connectivity_mode && d.connectivity_mode !== "cellular" && (
+                                <span className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded bg-indigo-500/10 text-indigo-600 dark:text-indigo-300 border border-indigo-500/20 text-[9.5px] font-semibold">
+                                  <Satellite className="h-2.5 w-2.5" />
+                                  {d.connectivity_mode === "dual" ? "Dual GSM+Sat" : "Satellite"}
+                                </span>
+                              )}
+                              {d.traccar_device_id ? (
+                                <span className="px-1.5 py-0.2 rounded bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-500/20 text-[9.5px] font-mono">
+                                  Traccar #{d.traccar_device_id}
+                                </span>
+                              ) : (
+                                <button
+                                  type="button"
+                                  disabled={syncingDeviceId === d.id}
+                                  onClick={() => void handleSyncToTraccar(d)}
+                                  className="px-1.5 py-0.2 rounded bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/20 text-[9.5px] font-semibold hover:bg-amber-500/20"
+                                >
+                                  {syncingDeviceId === d.id ? "Syncing..." : "Sync Traccar"}
+                                </button>
+                              )}
                             </div>
                           </td>
 
@@ -836,6 +969,176 @@ export default function GpsDevices() {
             </div>
           </div>
         </TabsContent>
+
+        {/* Tab 3: Installation Sign-Offs & Traccar / Satellite Hardware Setup */}
+        <TabsContent value="installations" className="space-y-5">
+          {/* Traccar & Satellite Protocol Configuration Card */}
+          <div className="rounded-xl border border-indigo-500/30 bg-indigo-500/[0.04] p-5 space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-bold text-foreground flex items-center gap-2">
+                  <Satellite className="h-4 w-4 text-indigo-600" />
+                  Traccar &amp; Satellite Gateway Connection Guide
+                </h3>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  Point cellular and dual-mode satellite trackers to your self-hosted Traccar server (<code className="font-mono">gps.machinecare.co.tz</code>) or push satellite webhooks directly to MachineCare&apos;s <code className="font-mono">telemetry-ingest</code> endpoint.
+                </p>
+              </div>
+              <Button
+                size="sm"
+                variant="outline"
+                className="gap-1.5 text-xs"
+                onClick={() => {
+                  const ingestUrl = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/telemetry-ingest`;
+                  navigator.clipboard.writeText(ingestUrl);
+                  toast.success("Copied telemetry-ingest webhook URL!");
+                }}
+              >
+                <Copy className="h-3.5 w-3.5" />
+                Copy Webhook URL
+              </Button>
+            </div>
+
+            <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4 text-xs">
+              <div className="rounded-lg border border-border bg-card p-3">
+                <div className="font-bold text-foreground">Teltonika + TSM232 Iridium</div>
+                <div className="font-mono text-primary text-[11px] mt-0.5">TCP/UDP Port 5027</div>
+                <p className="text-[11px] text-muted-foreground mt-1">
+                  FMC920, FMC130, FMC650 + TSM232 Iridium Satellite fallback. Supports 2-way <code className="font-mono">engineStop</code> &amp; LLS fuel sensors.
+                </p>
+              </div>
+              <div className="rounded-lg border border-border bg-card p-3">
+                <div className="font-bold text-foreground">Iridium SBD DirectIP</div>
+                <div className="font-mono text-indigo-600 text-[11px] mt-0.5">TCP Port 5128</div>
+                <p className="text-[11px] text-muted-foreground mt-1">
+                  Native Traccar Iridium protocol for pure satellite modems in remote corridors &amp; mining zones.
+                </p>
+              </div>
+              <div className="rounded-lg border border-border bg-card p-3">
+                <div className="font-bold text-foreground">Satellite HTTP / OsmAnd</div>
+                <div className="font-mono text-sky-600 text-[11px] mt-0.5">HTTP Port 5055</div>
+                <p className="text-[11px] text-muted-foreground mt-1">
+                  ORBCOMM OGx, Globalstar HTTP/XML, Skylo 3GPP NTN bridges &amp; mobile telemetry forwarding.
+                </p>
+              </div>
+              <div className="rounded-lg border border-border bg-card p-3">
+                <div className="font-bold text-foreground">GT06 / Queclink / Coban</div>
+                <div className="font-mono text-emerald-600 text-[11px] mt-0.5">5023 · 5004 · 5011 · 5005</div>
+                <p className="text-[11px] text-muted-foreground mt-1">
+                  Concox/Jimi (5023), Queclink (5004), Suntech (5011), Coban/TK103 (5005) — auto-synced via IMEI.
+                </p>
+              </div>
+            </div>
+          </div>
+
+          {/* Hardware Installation Sign-Off Registry */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-bold text-foreground flex items-center gap-2">
+                <ClipboardCheck className="h-4 w-4 text-primary" />
+                Technician Installation Sign-Off Certificates ({installations.length})
+              </h3>
+              <p className="text-xs text-muted-foreground">
+                Verified wiring, GPS lock, ignition sense, engine-cut relay, fuel sensor calibration, and satellite fallback commissioning logs.
+              </p>
+            </div>
+            <Button size="sm" onClick={() => setInstallModalOpen(true)} className="gap-1.5 text-xs">
+              <Plus className="h-3.5 w-3.5" />
+              Record Installation Sign-Off
+            </Button>
+          </div>
+
+          {installations.length === 0 ? (
+            <EmptyState
+              icon={<ClipboardCheck className="h-6 w-6 text-muted-foreground" />}
+              title="No installation sign-offs recorded yet"
+              description="Record technician sign-offs verifying 12V/24V wiring, hidden antenna placement, engine-cut relay, and satellite fallback testing."
+              action={
+                <Button size="sm" onClick={() => setInstallModalOpen(true)}>
+                  <Plus className="h-4 w-4 mr-1.5" />
+                  Record First Installation Sign-Off
+                </Button>
+              }
+            />
+          ) : (
+            <div className="overflow-hidden rounded-xl border border-border bg-card shadow-sm">
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="border-b border-border bg-muted/30 text-muted-foreground uppercase">
+                    <tr>
+                      <th className="py-3 px-4 font-semibold">Date &amp; Site</th>
+                      <th className="py-3 px-4 font-semibold">Vehicle &amp; Tracker</th>
+                      <th className="py-3 px-4 font-semibold">Technician</th>
+                      <th className="py-3 px-4 font-semibold">Verified Checks</th>
+                      <th className="py-3 px-4 font-semibold">Customer Sign-Off</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border">
+                    {installations.map((inst) => (
+                      <tr key={inst.id} className="hover:bg-muted/20">
+                        <td className="py-3 px-4 whitespace-nowrap">
+                          <div className="font-medium text-foreground">{formatDate(inst.installed_at)}</div>
+                          <div className="text-[11px] text-muted-foreground">{inst.location_address || "Depot"}</div>
+                        </td>
+                        <td className="py-3 px-4">
+                          <div className="font-mono font-bold text-foreground">
+                            {inst.vehicle?.plate_number || inst.vehicle?.name || "Vehicle"}
+                          </div>
+                          <div className="font-mono text-[10px] text-muted-foreground">
+                            {inst.device?.model || "Tracker"} · {inst.device?.imei || "—"}
+                          </div>
+                        </td>
+                        <td className="py-3 px-4">
+                          <div className="font-semibold text-foreground">{inst.technician_name}</div>
+                          {inst.technician_phone && (
+                            <div className="text-[11px] text-muted-foreground font-mono">{inst.technician_phone}</div>
+                          )}
+                        </td>
+                        <td className="py-3 px-4">
+                          <div className="flex flex-wrap gap-1">
+                            {inst.gps_fix_verified && (
+                              <span className="px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 text-[10px] font-semibold">
+                                ✓ GPS Fix
+                              </span>
+                            )}
+                            {inst.ignition_sense_verified && (
+                              <span className="px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 text-[10px] font-semibold">
+                                ✓ ACC Sense
+                              </span>
+                            )}
+                            {inst.engine_cut_relay_installed && (
+                              <span className="px-1.5 py-0.5 rounded bg-rose-500/10 text-rose-700 dark:text-rose-400 text-[10px] font-semibold">
+                                ✓ Engine Relay
+                              </span>
+                            )}
+                            {inst.satellite_module_installed && (
+                              <span className="px-1.5 py-0.5 rounded bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 text-[10px] font-semibold">
+                                ✓ {inst.satellite_provider || "Satellite"}
+                              </span>
+                            )}
+                            {inst.fuel_sensor_calibrated && (
+                              <span className="px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-700 dark:text-amber-400 text-[10px] font-semibold">
+                                ✓ LLS Fuel Calibrated
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="py-3 px-4 whitespace-nowrap">
+                          <div className="font-medium text-foreground">
+                            {inst.customer_contact_name || "Fleet Supervisor"}
+                          </div>
+                          <div className="text-[10px] text-emerald-600 font-semibold">
+                            {inst.customer_signature_verified ? "✓ Signed & Commissioned" : "Pending Sign-off"}
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </TabsContent>
       </Tabs>
 
       {/* Register Device Modal with Luhn Checksum Feedback */}
@@ -973,14 +1276,73 @@ export default function GpsDevices() {
               </div>
             </div>
 
-            <div>
-              <Label className="text-xs">Hardware Serial Number (Optional)</Label>
-              <Input
-                placeholder="e.g. SN-920-884102"
-                value={regSerial}
-                onChange={(e) => setRegSerial(e.target.value)}
-                className="mt-1 font-mono text-xs"
-              />
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <Label className="text-xs">Connectivity Mode</Label>
+                <Select value={regConnMode} onValueChange={(v) => setRegConnMode(v as "cellular" | "satellite" | "dual")}>
+                  <SelectTrigger className="mt-1">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="cellular">4G / GSM Cellular Only</SelectItem>
+                    <SelectItem value="dual">Dual Cellular + Satellite Fallback</SelectItem>
+                    <SelectItem value="satellite">Satellite Only (Iridium / ORBCOMM)</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div>
+                <Label className="text-xs">Hardware Serial Number</Label>
+                <Input
+                  placeholder="e.g. SN-920-884102"
+                  value={regSerial}
+                  onChange={(e) => setRegSerial(e.target.value)}
+                  className="mt-1 font-mono text-xs"
+                />
+              </div>
+            </div>
+
+            {regConnMode !== "cellular" && (
+              <div className="grid grid-cols-2 gap-2 rounded-lg border border-indigo-500/30 bg-indigo-500/5 p-2.5">
+                <div>
+                  <Label className="text-[11px]">Satellite Service (via Traccar)</Label>
+                  <Select value={regSatProvider} onValueChange={setRegSatProvider}>
+                    <SelectTrigger className="mt-1 h-8 text-xs">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="Iridium SBD (Teltonika TSM232)">Iridium SBD (Teltonika TSM232)</SelectItem>
+                      <SelectItem value="Iridium SBD DirectIP">Iridium SBD DirectIP (Port 5128)</SelectItem>
+                      <SelectItem value="ORBCOMM OGx">ORBCOMM OGx (HTTP/5055)</SelectItem>
+                      <SelectItem value="Globalstar IoT">Globalstar IoT (HTTP/5055)</SelectItem>
+                      <SelectItem value="Skylo 3GPP NTN">Skylo 3GPP Satellite NTN</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div>
+                  <Label className="text-[11px]">Satellite Modem ID / ESN</Label>
+                  <Input
+                    placeholder="Iridium IMEI / ESN"
+                    value={regSatModemId}
+                    onChange={(e) => setRegSatModemId(e.target.value)}
+                    className="mt-1 h-8 font-mono text-xs"
+                  />
+                </div>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center gap-4 pt-1">
+              <label className="flex items-center gap-1.5 cursor-pointer text-[11px]">
+                <Checkbox checked={regRelayInstalled} onCheckedChange={(c) => setRegRelayInstalled(Boolean(c))} />
+                <span>Engine Cut Relay</span>
+              </label>
+              <label className="flex items-center gap-1.5 cursor-pointer text-[11px]">
+                <Checkbox checked={regFuelSensor} onCheckedChange={(c) => setRegFuelSensor(Boolean(c))} />
+                <span>Fuel LLS Sensor</span>
+              </label>
+              <label className="flex items-center gap-1.5 cursor-pointer text-[11px]">
+                <Checkbox checked={regTempSensor} onCheckedChange={(c) => setRegTempSensor(Boolean(c))} />
+                <span>Temp Probe</span>
+              </label>
             </div>
 
             <DialogFooter className="pt-2">
@@ -988,7 +1350,178 @@ export default function GpsDevices() {
                 Cancel
               </Button>
               <Button type="submit" disabled={submittingReg || (imeiValidation && !imeiValidation.valid)}>
-                {submittingReg ? "Registering..." : "Register Device"}
+                {submittingReg ? "Registering..." : "Register & Sync to Traccar"}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Record Installation Sign-Off Modal */}
+      <Dialog open={installModalOpen} onOpenChange={setInstallModalOpen}>
+        <DialogContent className="sm:max-w-lg max-h-[90vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <ClipboardCheck className="h-5 w-5 text-primary" />
+              Record GPS &amp; Satellite Installation Sign-Off
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              Certify hardware wiring, GPS lock, engine-cut relay, and satellite fallback testing.
+            </DialogDescription>
+          </DialogHeader>
+
+          <form onSubmit={handleSaveInstallationSignoff} className="space-y-3 py-1 text-xs">
+            <div className="grid grid-cols-2 gap-2.5">
+              <div>
+                <Label className="text-xs">GPS Hardware Tracker *</Label>
+                <Select value={instDeviceId} onValueChange={setInstDeviceId}>
+                  <SelectTrigger className="mt-1 h-8 text-xs">
+                    <SelectValue placeholder="Select tracker" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {devices.map((d) => (
+                      <SelectItem key={d.id} value={d.id}>
+                        {d.name} ({d.imei.slice(-6)})
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div>
+                <Label className="text-xs">Target Vehicle *</Label>
+                <Select value={instVehicleId} onValueChange={setInstVehicleId}>
+                  <SelectTrigger className="mt-1 h-8 text-xs">
+                    <SelectValue placeholder="Select vehicle" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {vehicles.map((v) => (
+                      <SelectItem key={v.id} value={v.id}>
+                        {v.plate_number || v.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5">
+              <div>
+                <Label className="text-xs">Installer Technician *</Label>
+                <Input
+                  required
+                  placeholder="e.g. Juma Hassan"
+                  value={instTechName}
+                  onChange={(e) => setInstTechName(e.target.value)}
+                  className="mt-1 h-8 text-xs"
+                />
+              </div>
+              <div>
+                <Label className="text-xs">Technician Phone</Label>
+                <Input
+                  placeholder="+255 7..."
+                  value={instTechPhone}
+                  onChange={(e) => setInstTechPhone(e.target.value)}
+                  className="mt-1 h-8 text-xs font-mono"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5">
+              <div>
+                <Label className="text-xs">Installation Site</Label>
+                <Input value={instLocation} onChange={(e) => setInstLocation(e.target.value)} className="mt-1 h-8 text-xs" />
+              </div>
+              <div>
+                <Label className="text-xs">Odometer at Install (km)</Label>
+                <Input
+                  type="number"
+                  placeholder="e.g. 142500"
+                  value={instOdo}
+                  onChange={(e) => setInstOdo(e.target.value)}
+                  className="mt-1 h-8 text-xs font-mono"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5">
+              <div>
+                <Label className="text-xs">Power Wiring</Label>
+                <Input value={instPowerSource} onChange={(e) => setInstPowerSource(e.target.value)} className="mt-1 h-8 text-xs" />
+              </div>
+              <div>
+                <Label className="text-xs">Antenna Placement</Label>
+                <Input value={instAntenna} onChange={(e) => setInstAntenna(e.target.value)} className="mt-1 h-8 text-xs" />
+              </div>
+            </div>
+
+            <div className="rounded-lg border border-border bg-muted/30 p-3 space-y-2">
+              <div className="font-semibold text-[11px] uppercase tracking-wider text-muted-foreground">
+                Commissioning Verification Checklist
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <Checkbox checked={instGpsVerified} onCheckedChange={(c) => setInstGpsVerified(Boolean(c))} />
+                  <span>GPS 3D Satellite Lock Verified</span>
+                </label>
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <Checkbox checked={instIgnVerified} onCheckedChange={(c) => setInstIgnVerified(Boolean(c))} />
+                  <span>Ignition ACC Sense Verified</span>
+                </label>
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <Checkbox checked={instRelay} onCheckedChange={(c) => setInstRelay(Boolean(c))} />
+                  <span>Engine-Cut Relay Tested</span>
+                </label>
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <Checkbox checked={instFuelCal} onCheckedChange={(c) => setInstFuelCal(Boolean(c))} />
+                  <span>Fuel LLS Probe Calibrated</span>
+                </label>
+                <label className="flex items-center gap-2 cursor-pointer col-span-2">
+                  <Checkbox checked={instSatModule} onCheckedChange={(c) => setInstSatModule(Boolean(c))} />
+                  <span>Satellite Fallback Modem Installed (e.g. TSM232 Iridium)</span>
+                </label>
+              </div>
+              {instSatModule && (
+                <Input
+                  value={instSatProvider}
+                  onChange={(e) => setInstSatProvider(e.target.value)}
+                  placeholder="Satellite provider & modem model"
+                  className="h-8 text-xs mt-1 bg-background"
+                />
+              )}
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5 items-end">
+              <div>
+                <Label className="text-xs">Customer / Supervisor Witness</Label>
+                <Input
+                  placeholder="Full name"
+                  value={instCustomerName}
+                  onChange={(e) => setInstCustomerName(e.target.value)}
+                  className="mt-1 h-8 text-xs"
+                />
+              </div>
+              <label className="flex items-center gap-2 cursor-pointer pb-2">
+                <Checkbox checked={instCustomerSigned} onCheckedChange={(c) => setInstCustomerSigned(Boolean(c))} />
+                <span>Customer Signed Handover</span>
+              </label>
+            </div>
+
+            <div>
+              <Label className="text-xs">Commissioning Notes</Label>
+              <Input
+                placeholder="Relay location, seal number, or special instructions..."
+                value={instNotes}
+                onChange={(e) => setInstNotes(e.target.value)}
+                className="mt-1 h-8 text-xs"
+              />
+            </div>
+
+            <DialogFooter className="pt-2">
+              <Button type="button" variant="outline" onClick={() => setInstallModalOpen(false)}>
+                Cancel
+              </Button>
+              <Button type="submit" disabled={submittingInstall}>
+                {submittingInstall ? "Saving..." : "Save Sign-Off Certificate"}
               </Button>
             </DialogFooter>
           </form>

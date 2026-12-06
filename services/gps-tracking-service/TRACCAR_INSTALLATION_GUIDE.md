@@ -10,13 +10,17 @@ This guide describes how to configure the **Traccar GPS Server** and **MachineCa
 - Target Domain: `gps.machinecare.co.tz`
 - Public IP: Assigned by VPS provider (e.g., Hetzner, DigitalOcean, or local TZ datacenter).
 
-### Protocol Ports
+### Protocol Ports (Cellular + Satellite via Traccar)
 | Port | Protocol | Purpose | Direction |
 |------|----------|---------|-----------|
 | 80, 443 | TCP | Nginx Reverse Proxy / HTTPS API & WebSocket | Inbound |
 | 8082 | TCP | Traccar Web / Internal API | Localhost only (behind Nginx) |
-| 5027 | TCP/UDP | Teltonika FMC920 / FMB series | Inbound from Trackers |
+| 5027 | TCP/UDP | Teltonika FMC920 / FMB / **FMC650 + TSM232 Iridium Dual-Mode** | Inbound from Trackers |
+| 5128 | TCP | **Iridium SBD DirectIP** (Native Satellite Trackers) | Inbound from Iridium Gateway |
+| 5055 | TCP | **OsmAnd / Satellite HTTP** (ORBCOMM OGx, Globalstar, Skylo NTN) | Inbound HTTP |
 | 5023 | TCP/UDP | GT06 / Concox / Jimi IoT series | Inbound from Trackers |
+| 5004 | TCP/UDP | Queclink GL/GV series | Inbound from Trackers |
+| 5011 | TCP/UDP | Suntech ST series | Inbound from Trackers |
 | 5005 | TCP/UDP | Coban / TK103 trackers | Inbound from Trackers |
 
 ---
@@ -24,7 +28,7 @@ This guide describes how to configure the **Traccar GPS Server** and **MachineCa
 ## 2. Server Firewall Configuration (UFW)
 
 ```bash
-# Allow SSH, Web and GPS Tracker Ports
+# Allow SSH, Web, Cellular & Satellite GPS Tracker Ports
 sudo ufw default deny incoming
 sudo ufw default allow outgoing
 sudo ufw allow 22/tcp
@@ -32,14 +36,44 @@ sudo ufw allow 80/tcp
 sudo ufw allow 443/tcp
 sudo ufw allow 5027/tcp
 sudo ufw allow 5027/udp
+sudo ufw allow 5128/tcp
+sudo ufw allow 5055/tcp
 sudo ufw allow 5023/tcp
 sudo ufw allow 5023/udp
+sudo ufw allow 5004/tcp
+sudo ufw allow 5004/udp
+sudo ufw allow 5011/tcp
+sudo ufw allow 5011/udp
+sudo ufw allow 5005/tcp
+sudo ufw allow 5005/udp
 sudo ufw enable
 ```
 
 ---
 
-## 3. Traccar Server Installation
+## 3. Recommended Deployment: Docker Compose (PostgreSQL 16 + Traccar + Bridge)
+
+The bundled `docker-compose.yml` provisions PostgreSQL 16 (`traccar-db`), Traccar 6 (`traccar`), and the 2-way MachineCare Bridge (`machinecare-gps-bridge`):
+
+```bash
+cd services/gps-tracking-service
+cp .env.example .env # or create .env with SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, TRACCAR_ADMIN_USER, TRACCAR_ADMIN_PASSWORD, TRACCAR_DB_PASSWORD
+docker compose up -d
+```
+
+For instant direct 2-way command dispatch (`Cut Engine`, `Restore`, `Ping`) from Supabase Edge Functions as well as zero-bridge webhook ingestion, set these Supabase Edge Function secrets:
+
+```bash
+supabase secrets set \
+  TRACCAR_API_URL=https://gps.machinecare.co.tz/api \
+  TRACCAR_ADMIN_USER=admin \
+  TRACCAR_ADMIN_PASSWORD=YourStrongTraccarPassword \
+  TELEMETRY_INGEST_SECRET=YourRandomSharedWebhookSecret
+```
+
+---
+
+## 4. Manual Traccar Server Installation (Alternative to Docker)
 
 ```bash
 # Update OS and install Java JRE & Unzip

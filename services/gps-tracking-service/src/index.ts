@@ -1,6 +1,10 @@
 /**
- * MachineCare GPS Tracking & Telematics Integration Daemon
- * Runs on Linux VPS to bridge Traccar with Supabase.
+ * MachineCare GPS & Satellite Telematics Integration Daemon
+ * Bridges Self-Hosted Traccar (Cellular + Satellite Protocols) with Supabase.
+ * Supports:
+ * - Real-time WebSocket ingestion + automatic Traccar device ID provisioning
+ * - 2-way Hardware Command Dispatch (engineStop with speed guard, engineResume, positionSingle)
+ * - Geofence enter/exit + per-zone speed limits + fuel theft drop + satellite failover
  */
 
 import { config } from "./config";
@@ -11,28 +15,26 @@ import { startPilotSimulation } from "./simulator/deviceSimulator";
 
 async function main() {
   console.log("=========================================================");
-  console.log(" MACHINECARE GPS TRACKING & TELEMATICS SERVICE");
+  console.log(" MACHINECARE TRACKING — TRACCAR & SATELLITE BRIDGE");
   console.log("=========================================================");
   console.log(`Environment: Node.js ${process.version}`);
   console.log(`Traccar API URL: ${config.traccar.apiUrl}`);
   console.log(`Traccar WS URL:  ${config.traccar.wsUrl}`);
-  console.log(`Supabase URL:    ${config.supabase.url ? config.supabase.url.slice(0, 25) + "..." : "NOT SET"}`);
+  console.log(`Supabase URL:    ${config.supabase.url ? config.supabase.url.slice(0, 28) + "..." : "NOT SET"}`);
   console.log(`Simulation Mode: ${config.telematics.simulationMode}`);
   console.log("=========================================================");
 
-  const syncEngine = new GpsSyncEngine();
+  const traccarClient = config.telematics.simulationMode ? undefined : new TraccarClient();
+  const syncEngine = new GpsSyncEngine(traccarClient);
   await syncEngine.initialize();
 
   if (config.telematics.simulationMode) {
     console.log("[Main] Running in hardware simulation mode for pilot validation.");
     startPilotSimulation(syncEngine, 5000);
   } else {
-    // Production Traccar Mode
-    const traccarClient = new TraccarClient();
-
     try {
       console.log("[Main] Verifying Traccar REST API session...");
-      const session = await traccarClient.checkSession();
+      const session = await traccarClient!.checkSession();
       console.log(`[Main] Authenticated as Traccar user: ${session.name || session.email}`);
     } catch (err: any) {
       console.warn(`[Main] Traccar REST API check warning: ${err.message}. Proceeding to socket listener...`);
@@ -40,23 +42,21 @@ async function main() {
 
     const wsListener = new TraccarWebSocketListener();
 
-    // Use onPositionBatch to ensure burst positions from cell re-connections are processed chronologically
     wsListener.onPositionBatch((positions) => {
-      syncEngine.processPositionsBatch(positions);
+      void syncEngine.processPositionsBatch(positions);
     });
 
     wsListener.onEvent((ev) => {
-      console.log(`[Main] Device event received: ${ev.type} on device ${ev.deviceId}`);
+      console.log(`[Main] Traccar device event received: ${ev.type} on device #${ev.deviceId}`);
     });
 
     wsListener.start();
 
-    // Periodic refresh of device-to-vehicle mappings every 5 minutes
+    // Refresh device-to-vehicle mappings & auto-provision any new Supabase trackers every 2 minutes
     setInterval(() => {
-      syncEngine.refreshDeviceMappings();
-    }, 5 * 60 * 1000);
+      void syncEngine.refreshDeviceMappings();
+    }, 2 * 60 * 1000);
 
-    // Graceful shutdown handling
     process.on("SIGINT", () => {
       console.log("[Main] Received SIGINT. Shutting down cleanly...");
       wsListener.stop();

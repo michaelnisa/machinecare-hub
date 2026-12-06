@@ -375,16 +375,29 @@ export default function Live() {
   }, [organisation?.id, profile?.organisation_id]);
 
   const handleToggleRelay = async (v: LiveTrackedVehicle) => {
-    const isCurrentlyCut = Boolean((v as any).relay_cut || (v as any).engine_immobilized);
+    const isCurrentlyCut = Boolean(v.engineImmobilized);
     const action = isCurrentlyCut ? "restore engine ignition" : "remotely cut the engine";
-    if (!window.confirm(`Are you sure you want to ${action} for vehicle ${v.plateNumber || v.name}?`)) {
+    const speedNote =
+      !isCurrentlyCut && v.speedKmh > 10
+        ? `\n\nSAFETY GUARD: Vehicle is currently moving at ${v.speedKmh} km/h. The Traccar command will be armed and automatically execute once speed drops below 10 km/h.`
+        : "";
+    if (!window.confirm(`Are you sure you want to ${action} for vehicle ${v.plateNumber || v.name}?${speedNote}`)) {
       return;
     }
     setImmobilizingId(v.vehicleId);
     try {
       const res = await toggleVehicleEngineImmobilizer(v.vehicleId, !isCurrentlyCut);
       if (res.success) {
-        toast.success(isCurrentlyCut ? "Engine ignition restored successfully" : "Engine cut signal transmitted. Ignition inhibited.");
+        if (res.deferred) {
+          toast.warning(res.message || "Engine cut armed (deferred until vehicle slows below 10 km/h)");
+        } else {
+          toast.success(
+            res.message ||
+              (isCurrentlyCut
+                ? "Engine ignition restore command dispatched via Traccar"
+                : "Engine cut command dispatched via Traccar.")
+          );
+        }
         await loadGps();
       } else {
         toast.error(res.error || "Failed to execute immobilizer command");
@@ -541,7 +554,8 @@ export default function Live() {
             <SectionTitle icon={<Navigation className="h-5 w-5 text-sky-400" />} title="Live Fleet Telematics & Engine Relay Board" />
             <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3.5">
               {gpsVehicles.map((v) => {
-                const isImmobilized = Boolean((v as any).relay_cut || (v as any).engine_immobilized);
+                const isImmobilized = Boolean(v.engineImmobilized);
+                const isDeferredCut = v.relayCommandStatus === "deferred_speed_guard";
                 const isActionBusy = immobilizingId === v.vehicleId;
                 return (
                   <div
@@ -607,9 +621,9 @@ export default function Live() {
                           </span>
                         </div>
                         <div>
-                          <span className="text-white/40 block text-[10px] uppercase">Satellites</span>
+                          <span className="text-white/40 block text-[10px] uppercase">Link / Sats</span>
                           <span className="font-mono text-white/80">
-                            {v.satelliteCount || 0} Sats
+                            {v.connectionMode === "satellite" ? "SAT" : "GSM"} · {v.satelliteCount || 0} Sats
                           </span>
                         </div>
                       </div>
@@ -621,6 +635,10 @@ export default function Live() {
                         {isImmobilized ? (
                           <span className="inline-flex items-center gap-1 text-rose-400 font-semibold">
                             <ZapOff className="h-3 w-3" /> Relay Cut
+                          </span>
+                        ) : isDeferredCut ? (
+                          <span className="inline-flex items-center gap-1 text-amber-400 font-semibold">
+                            <ZapOff className="h-3 w-3" /> Armed (&lt;10 km/h)
                           </span>
                         ) : (
                           <span className="inline-flex items-center gap-1 text-emerald-400/80 font-medium">

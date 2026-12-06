@@ -3,7 +3,7 @@ import { config } from "../config";
 export interface TraccarDevice {
   id: number;
   name: string;
-  uniqueId: string; // IMEI
+  uniqueId: string; // IMEI or Satellite Modem ID
   status: string;
   lastUpdate: string;
   positionId: number;
@@ -34,8 +34,18 @@ export interface TraccarPosition {
     totalDistance?: number;
     motion?: boolean;
     alarm?: string;
+    fuel?: number;
+    temp1?: number;
+    driverUniqueId?: string;
     [key: string]: any;
   };
+}
+
+export interface TraccarCommandResponse {
+  id?: number;
+  deviceId: number;
+  type: string;
+  attributes?: Record<string, any>;
 }
 
 export class TraccarClient {
@@ -60,43 +70,61 @@ export class TraccarClient {
       const body = await res.text().catch(() => "");
       throw new Error(`Traccar API Error [${res.status}]: ${body || res.statusText}`);
     }
-    return res.json() as Promise<T>;
+    const text = await res.text();
+    if (!text) return {} as T;
+    return JSON.parse(text) as T;
   }
 
-  /**
-   * Test API connectivity and auth session
-   */
   async checkSession(): Promise<any> {
     return this.request("/session");
   }
 
-  /**
-   * Retrieve all registered Traccar devices
-   */
   async getDevices(): Promise<TraccarDevice[]> {
     return this.request<TraccarDevice[]>("/devices");
   }
 
-  /**
-   * Register or retrieve an existing device by IMEI in Traccar
-   */
-  async ensureDevice(imei: string, name: string): Promise<TraccarDevice> {
+  async ensureDevice(
+    imei: string,
+    name: string,
+    attributes?: Record<string, any>
+  ): Promise<TraccarDevice> {
+    const cleaned = imei.trim();
     const devices = await this.getDevices();
-    const existing = devices.find((d) => d.uniqueId === imei);
+    const existing = devices.find((d) => String(d.uniqueId || "").trim() === cleaned);
     if (existing) return existing;
 
     return this.request<TraccarDevice>("/devices", {
       method: "POST",
       body: JSON.stringify({
         name,
-        uniqueId: imei,
+        uniqueId: cleaned,
+        attributes: attributes || {},
       }),
     });
   }
 
   /**
-   * Fetch positions for a specific device within a date range
+   * Transmits a real 2-way hardware command via Traccar (engineStop, engineResume, positionSingle, rebootDevice, custom)
    */
+  async sendCommand(
+    deviceId: number,
+    type: "engineStop" | "engineResume" | "positionSingle" | "rebootDevice" | "custom",
+    attributes: Record<string, any> = {}
+  ): Promise<TraccarCommandResponse> {
+    return this.request<TraccarCommandResponse>("/commands/send", {
+      method: "POST",
+      body: JSON.stringify({
+        deviceId,
+        type,
+        attributes,
+      }),
+    });
+  }
+
+  async getSupportedCommandTypes(deviceId: number): Promise<{ type: string }[]> {
+    return this.request<{ type: string }[]>(`/commands/types?deviceId=${deviceId}`);
+  }
+
   async getPositions(deviceId: number, from: string, to: string): Promise<TraccarPosition[]> {
     const params = new URLSearchParams({ deviceId: String(deviceId), from, to });
     return this.request<TraccarPosition[]>(`/positions?${params.toString()}`);
