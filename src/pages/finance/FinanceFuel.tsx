@@ -9,6 +9,7 @@ import { formatDate, formatMoney, formatNumber } from "@/lib/format";
 import { FinanceNavHeader } from "./FinanceNavHeader";
 import { FuelCostReportDialog } from "@/components/fleet/FuelCostReportDialog";
 import { convertToTzs } from "@/services/crossBorderCorridors";
+import { isEnterpriseFleet } from "@/lib/fleetTiers";
 import {
   getOrganisationFuelLedger,
   type FuelFinanceStats,
@@ -26,6 +27,7 @@ import {
   Droplet,
   Receipt,
   Calendar,
+  ShieldCheck,
 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -149,6 +151,14 @@ export default function FinanceFuel() {
               <FileSpreadsheet className="h-4 w-4" />
               Export Audit CSV
             </Button>
+            {isEnterpriseFleet(organisation) && (
+              <Button variant="outline" size="sm" asChild className="gap-1.5">
+                <Link to="/fleet/fuel-requisition">
+                  <ShieldCheck className="h-4 w-4 text-primary" />
+                  Fuel Requisition Dept
+                </Link>
+              </Button>
+            )}
             <Button size="sm" asChild className="gap-1.5">
               <Link to="/fuel">
                 <Plus className="h-4 w-4" />

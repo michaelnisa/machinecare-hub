@@ -167,6 +167,7 @@ export function QuickFuelDialog({ open, onOpenChange, machineId, initialTripId, 
       odometer: form.odometer === "" ? null : Number(form.odometer),
       station: form.station || null,
       notes: notesText || null,
+      trip_id: selectedTripId !== "none" ? selectedTripId : null,
       created_by: user?.id ?? null,
     };
 

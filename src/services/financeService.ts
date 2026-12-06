@@ -925,7 +925,7 @@ export async function getOrganisationFuelLedger(organisationId: string): Promise
   if (machineIds.length > 0) {
     const { data } = await (supabase as any)
       .from("fuel_logs")
-      .select("id, machine_id, fuel_cost, fuel_litres, currency, station, odometer, recorded_at, notes, created_at, created_by")
+      .select("id, machine_id, fuel_cost, fuel_litres, currency, station, odometer, recorded_at, notes, created_at, created_by, trip_id, requisition_id, transaction_id, receipt_number, fuel_type")
       .in("machine_id", machineIds)
       .order("recorded_at", { ascending: false })
       .order("created_at", { ascending: false })

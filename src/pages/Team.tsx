@@ -1544,6 +1544,7 @@ function InviteDialog({
                     <option value="Human Resources & Administration">Human Resources & Administration</option>
                     <option value="Finance & Accounts">Finance & Accounts</option>
                     <option value="Fleet Operations & Dispatch">Fleet Operations & Dispatch</option>
+                    <option value="Fuel Requisition">Fuel Requisition</option>
                     <option value="Workshop & Maintenance">Workshop & Maintenance</option>
                     <option value="Stores & Spare Parts">Stores & Spare Parts</option>
                     <option value="Procurement & Sourcing">Procurement & Sourcing</option>
@@ -1773,6 +1774,7 @@ function EditMemberDialog({
                 <option value="Finance & Accounts">Finance &amp; Accounts</option>
                 <option value="Finance & Accounting">Finance &amp; Accounting</option>
                 <option value="Fleet Operations & Dispatch">Fleet Operations &amp; Dispatch</option>
+                <option value="Fuel Requisition">Fuel Requisition</option>
                 <option value="Workshop & Maintenance">Workshop &amp; Maintenance</option>
                 <option value="Maintenance & Engineering">Maintenance &amp; Engineering</option>
                 <option value="Stores & Spare Parts">Stores &amp; Spare Parts</option>

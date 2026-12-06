@@ -476,6 +476,17 @@ export function Sidebar() {
         ],
       },
       {
+        id: "dept-fuel-requisition",
+        label: "Fuel Requisition",
+        items: [
+          { to: "/fleet/fuel-requisition", label: "Fuel Requisitions", icon: Fuel },
+          { to: "/fleet/fuel-requisition?tab=approvals", label: "Fuel Approvals", icon: ShieldCheck },
+          { to: "/fleet/fuel-requisition?tab=issue", label: "Authorized Fuel Orders", icon: FileText },
+          { to: "/fleet/fuel-requisition?tab=pending-allocation", label: "Pending Trip Allocation", icon: Route },
+          { to: "/fleet/fuel-requisition?tab=accounts", label: "Truck & Trip Fuel Accounts", icon: BarChart3 },
+        ],
+      },
+      {
         id: "dept-workshop",
         label: "Workshop Department",
         items: [
@@ -633,6 +644,7 @@ export function Sidebar() {
 
   const dept = (profile?.department || (user?.user_metadata?.department as string) || "").toLowerCase().trim();
   const isFleetMode = isFleet || organisation?.industry_profile === "fleet_logistics";
+  const isEnterpriseOrg = isEnterpriseFleet(organisation);
   const deptScope = resolveDepartmentScope({
     role,
     department: dept,
@@ -646,8 +658,45 @@ export function Sidebar() {
   const isAccountantRole = deptScope === "finance";
   const isStoresRole = deptScope === "stores";
   const isProcurementRole = deptScope === "procurement";
+  const isFuelRequisitionRole = deptScope === "fuel_requisition" && isEnterpriseOrg;
   const isDispatcherRole = deptScope === "fleet_operations";
   const isTechnicianRole = deptScope === "workshop";
+
+  const fuelRequisitionRoleGroups: NavGroup[] = useMemo(
+    () => [
+      {
+        id: "fuel-req-dept",
+        label: "Fuel Requisition",
+        items: [
+          { to: "/fleet/fuel-requisition", label: "Fuel Requisitions", icon: Fuel },
+          { to: "/fleet/fuel-requisition?tab=approvals", label: "Fuel Approvals", icon: ShieldCheck },
+          { to: "/fleet/fuel-requisition?tab=issue", label: "Authorized Fuel Orders", icon: FileText },
+          { to: "/fleet/fuel-requisition?tab=pending-allocation", label: "Pending Trip Allocation", icon: Route },
+          { to: "/fleet/fuel-requisition?tab=accounts", label: "Truck & Trip Fuel Accounts", icon: BarChart3 },
+          { to: "/fleet/fuel-requisition?tab=audit", label: "Fuel Audit Trail", icon: History },
+        ],
+      },
+      {
+        id: "fuel-req-ops-ref",
+        label: "Fleet Reference & Logs",
+        items: [
+          { to: "/fuel", label: "Fuel & Bowser Logs", icon: ClipboardList },
+          { to: "/fleet/trips", label: "Trips & Dispatch", icon: Truck },
+          { to: "/fleet/vehicles", label: "Vehicles & Assets", icon: Truck },
+          { to: "/fleet/drivers", label: "Drivers & Roster", icon: Contact },
+          { to: "/notifications", label: t.nav.notifications, icon: Bell },
+        ],
+      },
+      {
+        id: "system",
+        label: "Account",
+        items: [
+          { to: "/settings", label: t.nav.settings, icon: Settings },
+        ],
+      },
+    ],
+    [t, isEnterpriseOrg],
+  );
 
   const fleetManagerRoleGroups: NavGroup[] = useMemo(
     () => [
@@ -674,6 +723,20 @@ export function Sidebar() {
           { to: "/fleet/documents", label: "Fleet Compliance & Docs", icon: FileText },
         ],
       },
+      ...(isEnterpriseOrg
+        ? [
+            {
+              id: "fm-fuel-requisition",
+              label: "Fuel Requisition",
+              items: [
+                { to: "/fleet/fuel-requisition", label: "Fuel Requisitions", icon: Fuel },
+                { to: "/fleet/fuel-requisition?tab=approvals", label: "Fuel Approvals", icon: ShieldCheck },
+                { to: "/fleet/fuel-requisition?tab=pending-allocation", label: "Pending Trip Allocation", icon: Route },
+                { to: "/fleet/fuel-requisition?tab=accounts", label: "Truck & Trip Fuel Accounts", icon: BarChart3 },
+              ],
+            },
+          ]
+        : []),
       {
         id: "fm-maintenance",
         label: "Maintenance & Tyres",
@@ -702,7 +765,7 @@ export function Sidebar() {
         ],
       },
     ],
-    [t],
+    [t, isEnterpriseOrg],
   );
 
   const safetyDeptGroups: NavGroup[] = useMemo(
@@ -828,6 +891,9 @@ export function Sidebar() {
           { to: "/finance", label: "Financial Dashboard", icon: LayoutDashboard },
           { to: "/finance/expenses", label: "Expense Vouchers", icon: Receipt },
           { to: "/finance/fuel", label: "Fuel Reconciliation", icon: Fuel },
+          ...(isEnterpriseOrg
+            ? [{ to: "/fleet/fuel-requisition", label: "Fuel Requisition Dept", icon: ShieldCheck }]
+            : []),
           { to: "/finance/trips", label: "Trip Revenue & Costs", icon: Route },
           { to: "/fleet/trips", label: "Trips & Dispatch (Edit Costs)", icon: Truck },
           { to: "/finance/vehicle-profitability", label: "Chassis Profit & Loss", icon: TrendingUp },
@@ -862,7 +928,7 @@ export function Sidebar() {
         ],
       },
     ],
-    [t, isAdmin],
+    [t, isAdmin, isEnterpriseOrg],
   );
 
   const technicianRoleGroups: NavGroup[] = useMemo(
@@ -928,6 +994,9 @@ export function Sidebar() {
           { to: "/fleet/live-map", label: "Live Telematics & GPS", icon: MapPin },
           { to: "/fleet/truck-alerts", label: "Truck Alerts Report", icon: AlertTriangle },
           { to: "/fleet/trips", label: "Trips & Dispatch", icon: Route },
+          ...(isEnterpriseOrg
+            ? [{ to: "/fleet/fuel-requisition", label: "Fuel Requisition", icon: Fuel }]
+            : []),
           { to: "/fuel", label: "Fuel & Bowser Logs", icon: Fuel },
           { to: "/fleet/inspections", label: "Pre-Trip Inspections", icon: CheckCircle2 },
           { to: "/fault-reports", label: "Fault Reports", icon: AlertTriangle },
@@ -943,7 +1012,7 @@ export function Sidebar() {
         ],
       },
     ],
-    [t],
+    [t, isEnterpriseOrg],
   );
 
   const procurementRoleGroups: NavGroup[] = useMemo(
@@ -1126,6 +1195,7 @@ export function Sidebar() {
     if (isAccountantRole) return accountantRoleGroups;
     if (isStoresRole) return storesRoleGroups;
     if (isProcurementRole) return procurementRoleGroups;
+    if (isFuelRequisitionRole) return fuelRequisitionRoleGroups;
     if (isDispatcherRole) return dispatcherRoleGroups;
     if (isTechnicianRole) return technicianRoleGroups;
 
@@ -1380,6 +1450,8 @@ export function Sidebar() {
     storesRoleGroups,
     isProcurementRole,
     procurementRoleGroups,
+    isFuelRequisitionRole,
+    fuelRequisitionRoleGroups,
     isDispatcherRole,
     dispatcherRoleGroups,
     isTechnicianRole,

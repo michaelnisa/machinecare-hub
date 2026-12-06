@@ -113,6 +113,7 @@ export type DepartmentScope =
   | "finance"
   | "stores"
   | "procurement"
+  | "fuel_requisition"
   | "fleet_operations"
   | "workshop"
   | "general";
@@ -156,6 +157,7 @@ export function resolveDepartmentScope(params: {
   if (dept === "safety" || dept.includes("safety") || dept.includes("journey management") || dept.includes("ehs")) return "safety";
   if (dept === "stores" || dept === "inventory" || dept.includes("spare part") || dept.includes("store")) return "stores";
   if (dept.includes("procurement") || dept.includes("sourcing") || dept.includes("purchas")) return "procurement";
+  if (dept.includes("fuel")) return "fuel_requisition";
   if (dept.includes("dispatch") || dept.includes("fleet operation") || dept === "fleet" || role === "viewer") return "fleet_operations";
   if (role === "technician" || role === "engineer" || dept.includes("workshop") || dept.includes("mechanic") || dept.includes("maintenance")) return "workshop";
 
@@ -174,6 +176,8 @@ export function getDefaultRouteForScope(scope: DepartmentScope): string {
       return "/inventory";
     case "procurement":
       return "/fleet/procurement";
+    case "fuel_requisition":
+      return "/fleet/fuel-requisition";
     case "workshop":
       return "/fleet/workshop";
     default:
@@ -251,6 +255,9 @@ export function getFriendlyInviteRoleTitle(
   }
   if (dept.includes("procurement") || dept.includes("sourcing") || dept.includes("purchas")) {
     return "Procurement Officer";
+  }
+  if (dept.includes("fuel")) {
+    return "Fuel Requisition Officer";
   }
   if (dept === "safety" || dept.includes("safety") || dept.includes("journey") || dept.includes("ehs")) {
     return isFleetMode ? "Safety & Journey Officer" : "Safety / HSE Officer";

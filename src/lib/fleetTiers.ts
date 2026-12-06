@@ -21,6 +21,7 @@ export interface FleetTierCapabilities {
   hasWorkshopFixedAssets: boolean;
   hasCostPerKmAnalytics: boolean;
   hasContractorPerformanceTracking: boolean;
+  hasFuelRequisitionDept: boolean;
 }
 
 /**
@@ -65,7 +66,9 @@ export function isEnterpriseFleet(
     try {
       const override = localStorage.getItem(`mc_enterprise_override_${org.id}`);
       if (override === "true") return true;
-    } catch (_e) {}
+    } catch {
+      // Ignore storage read errors
+    }
   }
 
   return false;
@@ -113,5 +116,6 @@ export function getFleetTierCapabilities(
     hasWorkshopFixedAssets: isEnt,
     hasCostPerKmAnalytics: isEnt,
     hasContractorPerformanceTracking: isEnt,
+    hasFuelRequisitionDept: isEnt,
   };
 }

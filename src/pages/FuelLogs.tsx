@@ -1,13 +1,15 @@
 import { useEffect, useMemo, useState } from "react";
+import { Link } from "react-router-dom";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
 import { useUserRole } from "@/hooks/useUserRole";
+import { isEnterpriseFleet } from "@/lib/fleetTiers";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { PageLoader, EmptyState } from "@/components/PageLoader";
-import { Fuel, Plus, Trash2, Loader2, Truck, Calendar, MapPin, Search, FileDown } from "lucide-react";
+import { Fuel, Plus, Trash2, Loader2, Truck, Calendar, MapPin, Search, FileDown, ShieldCheck } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { toast } from "sonner";
 import { formatDate, formatMoney, formatNumber } from "@/lib/format";
@@ -16,6 +18,7 @@ import { FuelStationSelect } from "@/components/fleet/FuelStationSelect";
 import { FuelCostReportDialog } from "@/components/fleet/FuelCostReportDialog";
 import { convertToTzs } from "@/services/crossBorderCorridors";
 import { getOrganisationFuelLedger } from "@/services/financeService";
+import { parseFuelOrderMetaFromNotes } from "@/services/fuelRequisitionService";
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from "recharts";
 import { format, parseISO } from "date-fns";
 
@@ -175,6 +178,13 @@ export default function FuelLogs() {
           <Button variant="outline" onClick={() => setReportOpen(true)} className="gap-1.5 h-9 text-xs font-semibold border-primary/30 text-primary hover:bg-primary/5">
             <FileDown className="h-4 w-4" /> Fuel Cost Report (PDF)
           </Button>
+          {isEnterpriseFleet(organisation) && (
+            <Button variant="outline" asChild className="gap-1.5 h-9 text-xs font-semibold">
+              <Link to="/fleet/fuel-requisition">
+                <ShieldCheck className="h-4 w-4 text-primary" /> Fuel Requisition Dept
+              </Link>
+            </Button>
+          )}
           <Button onClick={() => setOpen(true)} className="gap-1.5 h-9 text-xs">
             <Plus className="h-4 w-4" /> Add Fuel
           </Button>
@@ -227,7 +237,12 @@ export default function FuelLogs() {
               <tbody className="divide-y divide-border">
                 {filtered.map((l) => {
                   const tripRef = parseTripFromNotes(l.notes);
-                  const cleanNotes = l.notes?.replace(/\[Trip:\s*[^\]]+\]/, "").trim();
+                  const orderMeta = parseFuelOrderMetaFromNotes(l.notes);
+                  const cleanNotes = l.notes
+                    ?.replace(/\[Trip:\s*[^\]]+\]/, "")
+                    ?.replace(/\[Fuel Order:[^\]]+\]/, "")
+                    ?.replace(/\[Pending Trip Allocation\]/i, "")
+                    .trim();
 
                   return (
                     <tr key={l.id} className="hover:bg-muted/20 transition-colors">
@@ -241,14 +256,25 @@ export default function FuelLogs() {
                         )}
                       </td>
                       <td className="px-4 py-3">
-                        {tripRef ? (
-                          <Badge variant="outline" className="text-[11px] bg-primary/5 text-primary border-primary/30 gap-1 font-normal">
-                            <Truck className="h-3 w-3 shrink-0" />
-                            <span className="truncate max-w-[200px]">{tripRef}</span>
-                          </Badge>
-                        ) : (
-                          <span className="text-muted-foreground text-[11px]">General Refuel</span>
-                        )}
+                        <div className="flex flex-wrap items-center gap-1">
+                          {orderMeta.requisitionNumber && (
+                            <Badge variant="outline" className="text-[10px] font-mono bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30">
+                              {orderMeta.requisitionNumber}
+                            </Badge>
+                          )}
+                          {tripRef ? (
+                            <Badge variant="outline" className="text-[11px] bg-primary/5 text-primary border-primary/30 gap-1 font-normal">
+                              <Truck className="h-3 w-3 shrink-0" />
+                              <span className="truncate max-w-[200px]">{tripRef}</span>
+                            </Badge>
+                          ) : l.notes?.includes("[Pending Trip Allocation]") ? (
+                            <Badge variant="outline" className="text-[10px] bg-sky-500/10 text-sky-700 border-sky-500/30">
+                              Pending Trip Allocation
+                            </Badge>
+                          ) : (
+                            <span className="text-muted-foreground text-[11px]">General Refuel</span>
+                          )}
+                        </div>
                       </td>
                       <td className="px-4 py-3 text-right font-mono">
                         {l.odometer ? `${formatNumber(l.odometer)} km` : "—"}
@@ -419,6 +445,7 @@ function FuelDialog({ open, onOpenChange, machines, trips = [], userId, onSaved 
       currency: form.currency,
       station: form.station || null,
       notes: notesText || null,
+      trip_id: selectedTripId !== "none" ? selectedTripId : null,
       created_by: userId,
     };
 

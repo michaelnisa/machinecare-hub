@@ -139,6 +139,7 @@ const ExecutiveReports = lazy(() => import("./pages/fleet/ExecutiveReports"));
 const TruckAlertsReport = lazy(() => import("./pages/fleet/TruckAlertsReport"));
 const DriverPortal = lazy(() => import("./pages/fleet/DriverPortal"));
 const FieldAppHub = lazy(() => import("./pages/fleet/FieldAppHub"));
+const FuelRequisition = lazy(() => import("./pages/fleet/FuelRequisition"));
 const GarageCustomers = lazy(() => import("./pages/garage/Customers"));
 const GarageVehicles = lazy(() => import("./pages/garage/Vehicles"));
 const GarageVehicleDetail = lazy(() => import("./pages/garage/VehicleDetail"));
@@ -291,6 +292,7 @@ const App = () => (
                   <Route path="/fleet/vehicles/:id" element={<FleetVehicleDetail />} />
                   <Route path="/fleet/drivers" element={<Drivers />} />
                   <Route path="/fleet/trips" element={<Trips />} />
+                  <Route path="/fleet/fuel-requisition" element={<FuelRequisition />} />
                   <Route path="/fleet/approvals" element={<FleetApprovals />} />
                   <Route path="/fleet/workshop" element={<WorkshopDashboard />} />
                   <Route path="/fleet/procurement" element={<ProcurementDashboard />} />
