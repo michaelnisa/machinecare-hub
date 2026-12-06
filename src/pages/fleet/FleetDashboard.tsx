@@ -59,6 +59,8 @@ import { parseMachine, SAFE_MACHINE_COLUMNS, normalizeTelematicsStatus, type Fle
 import { syncTrakzeeFleet } from "@/services/trakzeeService";
 import { computeOdoPmStatus } from "@/services/fleetPmService";
 import { CompanyBrandLogo } from "@/components/CompanyBrandLogo";
+import { listFuelRequisitions, type FuelRequisitionRecord } from "@/services/fuelRequisitionService";
+import { convertToTzs } from "@/services/crossBorderCorridors";
 
 const toneClasses: Record<string, string> = {
   default: "bg-primary-soft text-primary",
@@ -111,8 +113,10 @@ type OpenWoGroup = { machineId: string; label: string; count: number; highestPri
 export default function FleetDashboard() {
   const navigate = useNavigate();
   const { user, profile, organisation } = useAuth();
-  const { isOwner, isAccountant } = useUserRole();
+  const { isOwner, isManager, isAdmin, isAccountant } = useUserRole();
   const { t } = useI18n();
+  const isEnterprise = isEnterpriseFleet(organisation);
+  const canApproveFuel = Boolean(isOwner || isManager || isAdmin);
 
   const companyDisplayName =
     (organisation?.name && organisation.name !== "MachineCare" && organisation.name !== "My Company")
@@ -136,6 +140,8 @@ export default function FleetDashboard() {
   const [inspectionsToday, setInspectionsToday] = useState<{ machine_id: string }[]>([]);
   const [smartSpares, setSmartSpares] = useState<CommercialSparePart[]>([]);
   const [workshopPlantCount, setWorkshopPlantCount] = useState<number>(0);
+  const [pendingFuelReqs, setPendingFuelReqs] = useState<FuelRequisitionRecord[]>([]);
+  const [pendingFuelAllocCount, setPendingFuelAllocCount] = useState<number>(0);
 
   const [syncingGps, setSyncingGps] = useState(false);
   const [showAllStatusBoard, setShowAllStatusBoard] = useState(false);
@@ -238,6 +244,12 @@ export default function FleetDashboard() {
       const orgId = organisation?.id || profile?.organisation_id || "";
       if (orgId) {
         getSmartSpares(orgId).then((spares) => setSmartSpares(spares)).catch(() => {});
+        listFuelRequisitions(orgId)
+          .then((reqs) => {
+            setPendingFuelReqs(reqs.filter((r) => r.status === "pending_approval"));
+            setPendingFuelAllocCount(reqs.filter((r) => r.status === "pending_allocation").length);
+          })
+          .catch(() => {});
       }
       try {
         const { count } = await supabase
@@ -261,10 +273,13 @@ export default function FleetDashboard() {
     const handleVis = () => {
       if (document.visibilityState === "visible") load();
     };
+    const handleFuelSync = () => load();
     document.addEventListener("visibilitychange", handleVis);
+    window.addEventListener("mc_fuel_updated", handleFuelSync);
     return () => {
       clearInterval(timer);
       document.removeEventListener("visibilitychange", handleVis);
+      window.removeEventListener("mc_fuel_updated", handleFuelSync);
     };
   }, [profile]);
 
@@ -548,8 +563,6 @@ export default function FleetDashboard() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [inspectionsToday, activeMachines]);
 
-  const isEnterprise = isEnterpriseFleet(organisation);
-
   // Mid-sized fleet operational accounting metrics (Safari Floats in Field)
   const safariFloatMetrics = useMemo(() => {
     let activeRoadFloatTzs = 0;
@@ -823,6 +836,18 @@ export default function FleetDashboard() {
                 <Route className="h-3.5 w-3.5" /> Dispatch Trip
               </Link>
             </Button>
+            {isEnterprise && (
+              <Button variant="outline" size="sm" asChild className="gap-1.5 border-primary/30 text-primary hover:bg-primary/5">
+                <Link to="/fleet/fuel-requisition">
+                  <ShieldCheck className="h-3.5 w-3.5" /> Fuel Requisition
+                  {pendingFuelReqs.length > 0 && (
+                    <Badge className="ml-0.5 h-4 px-1.5 text-[10px] bg-amber-600 text-white">
+                      {pendingFuelReqs.length}
+                    </Badge>
+                  )}
+                </Link>
+              </Button>
+            )}
             <Button variant="outline" size="sm" asChild className="gap-1.5">
               <Link to="/fuel">
                 <Fuel className="h-3.5 w-3.5 text-amber-500" /> Log Fuel Fill
@@ -848,6 +873,88 @@ export default function FleetDashboard() {
           </div>
         </div>
       </div>
+
+      {/* Management Pending Fuel Requisition Alert Banner (Enterprise Only) */}
+      {isEnterprise && canApproveFuel && (pendingFuelReqs.length > 0 || pendingFuelAllocCount > 0) && (
+        <div className="rounded-xl border border-amber-500/35 bg-amber-500/[0.06] p-4 shadow-2xs space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-start gap-2.5">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-amber-500/15 text-amber-700 dark:text-amber-400">
+                <Fuel className="h-4 w-4" />
+              </div>
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="text-sm font-bold text-foreground">
+                    Fuel Requisition Action Required
+                  </h3>
+                  {pendingFuelReqs.length > 0 && (
+                    <Badge className="bg-amber-600 text-white text-[10px]">
+                      {pendingFuelReqs.length} Pending Management Approval
+                    </Badge>
+                  )}
+                  {pendingFuelAllocCount > 0 && (
+                    <Badge variant="outline" className="border-sky-500/40 bg-sky-500/10 text-sky-700 dark:text-sky-300 text-[10px]">
+                      {pendingFuelAllocCount} Pending Trip Allocation
+                    </Badge>
+                  )}
+                </div>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  {pendingFuelReqs.length > 0
+                    ? `Total awaiting authorization: ${formatMoney(
+                        pendingFuelReqs.reduce(
+                          (sum, r) => sum + convertToTzs(r.requested_amount, r.currency),
+                          0
+                        )
+                      )}. Approve to unlock Authorized Fuel Order PDFs.`
+                    : "Confirmed fuel transactions are waiting in Pending Trip Allocation."}
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {pendingFuelReqs.length > 0 && (
+                <Button size="sm" asChild className="bg-amber-600 hover:bg-amber-700 text-white gap-1.5 text-xs font-semibold">
+                  <Link to="/fleet/approvals?tab=fuel">
+                    <ShieldCheck className="h-3.5 w-3.5" />
+                    Review &amp; Approve ({pendingFuelReqs.length})
+                  </Link>
+                </Button>
+              )}
+              <Button size="sm" variant="outline" asChild className="text-xs gap-1.5">
+                <Link to="/fleet/fuel-requisition?tab=approvals">
+                  Open Fuel Requisition Dept <ArrowUpRight className="h-3.5 w-3.5" />
+                </Link>
+              </Button>
+            </div>
+          </div>
+
+          {pendingFuelReqs.length > 0 && (
+            <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3 pt-1">
+              {pendingFuelReqs.slice(0, 3).map((fr) => (
+                <Link
+                  key={fr.id}
+                  to="/fleet/approvals?tab=fuel"
+                  className="flex items-center justify-between gap-2 rounded-lg border border-border/80 bg-background/90 px-3 py-2 text-xs hover:border-primary/40 transition-colors"
+                >
+                  <div className="min-w-0">
+                    <div className="font-mono font-bold text-primary truncate">
+                      {fr.requisition_number} · {fr.truck_registration}
+                    </div>
+                    <div className="text-[11px] text-muted-foreground truncate">
+                      {fr.filling_station} · {fr.driver_name}
+                    </div>
+                  </div>
+                  <div className="text-right font-mono shrink-0">
+                    <div className="font-bold text-foreground">{formatNumber(fr.requested_litres)} L</div>
+                    <div className="text-[10px] text-muted-foreground">
+                      {fr.currency} {formatNumber(fr.requested_amount)}
+                    </div>
+                  </div>
+                </Link>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         {kpiCards.map((c) => (

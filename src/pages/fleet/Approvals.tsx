@@ -43,6 +43,7 @@ import {
   Users,
   Calendar,
   Printer,
+  RotateCcw,
 } from "lucide-react";
 import {
   getFleetApprovalRequests,
@@ -56,6 +57,17 @@ import {
   type FleetApprovalPriority,
   type ApprovalStageId,
 } from "@/services/fleetApprovalService";
+import {
+  listFuelRequisitions,
+  approveFuelRequisition,
+  rejectOrReturnFuelRequisition,
+  markAuthorizedPdfDistribution,
+  canGenerateAuthorizedPdf,
+  type FuelRequisitionRecord,
+  type FuelRequisitionActor,
+} from "@/services/fuelRequisitionService";
+import { FuelOrderPdfDialog } from "@/components/fleet/FuelOrderPdfDialog";
+import { convertToTzs } from "@/services/crossBorderCorridors";
 import {
   getLeaveApplications,
   saveLeaveApplication,
@@ -190,20 +202,38 @@ const PRIORITY_BADGES: Record<FleetApprovalPriority, { label: string; badge: str
 };
 
 export default function FleetApprovals() {
-  const { profile } = useAuth();
-  const { isManager, isOwner, role } = useUserRole();
+  const { profile, user } = useAuth();
+  const { isManager, isOwner, isAdmin, role } = useUserRole();
   const { organisation } = useIndustry();
   const isEnterprise = isEnterpriseFleet(organisation);
   const isMultiDepartment = isEnterprise;
-  const canReview = isManager || isOwner || role === "engineer" || role === "accountant";
+  const canReview = isManager || isOwner || isAdmin || role === "engineer" || role === "accountant";
+  const canApproveFuel = Boolean(isManager || isOwner || isAdmin);
 
   const [searchParams] = useSearchParams();
   const [loading, setLoading] = useState(true);
   const [requests, setRequests] = useState<FleetApprovalRequest[]>([]);
   const [hrRequests, setHrRequests] = useState<HrApprovalItem[]>([]);
+  const [fuelRequisitions, setFuelRequisitions] = useState<FuelRequisitionRecord[]>([]);
   const [vehicles, setVehicles] = useState<any[]>([]);
   const [activeTab, setActiveTab] = useState<string>(() => searchParams.get("tab") || "all");
   const [searchQuery, setSearchQuery] = useState("");
+
+  // Fuel Requisition Management Review & PDF modals
+  const [fuelReviewTarget, setFuelReviewTarget] = useState<FuelRequisitionRecord | null>(null);
+  const [fuelReviewMode, setFuelReviewMode] = useState<"returned" | "rejected">("returned");
+  const [fuelReviewReason, setFuelReviewReason] = useState("");
+  const [fuelReviewBusy, setFuelReviewBusy] = useState(false);
+  const [fuelPdfTarget, setFuelPdfTarget] = useState<FuelRequisitionRecord | null>(null);
+
+  const fuelActor: FuelRequisitionActor = useMemo(
+    () => ({
+      userId: user?.id ?? profile?.id ?? null,
+      name: profile?.full_name || user?.email?.split("@")[0] || "Management",
+      role: role || "manager",
+    }),
+    [user?.id, user?.email, profile?.id, profile?.full_name, role]
+  );
 
   // Modals
   const [selectedRequest, setSelectedRequest] = useState<FleetApprovalRequest | null>(null);
@@ -283,16 +313,18 @@ export default function FleetApprovals() {
     if (!orgId) return;
     setLoading(true);
     try {
-      const [appData, { data: vData }] = await Promise.all([
+      const [appData, { data: vData }, fuelReqs] = await Promise.all([
         getFleetApprovalRequests(orgId, isMultiDepartment),
         (supabase as any)
           .from("machines")
           .select("id, name, plate_number, serial_number, model, category, notes")
           .eq("organisation_id", orgId)
           .order("name"),
+        isEnterprise ? listFuelRequisitions(orgId).catch(() => []) : Promise.resolve([]),
       ]);
       setRequests(appData);
       setVehicles(vData ?? []);
+      setFuelRequisitions(fuelReqs);
 
       // Load HR Department requests (Leave Applications, Staff Loans & Probation Evaluations)
       const leaveItems: HrApprovalItem[] = getLeaveApplications(orgId).map((app) => ({
@@ -363,13 +395,41 @@ export default function FleetApprovals() {
 
   useEffect(() => {
     loadData();
-  }, [orgId]);
+    if (!orgId) return;
+    const onFuelSync = () => void loadData();
+    window.addEventListener("mc_fuel_updated", onFuelSync);
+    let channel: any = null;
+    if (isEnterprise) {
+      try {
+        channel = supabase
+          .channel(`approvals-fuel-reqs-${orgId}`)
+          .on(
+            "postgres_changes",
+            {
+              event: "*",
+              schema: "public",
+              table: "fuel_requisitions",
+              filter: `organisation_id=eq.${orgId}`,
+            },
+            () => void loadData()
+          )
+          .subscribe();
+      } catch {
+        // non-fatal if realtime unavailable
+      }
+    }
+    return () => {
+      window.removeEventListener("mc_fuel_updated", onFuelSync);
+      if (channel) supabase.removeChannel(channel);
+    };
+  }, [orgId, isEnterprise]);
 
-  // Metric Computations (Fleet + HR Requests)
+  // Metric Computations (Fleet + HR + Enterprise Fuel Requisitions)
   const metrics = useMemo(() => {
     const fleetPending = requests.filter((r) => r.status.startsWith("pending")).length;
     const hrPending = hrRequests.filter((h) => h.status === "pending").length;
-    const pendingReview = fleetPending + hrPending;
+    const fuelPending = fuelRequisitions.filter((f) => f.status === "pending_approval").length;
+    const pendingReview = fleetPending + hrPending + fuelPending;
 
     const emergencyCount = requests.filter(
       (r) => r.priority === "emergency" && r.status !== "approved" && r.status !== "disbursed",
@@ -379,7 +439,10 @@ export default function FleetApprovals() {
       (r) => r.status === "approved" || r.status === "disbursed",
     ).length;
     const hrApproved = hrRequests.filter((h) => h.status === "approved").length;
-    const approvedCount = fleetApproved + hrApproved;
+    const fuelApproved = fuelRequisitions.filter((f) =>
+      ["approved", "pending_allocation", "allocated", "closed"].includes(f.status)
+    ).length;
+    const approvedCount = fleetApproved + hrApproved + fuelApproved;
 
     const fleetCommitted = requests
       .filter((r) => r.status === "approved" || r.status === "disbursed")
@@ -387,14 +450,22 @@ export default function FleetApprovals() {
     const hrLoanCommitted = hrRequests
       .filter((h) => h.kind === "loan" && h.status === "approved")
       .reduce((sum, h) => sum + h.amountTzs, 0);
-    const totalCommitted = fleetCommitted + hrLoanCommitted;
+    const fuelCommitted = fuelRequisitions
+      .filter((f) => ["approved", "pending_allocation", "allocated", "closed"].includes(f.status))
+      .reduce(
+        (sum, f) =>
+          sum +
+          (Number(f.actual_amount_tzs) || convertToTzs(Number(f.actual_amount ?? f.requested_amount ?? 0), f.currency)),
+        0
+      );
+    const totalCommitted = fleetCommitted + hrLoanCommitted + fuelCommitted;
 
-    return { pendingReview, hrPending, emergencyCount, approvedCount, totalCommitted };
-  }, [requests, hrRequests]);
+    return { pendingReview, hrPending, fuelPending, emergencyCount, approvedCount, totalCommitted };
+  }, [requests, hrRequests, fuelRequisitions]);
 
   // Tab Filtering (Fleet Requisitions)
   const filteredRequests = useMemo(() => {
-    if (activeTab === "hr") return [];
+    if (activeTab === "hr" || activeTab === "fuel") return [];
     const q = String(searchQuery || "").toLowerCase();
     return requests.filter((r) => {
       if (!r) return false;
@@ -418,6 +489,75 @@ export default function FleetApprovals() {
       return true;
     });
   }, [requests, activeTab, searchQuery]);
+
+  // Tab Filtering (Enterprise Fuel Requisitions)
+  const filteredFuelRequisitions = useMemo(() => {
+    if (!isEnterprise) return [];
+    if (!["all", "pending", "fuel", "approved", "rejected"].includes(activeTab)) {
+      return [];
+    }
+    const q = String(searchQuery || "").trim().toLowerCase();
+    return fuelRequisitions.filter((f) => {
+      if (f.status === "draft") return false; // Operations drafts stay private until submitted for approval
+      const matchesSearch =
+        !q ||
+        String(f.requisition_number || "").toLowerCase().includes(q) ||
+        String(f.truck_registration || "").toLowerCase().includes(q) ||
+        String(f.driver_name || "").toLowerCase().includes(q) ||
+        String(f.filling_station || "").toLowerCase().includes(q) ||
+        String(f.requested_trip_ref || "").toLowerCase().includes(q);
+      if (!matchesSearch) return false;
+      if (activeTab === "all" || activeTab === "fuel") return true;
+      if (activeTab === "pending") return f.status === "pending_approval";
+      if (activeTab === "approved") {
+        return ["approved", "pending_allocation", "allocated", "closed"].includes(f.status);
+      }
+      if (activeTab === "rejected") return f.status === "rejected" || f.status === "returned";
+      return true;
+    });
+  }, [isEnterprise, fuelRequisitions, activeTab, searchQuery]);
+
+  const handleQuickApproveFuel = async (req: FuelRequisitionRecord) => {
+    if (!canApproveFuel) {
+      return toast.error("Only Management (Fleet Manager / GM / Owner) can approve fuel requisitions.");
+    }
+    try {
+      const updated = await approveFuelRequisition(req, fuelActor);
+      toast.success(`Fuel Order ${updated.requisition_number} approved! Authorized PDF unlocked.`);
+      await loadData();
+      setFuelPdfTarget(updated);
+    } catch (err: any) {
+      toast.error(err?.message || "Failed to approve fuel requisition");
+    }
+  };
+
+  const handleConfirmFuelRejectOrReturn = async () => {
+    if (!fuelReviewTarget) return;
+    if (!fuelReviewReason.trim()) {
+      return toast.error("Please record a reason before returning or rejecting.");
+    }
+    setFuelReviewBusy(true);
+    try {
+      const updated = await rejectOrReturnFuelRequisition(
+        fuelReviewTarget,
+        fuelReviewMode,
+        fuelReviewReason,
+        fuelActor
+      );
+      toast.info(
+        fuelReviewMode === "returned"
+          ? `${updated.requisition_number} returned to Operations for correction.`
+          : `${updated.requisition_number} rejected.`
+      );
+      setFuelReviewTarget(null);
+      setFuelReviewReason("");
+      await loadData();
+    } catch (err: any) {
+      toast.error(err?.message || "Failed to update fuel requisition");
+    } finally {
+      setFuelReviewBusy(false);
+    }
+  };
 
   // Tab Filtering (HR Leave, Loans & Probation Requests)
   const filteredHrRequests = useMemo(() => {
@@ -855,6 +995,9 @@ export default function FleetApprovals() {
           {[
             { id: "all", label: "All Requests" },
             { id: "pending", label: "Pending Review", count: metrics.pendingReview },
+            ...(isEnterprise
+              ? [{ id: "fuel", label: "Fuel Requisitions", count: metrics.fuelPending }]
+              : []),
             { id: "hr", label: "HR & Staff Requests", count: metrics.hrPending },
             { id: "emergency", label: "Corridor Emergency", count: metrics.emergencyCount, alert: true },
             { id: "spare_parts", label: "Spare Parts" },
@@ -903,14 +1046,16 @@ export default function FleetApprovals() {
         </div>
       </div>
 
-      {filteredRequests.length === 0 && filteredHrRequests.length === 0 ? (
+      {filteredRequests.length === 0 &&
+      filteredHrRequests.length === 0 &&
+      filteredFuelRequisitions.length === 0 ? (
         <EmptyState
           icon={<FileText className="h-6 w-6" />}
           title="No approval requisitions found"
           description={
             searchQuery || activeTab !== "all"
               ? "No requisitions match your current search or tab filter."
-              : "No requisitions have been submitted yet. Submit a requisition for spare parts, highway rescue, tyre replacement, trip safari float, or HR requests."
+              : "No requisitions have been submitted yet. Submit a requisition for fuel, spare parts, highway rescue, tyre replacement, trip safari float, or HR requests."
           }
           action={
             <Button onClick={() => setCreateModalOpen(true)} className="gap-1.5 text-xs">
@@ -920,6 +1065,150 @@ export default function FleetApprovals() {
         />
       ) : (
         <div className="space-y-3">
+          {/* Enterprise Fuel Requisition Approval Requests */}
+          {filteredFuelRequisitions.map((freq) => {
+            const isPending = freq.status === "pending_approval";
+            const isApprovedLike = ["approved", "pending_allocation", "allocated", "closed"].includes(freq.status);
+            const displayLitres = freq.actual_litres ?? freq.requested_litres;
+            const displayAmt = freq.actual_amount ?? freq.requested_amount;
+
+            return (
+              <div
+                key={`fuel-req-${freq.id}`}
+                className={`rounded-xl border bg-card p-4 shadow-sm transition-all hover:border-primary/50 ${
+                  isPending ? "border-amber-500/40 bg-amber-500/[0.02]" : "border-border"
+                }`}
+              >
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono text-xs font-bold text-primary">
+                        {freq.requisition_number}
+                      </span>
+                      <span className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-semibold border bg-amber-500/10 border-amber-500/30 text-amber-700 dark:text-amber-300">
+                        <Fuel className="h-3 w-3" />
+                        Fuel Requisition Dept
+                      </span>
+                      <span className="inline-flex items-center gap-1 rounded bg-muted px-2 py-0.5 font-mono text-xs font-semibold text-foreground border border-border">
+                        <Truck className="h-3 w-3 text-muted-foreground" />
+                        {freq.truck_registration}
+                      </span>
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide border ${
+                          isPending
+                            ? "bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/30"
+                            : isApprovedLike
+                            ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30"
+                            : freq.status === "returned"
+                            ? "bg-orange-500/10 text-orange-700 dark:text-orange-300 border-orange-500/30"
+                            : "bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-500/30"
+                        }`}
+                      >
+                        {isPending
+                          ? "Awaiting Management Approval"
+                          : freq.status.replace(/_/g, " ")}
+                      </span>
+                    </div>
+
+                    <h3 className="text-base font-semibold tracking-tight text-foreground">
+                      {formatNumber(displayLitres)} L {freq.fuel_type} — {freq.filling_station}
+                    </h3>
+
+                    <p className="text-xs text-muted-foreground max-w-3xl">
+                      Driver: <strong className="text-foreground">{freq.driver_name}</strong>
+                      {freq.driver_code ? ` (${freq.driver_code})` : ""}
+                      {freq.driver_phone ? ` · ${freq.driver_phone}` : ""}
+                      {freq.odometer_km != null ? ` · Odo: ${formatNumber(freq.odometer_km)} km` : ""}
+                      {freq.requested_trip_ref ? ` · Trip: ${freq.requested_trip_ref}` : " · Pending Trip Allocation"}
+                    </p>
+
+                    {freq.remarks && (
+                      <p className="text-xs text-muted-foreground italic">&ldquo;{freq.remarks}&rdquo;</p>
+                    )}
+                    {freq.rejection_reason && (freq.status === "returned" || freq.status === "rejected") && (
+                      <p className="text-xs text-rose-600 dark:text-rose-400">
+                        Reason recorded: <strong>{freq.rejection_reason}</strong>
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="text-right space-y-1">
+                    <div className="text-lg font-bold font-mono text-foreground">
+                      {freq.currency} {formatNumber(displayAmt)}
+                    </div>
+                    <p className="text-[11px] font-mono text-muted-foreground">
+                      {formatNumber(displayLitres)} L @ {formatNumber(freq.pump_price)}/{freq.currency}
+                    </p>
+                    <p className="text-[11px] text-muted-foreground">
+                      By {freq.created_by_name || "Operations"} · {formatDate(freq.submitted_at || freq.created_at)}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="mt-4 pt-3 border-t border-border flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] text-muted-foreground">
+                    {freq.approval_code
+                      ? `Authorized Code: ${freq.approval_code} · Approved by ${freq.reviewed_by_name || "Management"}`
+                      : "Approved PDF Only · Unique Transaction Control"}
+                  </span>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    {isPending && canApproveFuel && (
+                      <>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => {
+                            setFuelReviewTarget(freq);
+                            setFuelReviewMode("returned");
+                            setFuelReviewReason("");
+                          }}
+                          className="gap-1 text-xs h-8 text-orange-700 hover:bg-orange-500/10 border-orange-500/30"
+                        >
+                          <RotateCcw className="h-3.5 w-3.5" /> Return
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => {
+                            setFuelReviewTarget(freq);
+                            setFuelReviewMode("rejected");
+                            setFuelReviewReason("");
+                          }}
+                          className="gap-1 text-xs h-8 text-rose-600 hover:bg-rose-500/10 border-rose-500/30"
+                        >
+                          <X className="h-3.5 w-3.5" /> Reject
+                        </Button>
+                        <Button
+                          size="sm"
+                          onClick={() => void handleQuickApproveFuel(freq)}
+                          className="gap-1 text-xs h-8 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold"
+                        >
+                          <Check className="h-3.5 w-3.5" /> Approve &amp; Unlock PDF
+                        </Button>
+                      </>
+                    )}
+                    {canGenerateAuthorizedPdf(freq.status) && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => setFuelPdfTarget(freq)}
+                        className="gap-1 text-xs h-8 border-primary/30 text-primary hover:bg-primary/10"
+                      >
+                        <Printer className="h-3.5 w-3.5" /> Authorized PDF
+                      </Button>
+                    )}
+                    <Button variant="ghost" size="sm" asChild className="gap-1 text-xs h-8">
+                      <Link to="/fleet/fuel-requisition">
+                        <ArrowRight className="h-3.5 w-3.5" /> Fuel Dept
+                      </Link>
+                    </Button>
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+
           {/* HR & Staff Approval Requests (Leave, Staff Loans, Probation Confirmations) */}
           {filteredHrRequests.map((hrItem) => {
             const isPending = hrItem.status === "pending";
@@ -2039,6 +2328,68 @@ export default function FleetApprovals() {
           </DialogContent>
         </Dialog>
       )}
+
+      {/* Fuel Requisition Return / Reject Reason Dialog */}
+      <Dialog open={!!fuelReviewTarget} onOpenChange={(v) => !v && setFuelReviewTarget(null)}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-base">
+              <Fuel className="h-4 w-4 text-primary" />
+              {fuelReviewMode === "returned" ? "Return Fuel Requisition for Correction" : "Reject Fuel Requisition"} · {fuelReviewTarget?.requisition_number}
+            </DialogTitle>
+          </DialogHeader>
+          <div className="space-y-3 py-1">
+            <p className="text-xs text-muted-foreground">
+              Record a clear reason so Operations can review{" "}
+              {fuelReviewMode === "returned" ? "and resubmit the corrected fuel request." : "why the fuel request was declined."}
+            </p>
+            <div className="space-y-1">
+              <Label className="text-xs font-semibold">Reason *</Label>
+              <Textarea
+                rows={3}
+                value={fuelReviewReason}
+                onChange={(e) => setFuelReviewReason(e.target.value)}
+                placeholder="e.g. Requested litres exceed corridor allowance — please verify odometer and resubmit."
+                className="text-xs"
+              />
+            </div>
+          </div>
+          <DialogFooter className="gap-2">
+            <Button variant="outline" onClick={() => setFuelReviewTarget(null)} disabled={fuelReviewBusy}>
+              Cancel
+            </Button>
+            <Button
+              disabled={fuelReviewBusy}
+              onClick={() => void handleConfirmFuelRejectOrReturn()}
+              className={
+                fuelReviewMode === "returned"
+                  ? "bg-orange-600 hover:bg-orange-700 text-white"
+                  : "bg-rose-600 hover:bg-rose-700 text-white"
+              }
+            >
+              {fuelReviewBusy
+                ? "Saving..."
+                : fuelReviewMode === "returned"
+                ? "Return for Correction"
+                : "Confirm Rejection"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Authorized Fuel Order PDF Modal */}
+      <FuelOrderPdfDialog
+        open={!!fuelPdfTarget}
+        onOpenChange={(v) => !v && setFuelPdfTarget(null)}
+        requisition={fuelPdfTarget}
+        organisation={organisation}
+        onMarkDistribution={async (target) => {
+          if (!fuelPdfTarget) return;
+          const updated = await markAuthorizedPdfDistribution(fuelPdfTarget, target, fuelActor);
+          setFuelPdfTarget(updated);
+          await loadData();
+        }}
+      />
     </div>
   );
 }

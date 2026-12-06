@@ -7,6 +7,7 @@ import { resolveDepartmentScope } from "@/core/permissions/usePermissions";
 import { isPlatformAdmin } from "@/lib/admin";
 import { isEnterpriseFleet } from "@/lib/fleetTiers";
 import { isLogistixwareAccount } from "@/services/customerService";
+import { supabase } from "@/integrations/supabase/client";
 import {
   LayoutDashboard,
   Wrench,
@@ -645,6 +646,68 @@ export function Sidebar() {
   const dept = (profile?.department || (user?.user_metadata?.department as string) || "").toLowerCase().trim();
   const isFleetMode = isFleet || organisation?.industry_profile === "fleet_logistics";
   const isEnterpriseOrg = isEnterpriseFleet(organisation);
+  const [fuelBadgeCounts, setFuelBadgeCounts] = useState<{ pendingApproval: number; pendingAllocation: number }>({
+    pendingApproval: 0,
+    pendingAllocation: 0,
+  });
+
+  useEffect(() => {
+    const activeOrgId = organisation?.id || profile?.organisation_id || "";
+    if (!activeOrgId || !isEnterpriseOrg) {
+      setFuelBadgeCounts({ pendingApproval: 0, pendingAllocation: 0 });
+      return;
+    }
+
+    let cancelled = false;
+    const fetchCounts = async () => {
+      try {
+        const { data } = await (supabase as any)
+          .from("fuel_requisitions")
+          .select("status")
+          .eq("organisation_id", activeOrgId)
+          .in("status", ["pending_approval", "pending_allocation"]);
+        if (cancelled || !Array.isArray(data)) return;
+        let pendingApproval = 0;
+        let pendingAllocation = 0;
+        data.forEach((row: any) => {
+          if (row.status === "pending_approval") pendingApproval++;
+          else if (row.status === "pending_allocation") pendingAllocation++;
+        });
+        setFuelBadgeCounts({ pendingApproval, pendingAllocation });
+      } catch {
+        // non-fatal sidebar badge fetch
+      }
+    };
+
+    void fetchCounts();
+    const onSync = () => void fetchCounts();
+    window.addEventListener("mc_fuel_updated", onSync);
+
+    let channel: any = null;
+    try {
+      channel = supabase
+        .channel(`sidebar-fuel-badges-${activeOrgId}`)
+        .on(
+          "postgres_changes",
+          {
+            event: "*",
+            schema: "public",
+            table: "fuel_requisitions",
+            filter: `organisation_id=eq.${activeOrgId}`,
+          },
+          () => void fetchCounts()
+        )
+        .subscribe();
+    } catch {
+      // non-fatal if realtime unavailable
+    }
+
+    return () => {
+      cancelled = true;
+      window.removeEventListener("mc_fuel_updated", onSync);
+      if (channel) supabase.removeChannel(channel);
+    };
+  }, [organisation?.id, profile?.organisation_id, isEnterpriseOrg]);
   const deptScope = resolveDepartmentScope({
     role,
     department: dept,
@@ -1631,17 +1694,40 @@ export function Sidebar() {
               </button>
               {open && (
                 <div className="space-y-0.5 pb-1">
-                  {g.items.map(({ to, label, icon: Icon }) => (
-                    <NavLink
-                      key={to}
-                      to={to}
-                      className="flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium text-sidebar-foreground transition-colors hover:bg-sidebar-accent"
-                      activeClassName="!bg-primary !text-primary-foreground hover:!bg-primary"
-                    >
-                      <Icon className="h-4 w-4 shrink-0" />
-                      <span className="truncate">{label}</span>
-                    </NavLink>
-                  ))}
+                  {g.items.map(({ to, label, icon: Icon }) => {
+                    const liveBadgeCount =
+                      to === "/fleet/fuel-requisition?tab=approvals" || to === "/fleet/approvals"
+                        ? fuelBadgeCounts.pendingApproval
+                        : to === "/fleet/fuel-requisition?tab=pending-allocation"
+                        ? fuelBadgeCounts.pendingAllocation
+                        : 0;
+                    const badgeTone =
+                      to === "/fleet/fuel-requisition?tab=pending-allocation"
+                        ? "bg-sky-600 text-white"
+                        : "bg-amber-600 text-white";
+
+                    return (
+                      <NavLink
+                        key={to}
+                        to={to}
+                        className="flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium text-sidebar-foreground transition-colors hover:bg-sidebar-accent"
+                        activeClassName="!bg-primary !text-primary-foreground hover:!bg-primary"
+                      >
+                        <Icon className="h-4 w-4 shrink-0" />
+                        <span className="truncate flex-1">{label}</span>
+                        {liveBadgeCount > 0 && (
+                          <span
+                            className={cn(
+                              "shrink-0 inline-flex items-center justify-center min-w-[18px] h-[18px] px-1.5 rounded-full text-[10px] font-bold leading-none",
+                              badgeTone
+                            )}
+                          >
+                            {liveBadgeCount}
+                          </span>
+                        )}
+                      </NavLink>
+                    );
+                  })}
                 </div>
               )}
             </div>

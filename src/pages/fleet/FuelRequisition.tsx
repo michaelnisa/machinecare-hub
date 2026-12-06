@@ -218,8 +218,8 @@ export default function FuelRequisition() {
   );
 
   useEffect(() => {
-    const qTab = searchParams.get("tab");
-    if (qTab && validTabs.includes(qTab) && qTab !== activeTab) {
+    const qTab = searchParams.get("tab") || "requisitions";
+    if (validTabs.includes(qTab) && qTab !== activeTab) {
       setActiveTab(qTab);
     }
   }, [searchParams]);
