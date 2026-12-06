@@ -465,6 +465,7 @@ serve(async (req) => {
       (Number.isFinite(packetMs) && Date.now() - packetMs > HISTORICAL_REPLAY_THRESHOLD_MS);
 
     // Only check multipath jump on forward-in-time points; NEVER reject older offline black-box replays
+    let legDistanceKm = 0;
     if (
       !isOutOfOrder &&
       prevPos?.latitude != null &&
@@ -488,6 +489,9 @@ serve(async (req) => {
           }),
           { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
         );
+      }
+      if (distKm >= 0.01 && distKm < 150) {
+        legDistanceKm = Math.round(distKm * 1000) / 1000;
       }
     }
 
@@ -591,10 +595,16 @@ serve(async (req) => {
         temperature_c: packet.temperatureC,
       },
     };
-    if (packet.odometerKm != null && packet.odometerKm > 0) {
-      machinePatch.current_odometer_km = packet.odometerKm;
-    }
     await supabase.from("machines").update(machinePatch).eq("id", vehicleId);
+
+    // Atomically accumulate GPS distance moved into calibrated vehicle odometer & refresh PM statuses
+    if (legDistanceKm >= 0.01 || (packet.odometerKm != null && packet.odometerKm > 0)) {
+      await supabase.rpc("increment_vehicle_gps_odometer", {
+        p_vehicle_id: vehicleId,
+        p_delta_km: legDistanceKm,
+        p_hardware_odometer_km: packet.odometerKm ?? null,
+      });
+    }
 
     // Suppress live real-time alert spam for stale buffered black-box packets (> 15 min old)
     if (isHistoricalReplay) {

@@ -7,9 +7,11 @@ import {
   computeRouteMetricsFromBreadcrumbs,
   classifyOfflineReplayPacket,
   generateTrackerSmsCommands,
+  aggregateDailyDistanceFromPositions,
   GPS_HARDWARE_PROFILES,
   type RouteBreadcrumb,
 } from "../services/gpsService";
+import { computeOdoPmStatus } from "../services/fleetPmService";
 
 describe("GPS Telematics Engine & Geofencing Math", () => {
   describe("Haversine Distance Calculation", () => {
@@ -272,6 +274,57 @@ describe("GPS Telematics Engine & Geofencing Math", () => {
         apn: "internet",
       });
       expect(ruptela[0].command).toContain("5046");
+    });
+  });
+
+  describe("Odometer Daily Distance Aggregation & Maintenance Thresholds", () => {
+    it("should aggregate daily distance per vehicle while filtering stationary jitter and multipath spikes", () => {
+      const refNow = new Date("2026-12-06T18:00:00Z");
+      const positions = [
+        // Vehicle A yesterday (Dec 05): ~10 km west along equator (~0.09 deg lon)
+        { vehicle_id: "veh-a", latitude: -6.8235, longitude: 39.2695, recorded_at: "2026-12-05T08:00:00Z" },
+        { vehicle_id: "veh-a", latitude: -6.8235, longitude: 39.1795, recorded_at: "2026-12-05T08:15:00Z" },
+        // Vehicle A today (Dec 06): parked GPS jitter (<5m) -> ignored, then ~5 km west
+        { vehicle_id: "veh-a", latitude: -6.82351, longitude: 39.17951, recorded_at: "2026-12-06T07:00:00Z" },
+        { vehicle_id: "veh-a", latitude: -6.8235, longitude: 39.1345, recorded_at: "2026-12-06T07:10:00Z" },
+        // Vehicle A impossible multipath jump to Nairobi (~670 km) -> discarded
+        { vehicle_id: "veh-a", latitude: -1.2921, longitude: 36.8219, recorded_at: "2026-12-06T07:11:00Z" },
+      ];
+
+      const agg = aggregateDailyDistanceFromPositions(positions, 7, refNow);
+
+      expect(agg.dailyTotals.length).toBe(7);
+      // Today leg (~5 km), Yesterday leg (~10 km), Total (~15 km)
+      expect(agg.perVehicleTodayKm.get("veh-a")).toBeGreaterThan(4.5);
+      expect(agg.perVehicleTodayKm.get("veh-a")).toBeLessThan(5.5);
+      expect(agg.perVehiclePeriodKm.get("veh-a")).toBeGreaterThan(14);
+      expect(agg.perVehiclePeriodKm.get("veh-a")).toBeLessThan(16);
+      expect(agg.totalPeriodKm).toBeCloseTo(agg.perVehiclePeriodKm.get("veh-a") || 0, 1);
+    });
+
+    it("should correctly evaluate ok, due_soon, and overdue maintenance status from vehicle odometer", () => {
+      const sched = {
+        id: "sched-1",
+        machine_id: "veh-a",
+        name: "Service A: Oil & Filter",
+        service_type: "small",
+        interval_hours: 4500,
+        last_service_hours: 90000,
+        next_due_hours: 94500,
+      };
+
+      const okStatus = computeOdoPmStatus(sched, 91500);
+      expect(okStatus.status).toBe("ok");
+      expect(okStatus.remainingKm).toBe(3000);
+
+      const dueSoonStatus = computeOdoPmStatus(sched, 94100);
+      expect(dueSoonStatus.status).toBe("due_soon");
+      expect(dueSoonStatus.remainingKm).toBe(400);
+
+      const overdueStatus = computeOdoPmStatus(sched, 94850);
+      expect(overdueStatus.status).toBe("overdue");
+      expect(overdueStatus.remainingKm).toBe(-350);
+      expect(overdueStatus.progressPct).toBe(100);
     });
   });
 });

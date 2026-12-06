@@ -1221,10 +1221,19 @@ export function Sidebar() {
         items: [
           { to: "/gps/live-map", label: "Live Tracking Map", icon: MapPin },
           { to: "/gps/replay", label: "Route History & Replay", icon: History },
+          { to: "/gps/odometer", label: "Odometer", icon: Gauge },
           { to: "/gps/geofences", label: "Geofence Zones", icon: Target },
           { to: "/gps/alerts", label: "Telematics Alerts", icon: AlertTriangle },
           { to: "/gps/devices", label: "GPS Hardware Trackers", icon: Cpu },
           { to: "/gps/vehicles", label: "Tracked Vehicles", icon: Truck },
+        ],
+      },
+      {
+        id: "gps-maintenance",
+        label: "Maintenance",
+        items: [
+          { to: "/maintenance/schedules", label: "PM Service Schedules", icon: Wrench },
+          { to: "/work-orders", label: "Maintenance Work Orders", icon: ClipboardList },
         ],
       },
       {

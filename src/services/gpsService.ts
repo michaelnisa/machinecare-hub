@@ -11,6 +11,11 @@
  */
 
 import { supabase } from "@/integrations/supabase/client";
+import {
+  computeOdoPmStatus,
+  getPmDueSoonThresholdKm,
+  type OdoPmStatus,
+} from "@/services/fleetPmService";
 import { SAFE_MACHINE_COLUMNS, parseMachine, isWorkshopAssetCategory } from "@/lib/fleet-metadata";
 
 export interface GpsDevice {
@@ -2320,6 +2325,574 @@ export function classifyOfflineReplayPacket(
     shouldFireRealtimeAlerts: !isHistoricalReplay,
   };
 }
+
+// =============================================================================
+// ODOMETER DISTANCE TRACKING & MAINTENANCE INTEGRATION
+// =============================================================================
+
+export interface DailyDistancePoint {
+  date: string; // YYYY-MM-DD
+  label: string; // e.g. "Dec 06"
+  distanceKm: number;
+}
+
+export interface VehicleOdometerSummary {
+  vehicleId: string;
+  name: string;
+  plateNumber: string | null;
+  make: string | null;
+  model: string | null;
+  category: string | null;
+  status: string;
+  currentOdometerKm: number;
+  gpsBaseKm: number;
+  gpsAccumulatedKm: number;
+  odometerCalibratedAt: string | null;
+  odometerSource: string;
+  distanceTodayKm: number;
+  distancePeriodKm: number;
+  motionStatus: "moving" | "idling" | "stopped" | "offline";
+  connectionMode: "cellular" | "satellite" | "dual";
+  lastPingAt: string | null;
+  hasTracker: boolean;
+  deviceImei: string | null;
+  schedules: OdoPmStatus[];
+  nextService: OdoPmStatus | null;
+  maintenanceHealth: "overdue" | "due_soon" | "ok" | "unscheduled";
+  openWorkOrderCount: number;
+}
+
+export interface FleetOdometerReport {
+  vehicles: VehicleOdometerSummary[];
+  dailyTotals: DailyDistancePoint[];
+  totals: {
+    fleetPeriodKm: number;
+    fleetTodayKm: number;
+    combinedOdometerKm: number;
+    overdueCount: number;
+    dueSoonCount: number;
+    healthyCount: number;
+    unscheduledCount: number;
+    openPmWorkOrders: number;
+  };
+}
+
+export interface OdometerAdjustmentRecord {
+  id: string;
+  vehicle_id: string;
+  previous_odometer_km: number;
+  new_odometer_km: number;
+  gps_accumulated_before_km: number;
+  reason: string;
+  created_at: string;
+  vehicle?: {
+    name: string;
+    plate_number: string | null;
+  };
+}
+
+/**
+ * Pure Haversine daily distance aggregator over ordered GPS breadcrumb rows.
+ * Filters parked jitter (<10 m) and impossible multipath jumps (>150 km).
+ */
+export function aggregateDailyDistanceFromPositions(
+  positions: Array<{
+    vehicle_id: string;
+    latitude: number;
+    longitude: number;
+    recorded_at: string;
+  }>,
+  periodDays: number,
+  referenceNow: Date = new Date()
+): {
+  perVehicleTodayKm: Map<string, number>;
+  perVehiclePeriodKm: Map<string, number>;
+  perVehicleDailyMap: Map<string, Map<string, number>>;
+  dailyTotals: DailyDistancePoint[];
+  totalPeriodKm: number;
+  totalTodayKm: number;
+} {
+  const safeDays = Math.max(1, Math.min(90, Math.round(periodDays)));
+  const todayStr = referenceNow.toISOString().slice(0, 10);
+
+  // Build ordered date buckets
+  const dateBuckets: string[] = [];
+  for (let i = safeDays - 1; i >= 0; i--) {
+    const d = new Date(referenceNow.getTime() - i * 86400000);
+    dateBuckets.push(d.toISOString().slice(0, 10));
+  }
+  const bucketSet = new Set(dateBuckets);
+  const dailyTotalsMap = new Map<string, number>(dateBuckets.map((k) => [k, 0]));
+  const perVehicleTodayKm = new Map<string, number>();
+  const perVehiclePeriodKm = new Map<string, number>();
+  const perVehicleDailyMap = new Map<string, Map<string, number>>();
+
+  // Group by vehicle and sort chronologically
+  const byVehicle = new Map<
+    string,
+    Array<{ lat: number; lon: number; ts: number; day: string }>
+  >();
+
+  for (const row of positions) {
+    const lat = Number(row.latitude);
+    const lon = Number(row.longitude);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon) || (lat === 0 && lon === 0)) continue;
+    const ts = new Date(row.recorded_at).getTime();
+    if (!Number.isFinite(ts)) continue;
+    const day = row.recorded_at.slice(0, 10);
+    if (!byVehicle.has(row.vehicle_id)) byVehicle.set(row.vehicle_id, []);
+    byVehicle.get(row.vehicle_id)!.push({ lat, lon, ts, day });
+  }
+
+  let totalPeriodKm = 0;
+  let totalTodayKm = 0;
+
+  for (const [vehicleId, pts] of byVehicle.entries()) {
+    pts.sort((a, b) => a.ts - b.ts);
+    let vPeriod = 0;
+    let vToday = 0;
+    const vDaily = new Map<string, number>();
+
+    for (let i = 1; i < pts.length; i++) {
+      const prev = pts[i - 1];
+      const curr = pts[i];
+      const legKm = calculateHaversineDistance(prev.lat, prev.lon, curr.lat, curr.lon);
+      if (legKm < 0.01 || legKm >= 150) continue; // discard stationary jitter & multipath spikes
+
+      if (bucketSet.has(curr.day)) {
+        vPeriod += legKm;
+        totalPeriodKm += legKm;
+        dailyTotalsMap.set(curr.day, (dailyTotalsMap.get(curr.day) || 0) + legKm);
+        vDaily.set(curr.day, (vDaily.get(curr.day) || 0) + legKm);
+      }
+      if (curr.day === todayStr) {
+        vToday += legKm;
+        totalTodayKm += legKm;
+      }
+    }
+
+    perVehiclePeriodKm.set(vehicleId, Math.round(vPeriod * 10) / 10);
+    perVehicleTodayKm.set(vehicleId, Math.round(vToday * 10) / 10);
+    perVehicleDailyMap.set(vehicleId, vDaily);
+  }
+
+  const dailyTotals: DailyDistancePoint[] = dateBuckets.map((date) => {
+    const dt = new Date(`${date}T12:00:00Z`);
+    const label = dt.toLocaleDateString("en-US", { month: "short", day: "2-digit" });
+    return {
+      date,
+      label,
+      distanceKm: Math.round((dailyTotalsMap.get(date) || 0) * 10) / 10,
+    };
+  });
+
+  return {
+    perVehicleTodayKm,
+    perVehiclePeriodKm,
+    perVehicleDailyMap,
+    dailyTotals,
+    totalPeriodKm: Math.round(totalPeriodKm * 10) / 10,
+    totalTodayKm: Math.round(totalTodayKm * 10) / 10,
+  };
+}
+
+/**
+ * Fetches complete GPS odometer distance moved (today + selected period) and joins
+ * every vehicle's Preventive Maintenance service schedules & open Work Orders.
+ */
+export async function getFleetOdometerAndMaintenance(
+  organisationId: string,
+  periodDays: number = 7
+): Promise<FleetOdometerReport> {
+  const safeDays = Math.max(1, Math.min(90, Math.round(periodDays)));
+  const startIso = new Date(Date.now() - safeDays * 86400000).toISOString();
+
+  const [machinesRes, latestRes, assignRes, positionsRes, openWoRes] = await Promise.all([
+    (supabase as any)
+      .from("machines")
+      .select(
+        "id, name, plate_number, make, model, category, status, current_odometer_km, gps_odometer_base_km, gps_distance_accumulated_km, odometer_calibrated_at, odometer_source, telematics_imei, telematics_last_at"
+      )
+      .eq("organisation_id", organisationId)
+      .order("name", { ascending: true }),
+    (supabase as any)
+      .from("latest_vehicle_positions")
+      .select("vehicle_id, speed_kmh, ignition, motion_status, connection_mode, recorded_at, odometer_km")
+      .eq("organisation_id", organisationId),
+    (supabase as any)
+      .from("vehicle_gps_assignments")
+      .select("vehicle_id, device:gps_devices(imei)")
+      .eq("organisation_id", organisationId)
+      .eq("status", "active"),
+    (supabase as any)
+      .from("vehicle_positions")
+      .select("vehicle_id, latitude, longitude, recorded_at")
+      .eq("organisation_id", organisationId)
+      .gte("recorded_at", startIso)
+      .order("recorded_at", { ascending: true })
+      .limit(15000),
+    (supabase as any)
+      .from("work_orders")
+      .select("id, machine_id, schedule_id, status, title")
+      .eq("organisation_id", organisationId)
+      .in("status", ["open", "assigned", "in_progress", "waiting_parts"]),
+  ]);
+
+  const machines = machinesRes.data || [];
+  const machineIds = machines.map((m: any) => m.id);
+
+  // Fetch service schedules for these machines
+  let schedulesRaw: any[] = [];
+  if (machineIds.length > 0) {
+    const { data: schedData } = await (supabase as any)
+      .from("service_schedules")
+      .select("*")
+      .in("machine_id", machineIds);
+    schedulesRaw = schedData || [];
+  }
+
+  const latestMap = new Map<string, any>((latestRes.data || []).map((p: any) => [p.vehicle_id, p]));
+  const deviceImeiMap = new Map<string, string>();
+  for (const a of assignRes.data || []) {
+    if (a.vehicle_id && a.device?.imei) deviceImeiMap.set(a.vehicle_id, a.device.imei);
+  }
+
+  // Open WO lookups
+  const openWoBySchedule = new Map<string, string>();
+  const openWoCountByVehicle = new Map<string, number>();
+  for (const wo of openWoRes.data || []) {
+    if (wo.machine_id) {
+      openWoCountByVehicle.set(wo.machine_id, (openWoCountByVehicle.get(wo.machine_id) || 0) + 1);
+      if (wo.schedule_id) {
+        openWoBySchedule.set(`${wo.machine_id}:${wo.schedule_id}`, wo.id);
+      }
+    }
+  }
+
+  const schedulesByVehicle = new Map<string, any[]>();
+  for (const s of schedulesRaw) {
+    if (!schedulesByVehicle.has(s.machine_id)) schedulesByVehicle.set(s.machine_id, []);
+    schedulesByVehicle.get(s.machine_id)!.push(s);
+  }
+
+  const agg = aggregateDailyDistanceFromPositions(positionsRes.data || [], safeDays);
+  const nowMs = Date.now();
+
+  let combinedOdometerKm = 0;
+  let overdueCount = 0;
+  let dueSoonCount = 0;
+  let healthyCount = 0;
+  let unscheduledCount = 0;
+  let openPmWorkOrders = 0;
+
+  const vehicles: VehicleOdometerSummary[] = machines.map((m: any) => {
+    const lp = latestMap.get(m.id);
+    const currentOdo = Math.round(
+      Math.max(Number(m.current_odometer_km || 0), Number(lp?.odometer_km || 0)) * 10
+    ) / 10;
+    const gpsBase = Number(m.gps_odometer_base_km || 0);
+    const gpsAccum = Number(m.gps_distance_accumulated_km || 0);
+
+    combinedOdometerKm += currentOdo;
+
+    const recordedAt = lp?.recorded_at || m.telematics_last_at || null;
+    const isOnline = recordedAt && nowMs - new Date(recordedAt).getTime() < 24 * 3600 * 1000;
+    const speed = Number(lp?.speed_kmh || 0);
+    let motionStatus: "moving" | "idling" | "stopped" | "offline" = "offline";
+    if (isOnline) {
+      if (speed > 3) motionStatus = "moving";
+      else if (lp?.ignition) motionStatus = "idling";
+      else motionStatus = "stopped";
+    }
+
+    const vSchedules = (schedulesByVehicle.get(m.id) || [])
+      .map((s) => {
+        const computed = computeOdoPmStatus(s, currentOdo);
+        const woId = openWoBySchedule.get(`${m.id}:${s.id}`);
+        if (woId) {
+          computed.openWorkOrderId = woId;
+          openPmWorkOrders++;
+        }
+        return computed;
+      })
+      .sort((a, b) => a.remainingKm - b.remainingKm);
+
+    const nextService = vSchedules.length > 0 ? vSchedules[0] : null;
+    let maintenanceHealth: "overdue" | "due_soon" | "ok" | "unscheduled" = "unscheduled";
+    if (vSchedules.some((s) => s.status === "overdue")) {
+      maintenanceHealth = "overdue";
+      overdueCount++;
+    } else if (vSchedules.some((s) => s.status === "due_soon")) {
+      maintenanceHealth = "due_soon";
+      dueSoonCount++;
+    } else if (vSchedules.length > 0) {
+      maintenanceHealth = "ok";
+      healthyCount++;
+    } else {
+      unscheduledCount++;
+    }
+
+    const deviceImei = deviceImeiMap.get(m.id) || m.telematics_imei || null;
+
+    return {
+      vehicleId: m.id,
+      name: m.name,
+      plateNumber: m.plate_number,
+      make: m.make,
+      model: m.model,
+      category: m.category,
+      status: m.status,
+      currentOdometerKm: currentOdo,
+      gpsBaseKm: Math.round(gpsBase * 10) / 10,
+      gpsAccumulatedKm: Math.round(gpsAccum * 10) / 10,
+      odometerCalibratedAt: m.odometer_calibrated_at || null,
+      odometerSource: m.odometer_source || "gps_auto",
+      distanceTodayKm: agg.perVehicleTodayKm.get(m.id) || 0,
+      distancePeriodKm: agg.perVehiclePeriodKm.get(m.id) || 0,
+      motionStatus,
+      connectionMode: (lp?.connection_mode || "cellular") as "cellular" | "satellite" | "dual",
+      lastPingAt: recordedAt,
+      hasTracker: Boolean(deviceImei || lp),
+      deviceImei,
+      schedules: vSchedules,
+      nextService,
+      maintenanceHealth,
+      openWorkOrderCount: openWoCountByVehicle.get(m.id) || 0,
+    };
+  });
+
+  // Sort most urgent maintenance first, then highest period distance moved
+  const rank = { overdue: 0, due_soon: 1, ok: 2, unscheduled: 3 };
+  vehicles.sort(
+    (a, b) =>
+      rank[a.maintenanceHealth] - rank[b.maintenanceHealth] ||
+      b.distancePeriodKm - a.distancePeriodKm
+  );
+
+  return {
+    vehicles,
+    dailyTotals: agg.dailyTotals,
+    totals: {
+      fleetPeriodKm: agg.totalPeriodKm,
+      fleetTodayKm: agg.totalTodayKm,
+      combinedOdometerKm: Math.round(combinedOdometerKm * 10) / 10,
+      overdueCount,
+      dueSoonCount,
+      healthyCount,
+      unscheduledCount,
+      openPmWorkOrders,
+    },
+  };
+}
+
+/**
+ * Calibrates a vehicle's dashboard odometer baseline, resets GPS accumulated delta to 0,
+ * writes an audit entry to gps_odometer_adjustments + meter_readings, and triggers automatic
+ * service_schedules PM status refresh.
+ */
+export async function calibrateVehicleOdometer(params: {
+  organisationId: string;
+  vehicleId: string;
+  newOdometerKm: number;
+  reason?: string;
+  userId?: string;
+}): Promise<{ success: boolean; error?: string }> {
+  try {
+    const cleanKm = Math.round(Number(params.newOdometerKm) * 10) / 10;
+    if (!Number.isFinite(cleanKm) || cleanKm < 0) {
+      return { success: false, error: "Odometer reading must be a valid positive number (km)." };
+    }
+
+    const { data: machine, error: fetchErr } = await (supabase as any)
+      .from("machines")
+      .select("current_odometer_km, gps_distance_accumulated_km")
+      .eq("id", params.vehicleId)
+      .single();
+    if (fetchErr) throw fetchErr;
+
+    const prevOdo = Number(machine?.current_odometer_km || 0);
+    const prevAccum = Number(machine?.gps_distance_accumulated_km || 0);
+    const reasonText = (params.reason || "Dashboard odometer calibration").trim();
+
+    const { error: updErr } = await (supabase as any)
+      .from("machines")
+      .update({
+        current_odometer_km: cleanKm,
+        gps_odometer_base_km: cleanKm,
+        gps_distance_accumulated_km: 0,
+        odometer_calibrated_at: new Date().toISOString(),
+        odometer_source: "manual_calibrated",
+      })
+      .eq("id", params.vehicleId);
+    if (updErr) throw updErr;
+
+    // Audit record
+    await (supabase as any).from("gps_odometer_adjustments").insert({
+      organisation_id: params.organisationId,
+      vehicle_id: params.vehicleId,
+      previous_odometer_km: prevOdo,
+      new_odometer_km: cleanKm,
+      gps_accumulated_before_km: prevAccum,
+      reason: reasonText,
+      adjusted_by: params.userId || null,
+    });
+
+    // Also sync to core maintenance meter_readings history (best-effort)
+    await (supabase as any)
+      .from("meter_readings")
+      .insert({
+        organisation_id: params.organisationId,
+        machine_id: params.vehicleId,
+        reading: cleanKm,
+        reading_date: new Date().toISOString().slice(0, 10),
+        notes: `Odometer Calibration (${reasonText})`,
+        recorded_by: params.userId || null,
+      })
+      .then(() => {})
+      .catch(() => {});
+
+    return { success: true };
+  } catch (err: any) {
+    return { success: false, error: err?.message || "Failed to calibrate vehicle odometer" };
+  }
+}
+
+/**
+ * Adds a custom distance-based preventive maintenance rule (e.g., Oil Change every 4,500 km,
+ * Tyre Rotation every 10,000 km, Timing Belt every 80,000 km) linked directly to vehicle odometer.
+ */
+export async function createCustomKmMaintenanceRule(params: {
+  machineId: string;
+  name: string;
+  serviceType: "small" | "medium" | "major";
+  intervalKm: number;
+  intervalDays?: number | null;
+  currentOdometerKm: number;
+  lastServiceOdometerKm?: number | null;
+  instructions?: string;
+}): Promise<{ success: boolean; error?: string }> {
+  try {
+    const interval = Math.max(100, Math.round(Number(params.intervalKm)));
+    const current = Math.max(0, Number(params.currentOdometerKm || 0));
+    const lastOdo =
+      params.lastServiceOdometerKm != null && Number.isFinite(Number(params.lastServiceOdometerKm))
+        ? Number(params.lastServiceOdometerKm)
+        : current;
+    const nextDueOdo = lastOdo + interval;
+    const remaining = nextDueOdo - current;
+    const dueSoon = getPmDueSoonThresholdKm(interval);
+    const status = remaining <= 0 ? "overdue" : remaining <= dueSoon ? "due_soon" : "ok";
+
+    const { error } = await (supabase as any).from("service_schedules").insert({
+      machine_id: params.machineId,
+      name: params.name.trim(),
+      service_type: params.serviceType,
+      interval_hours: interval,
+      last_service_hours: lastOdo,
+      next_due_hours: nextDueOdo,
+      interval_days: params.intervalDays ?? null,
+      next_due_date: params.intervalDays
+        ? new Date(Date.now() + params.intervalDays * 86400000).toISOString().slice(0, 10)
+        : null,
+      instructions: params.instructions?.trim() || null,
+      status,
+    });
+    if (error) throw error;
+
+    return { success: true };
+  } catch (err: any) {
+    return { success: false, error: err?.message || "Failed to create km maintenance rule" };
+  }
+}
+
+/**
+ * Creates a real Maintenance Work Order directly from a vehicle's GPS Odometer reading.
+ */
+export async function createMaintenanceWorkOrderFromOdometer(params: {
+  organisationId: string;
+  vehicleId: string;
+  plateOrName: string;
+  currentOdometerKm: number;
+  schedule?: OdoPmStatus | null;
+  customTitle?: string;
+  notes?: string;
+}): Promise<{ success: boolean; workOrderId?: string; error?: string }> {
+  try {
+    if (params.schedule?.scheduleId) {
+      // Prevent duplicate open WO for the same schedule
+      const { data: existing } = await (supabase as any)
+        .from("work_orders")
+        .select("id")
+        .eq("machine_id", params.vehicleId)
+        .eq("schedule_id", params.schedule.scheduleId)
+        .in("status", ["open", "assigned", "in_progress", "waiting_parts"])
+        .maybeSingle();
+
+      if (existing?.id) {
+        return { success: true, workOrderId: existing.id };
+      }
+    }
+
+    const isOverdue = params.schedule?.status === "overdue";
+    const title =
+      params.customTitle?.trim() ||
+      (params.schedule
+        ? `PM: ${params.schedule.name} · ${params.plateOrName}`
+        : `Odometer Maintenance Service · ${params.plateOrName}`);
+
+    const description = params.schedule
+      ? `Odometer-Triggered Maintenance Work Order.\n` +
+        `Vehicle: ${params.plateOrName}\n` +
+        `Live GPS Odometer: ${params.currentOdometerKm.toLocaleString()} km\n` +
+        `Service Rule: ${params.schedule.name} (Every ${params.schedule.intervalKm.toLocaleString()} km)\n` +
+        `Target Due At: ${params.schedule.nextDueOdo.toLocaleString()} km (${params.schedule.statusLabel})\n` +
+        (params.notes ? `\nNotes: ${params.notes}` : "")
+      : `Vehicle Maintenance triggered from GPS Odometer at ${params.currentOdometerKm.toLocaleString()} km.\n${params.notes || ""}`;
+
+    const { data, error } = await (supabase as any)
+      .from("work_orders")
+      .insert({
+        organisation_id: params.organisationId,
+        machine_id: params.vehicleId,
+        schedule_id: params.schedule?.scheduleId || null,
+        title,
+        description,
+        priority: isOverdue ? "high" : "normal",
+        status: "open",
+        work_type: "preventive",
+        due_date: new Date().toISOString().slice(0, 10),
+      })
+      .select("id")
+      .single();
+
+    if (error) throw error;
+    return { success: true, workOrderId: data.id };
+  } catch (err: any) {
+    return { success: false, error: err?.message || "Failed to create maintenance work order" };
+  }
+}
+
+export async function getOdometerAdjustmentHistory(
+  organisationId: string,
+  limit: number = 40
+): Promise<OdometerAdjustmentRecord[]> {
+  try {
+    const { data, error } = await (supabase as any)
+      .from("gps_odometer_adjustments")
+      .select(
+        "id, vehicle_id, previous_odometer_km, new_odometer_km, gps_accumulated_before_km, reason, created_at, vehicle:machines(name, plate_number)"
+      )
+      .eq("organisation_id", organisationId)
+      .order("created_at", { ascending: false })
+      .limit(limit);
+    if (error) throw error;
+    return (data || []) as OdometerAdjustmentRecord[];
+  } catch (err) {
+    console.error("Failed to fetch odometer adjustments:", err);
+    return [];
+  }
+}
+
 
 
 

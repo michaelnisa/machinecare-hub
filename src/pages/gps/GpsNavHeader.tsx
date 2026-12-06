@@ -1,5 +1,5 @@
 import { Link, useLocation } from "react-router-dom";
-import { Navigation, History, ShieldCheck, ShieldAlert, Cpu, Gauge } from "lucide-react";
+import { Navigation, History, ShieldCheck, ShieldAlert, Cpu, Gauge, Route } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 export function GpsNavHeader() {
@@ -8,6 +8,7 @@ export function GpsNavHeader() {
   const links = [
     { to: "/gps/live-map", label: "Live Tracking Map", icon: Navigation },
     { to: "/gps/replay", label: "Route History & Replay", icon: History },
+    { to: "/gps/odometer", label: "Odometer", icon: Route },
     { to: "/gps/geofences", label: "Geofence Zones", icon: ShieldCheck },
     { to: "/gps/alerts", label: "Telematics Alerts", icon: ShieldAlert },
     { to: "/gps/devices", label: "GPS Hardware Trackers", icon: Cpu },

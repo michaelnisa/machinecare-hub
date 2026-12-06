@@ -1,7 +1,7 @@
 import { createClient, SupabaseClient } from "@supabase/supabase-js";
 import { config } from "../config";
 import { TraccarClient, TraccarPosition } from "../traccar/client";
-import { normalizeTraccarPosition, NormalizedPosition } from "./normalizer";
+import { normalizeTraccarPosition, NormalizedPosition, calculateDistanceKm } from "./normalizer";
 import { AlertEvaluator } from "../alerts/alertEvaluator";
 import { CommandDispatcher } from "./commandDispatcher";
 
@@ -311,10 +311,24 @@ export class GpsSyncEngine {
       return;
     }
 
+    // Compute exact Haversine leg distance moved since previous known position (filters <10m parked drift)
+    let legDistanceKm = 0;
+    if (prevPos && prevPos.latitude != null && prevPos.longitude != null) {
+      const dist = calculateDistanceKm(
+        prevPos.latitude,
+        prevPos.longitude,
+        normalized.latitude,
+        normalized.longitude
+      );
+      if (dist >= 0.01 && dist < 150) {
+        legDistanceKm = Math.round(dist * 1000) / 1000;
+      }
+    }
+
     this.latestPositionsCache.set(mapping.vehicleId, normalized);
     await this.updateLatestPosition(normalized);
 
-    this.updateVehicleMetrics(normalized).catch((err) => {
+    this.updateVehicleMetrics(normalized, legDistanceKm).catch((err) => {
       console.error("[SyncEngine] Error updating machine record:", err.message);
     });
 
@@ -369,7 +383,7 @@ export class GpsSyncEngine {
     }
   }
 
-  private async updateVehicleMetrics(pos: NormalizedPosition) {
+  private async updateVehicleMetrics(pos: NormalizedPosition, legDistanceKm: number = 0) {
     const updatePayload: Record<string, any> = {
       telematics_latitude: pos.latitude,
       telematics_longitude: pos.longitude,
@@ -389,11 +403,17 @@ export class GpsSyncEngine {
       },
     };
 
-    if (pos.odometerKm != null && pos.odometerKm > 0) {
-      updatePayload.current_odometer_km = pos.odometerKm;
-    }
-
     await this.supabase.from("machines").update(updatePayload).eq("id", pos.vehicleId);
+
+    // Atomically accumulate GPS leg distance onto calibrated dashboard odometer
+    // (also updates service_schedules PM status via trg_sync_pm_status_on_odometer)
+    if (legDistanceKm >= 0.01 || (pos.odometerKm != null && pos.odometerKm > 0)) {
+      await this.supabase.rpc("increment_vehicle_gps_odometer", {
+        p_vehicle_id: pos.vehicleId,
+        p_delta_km: legDistanceKm,
+        p_hardware_odometer_km: pos.odometerKm ?? null,
+      });
+    }
 
     await this.supabase
       .from("gps_devices")
