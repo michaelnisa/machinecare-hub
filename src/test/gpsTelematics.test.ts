@@ -5,6 +5,9 @@ import {
   isPointInCircleGeofence,
   isPointInPolygonGeofence,
   computeRouteMetricsFromBreadcrumbs,
+  classifyOfflineReplayPacket,
+  generateTrackerSmsCommands,
+  GPS_HARDWARE_PROFILES,
   type RouteBreadcrumb,
 } from "../services/gpsService";
 
@@ -194,6 +197,81 @@ describe("GPS Telematics Engine & Geofencing Math", () => {
       expect(empty.idleDurationMinutes).toBe(0);
       expect(empty.stopDurationMinutes).toBe(0);
       expect(empty.stops).toEqual([]);
+    });
+  });
+
+  describe("Offline 2G/4G Black-Box Replay Guard & Multi-Brand SMS Provisioning", () => {
+    it("should archive out-of-order buffered points without overwriting live map or firing alerts", () => {
+      const nowMs = new Date("2026-12-06T12:00:00Z").getTime();
+      const latestLiveAt = "2026-12-06T11:59:30Z";
+      const oldBufferedAt = "2026-12-06T09:15:00Z";
+
+      const result = classifyOfflineReplayPacket(oldBufferedAt, latestLiveAt, nowMs);
+
+      expect(result.isOutOfOrder).toBe(true);
+      expect(result.isHistoricalReplay).toBe(true);
+      expect(result.shouldPersistBreadcrumb).toBe(true);
+      expect(result.shouldUpdateLivePosition).toBe(false);
+      expect(result.shouldRunMultipathCheckAgainstLatest).toBe(false);
+      expect(result.shouldFireRealtimeAlerts).toBe(false);
+    });
+
+    it("should suppress real-time alert spam for stale FIFO buffered points (>15 min old)", () => {
+      const nowMs = new Date("2026-12-06T12:00:00Z").getTime();
+      const prevBufferedAt = "2026-12-06T09:10:00Z";
+      const nextBufferedAt = "2026-12-06T09:15:00Z";
+
+      const result = classifyOfflineReplayPacket(nextBufferedAt, prevBufferedAt, nowMs);
+
+      expect(result.isOutOfOrder).toBe(false);
+      expect(result.isHistoricalReplay).toBe(true);
+      expect(result.shouldPersistBreadcrumb).toBe(true);
+      expect(result.shouldUpdateLivePosition).toBe(true);
+      expect(result.shouldRunMultipathCheckAgainstLatest).toBe(true);
+      expect(result.shouldFireRealtimeAlerts).toBe(false);
+    });
+
+    it("should process fresh live packets normally with full live updates and alerts", () => {
+      const nowMs = new Date("2026-12-06T12:00:00Z").getTime();
+      const prevLiveAt = "2026-12-06T11:59:00Z";
+      const freshLiveAt = "2026-12-06T11:59:50Z";
+
+      const result = classifyOfflineReplayPacket(freshLiveAt, prevLiveAt, nowMs);
+
+      expect(result.isOutOfOrder).toBe(false);
+      expect(result.isHistoricalReplay).toBe(false);
+      expect(result.shouldPersistBreadcrumb).toBe(true);
+      expect(result.shouldUpdateLivePosition).toBe(true);
+      expect(result.shouldFireRealtimeAlerts).toBe(true);
+    });
+
+    it("should generate valid Traccar SMS provisioning commands for all multi-brand hardware profiles", () => {
+      expect(GPS_HARDWARE_PROFILES.length).toBeGreaterThanOrEqual(10);
+
+      const teltonika = generateTrackerSmsCommands("teltonika_4g_2g", {
+        host: "gps.machinecare.co.tz",
+        apn: "iot.1nce.net",
+      });
+      expect(teltonika[0].command).toContain("setparam 2001:iot.1nce.net;2004:gps.machinecare.co.tz;2005:5027");
+
+      const jimi = generateTrackerSmsCommands("jimi_gt06", {
+        host: "gps.machinecare.co.tz",
+        apn: "internet",
+      });
+      expect(jimi.some((s) => s.command.includes("SERVER,1,gps.machinecare.co.tz,5023,0#"))).toBe(true);
+
+      const sinotrack = generateTrackerSmsCommands("sinotrack_h02", {
+        host: "gps.machinecare.co.tz",
+        apn: "tigoweb",
+        smsPassword: "0000",
+      });
+      expect(sinotrack.some((s) => s.command === "8040000 gps.machinecare.co.tz 5013")).toBe(true);
+
+      const ruptela = generateTrackerSmsCommands("ruptela", {
+        host: "gps.machinecare.co.tz",
+        apn: "internet",
+      });
+      expect(ruptela[0].command).toContain("5046");
     });
   });
 });

@@ -10,42 +10,45 @@ This guide describes how to configure the **Traccar GPS Server** and **MachineCa
 - Target Domain: `gps.machinecare.co.tz`
 - Public IP: Assigned by VPS provider (e.g., Hetzner, DigitalOcean, or local TZ datacenter).
 
-### Protocol Ports (Cellular + Satellite via Traccar)
+### Protocol Ports (Multi-Brand 2G/4G Cellular + Satellite via Traccar)
 | Port | Protocol | Purpose | Direction |
 |------|----------|---------|-----------|
 | 80, 443 | TCP | Nginx Reverse Proxy / HTTPS API & WebSocket | Inbound |
 | 8082 | TCP | Traccar Web / Internal API | Localhost only (behind Nginx) |
-| 5027 | TCP/UDP | Teltonika FMC920 / FMB / **FMC650 + TSM232 Iridium Dual-Mode** | Inbound from Trackers |
+| 5027 | TCP/UDP | **Teltonika** FMB/FMC 2G & 4G + **FMC650 + TSM232 Iridium Dual-Mode** | Inbound from Trackers |
+| 5023 | TCP/UDP | **GT06 / Concox / Jimi IoT** (VL103 / VL802 / Wanway 2G & 4G) | Inbound from Trackers |
+| 5013 | TCP/UDP | **H02 / SinoTrack** (ST-901 / ST-906 2G & 4G) | Inbound from Trackers |
+| 5046 | TCP | **Ruptela** (Pro5 / Trace5 / Eco5 Heavy Trucks) | Inbound from Trackers |
+| 5020 | TCP/UDP | **Meitrack** (T366 / T399 / MVT) | Inbound from Trackers |
+| 5004 | TCP/UDP | **Queclink** (GL / GV300 / GV350 2G & 4G) | Inbound from Trackers |
+| 5011 | TCP/UDP | **Suntech** (ST4310 / ST4340) | Inbound from Trackers |
+| 5005 | TCP/UDP | **Coban** (TK103 / GPS303) | Inbound from Trackers |
+| 5093 | TCP | **Wialon IPS** (Universal Multi-Brand / Legacy Migrations) | Inbound from Trackers |
 | 5128 | TCP | **Iridium SBD DirectIP** (Native Satellite Trackers) | Inbound from Iridium Gateway |
 | 5055 | TCP | **OsmAnd / Satellite HTTP** (ORBCOMM OGx, Globalstar, Skylo NTN) | Inbound HTTP |
-| 5023 | TCP/UDP | GT06 / Concox / Jimi IoT series | Inbound from Trackers |
-| 5004 | TCP/UDP | Queclink GL/GV series | Inbound from Trackers |
-| 5011 | TCP/UDP | Suntech ST series | Inbound from Trackers |
-| 5005 | TCP/UDP | Coban / TK103 trackers | Inbound from Trackers |
 
 ---
 
 ## 2. Server Firewall Configuration (UFW)
 
 ```bash
-# Allow SSH, Web, Cellular & Satellite GPS Tracker Ports
+# Allow SSH, Web, Multi-Brand 2G/4G & Satellite GPS Tracker Ports
 sudo ufw default deny incoming
 sudo ufw default allow outgoing
 sudo ufw allow 22/tcp
 sudo ufw allow 80/tcp
 sudo ufw allow 443/tcp
-sudo ufw allow 5027/tcp
-sudo ufw allow 5027/udp
+sudo ufw allow 5027/tcp && sudo ufw allow 5027/udp
+sudo ufw allow 5023/tcp && sudo ufw allow 5023/udp
+sudo ufw allow 5013/tcp && sudo ufw allow 5013/udp
+sudo ufw allow 5046/tcp
+sudo ufw allow 5020/tcp && sudo ufw allow 5020/udp
+sudo ufw allow 5004/tcp && sudo ufw allow 5004/udp
+sudo ufw allow 5011/tcp && sudo ufw allow 5011/udp
+sudo ufw allow 5005/tcp && sudo ufw allow 5005/udp
+sudo ufw allow 5093/tcp
 sudo ufw allow 5128/tcp
 sudo ufw allow 5055/tcp
-sudo ufw allow 5023/tcp
-sudo ufw allow 5023/udp
-sudo ufw allow 5004/tcp
-sudo ufw allow 5004/udp
-sudo ufw allow 5011/tcp
-sudo ufw allow 5011/udp
-sudo ufw allow 5005/tcp
-sudo ufw allow 5005/udp
 sudo ufw enable
 ```
 

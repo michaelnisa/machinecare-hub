@@ -26,14 +26,18 @@ services:
         condition: service_healthy
     ports:
       - "8082:8082" # Web & REST API (Reverse proxy via Nginx SSL)
-      - "5027:5027" # Teltonika FMC920 / FMC130 / FMC650 + TSM232 Iridium Satellite (TCP/UDP)
+      - "5027:5027" # Teltonika FMB/FMC 2G & 4G + FMC650/TSM232 Iridium Satellite (TCP/UDP)
       - "5027:5027/udp"
-      - "5055:5055" # OsmAnd / Satellite HTTP Gateway (ORBCOMM / Globalstar / Skylo NTN)
+      - "5023:5023" # GT06 / Jimi IoT VL103 / VL802 / Concox / Wanway (2G & 4G)
+      - "5013:5013" # H02 / SinoTrack ST-901 / ST-906 (2G & 4G)
+      - "5046:5046" # Ruptela Pro5 / Trace5 / Eco5 (Heavy Trucks)
+      - "5020:5020" # Meitrack T366 / T399 / MVT
+      - "5004:5004" # Queclink GV300 / GV65 / GV350 (2G & 4G)
+      - "5011:5011" # Suntech ST4310 / ST4340
+      - "5005:5005" # Coban / TK103 / GPS303
+      - "5093:5093" # Wialon IPS Universal Multi-Brand Protocol
       - "5128:5128" # Iridium SBD / DirectIP Satellite Protocol
-      - "5023:5023" # GT06 / Jimi IoT / Concox
-      - "5004:5004" # Queclink GV300 / GV65 / GV350
-      - "5011:5011" # Suntech
-      - "5005:5005" # Coban / TK103
+      - "5055:5055" # OsmAnd / Satellite HTTP Gateway (ORBCOMM / Globalstar / Skylo NTN)
     volumes:
       - ./traccar/traccar.xml:/opt/traccar/conf/traccar.xml:ro
       - ./traccar/logs:/opt/traccar/logs

@@ -1951,6 +1951,377 @@ export async function getSingleLiveVehicle(
   }
 }
 
+// =============================================================================
+// MULTI-BRAND 2G / 4G / SATELLITE HARDWARE CATALOG & SMS PROVISIONING HELPER
+// =============================================================================
+
+export interface GpsHardwareProfile {
+  id: string;
+  brand: string;
+  models: string;
+  networkSupport: string;
+  traccarProtocol: string;
+  port: number;
+  transport: "TCP/UDP" | "TCP" | "HTTP";
+  voltageRange: string;
+  offlineBlackBox: string;
+  supportsRelayCut: boolean;
+  defaultSmsPassword: string;
+  deadZoneNotes: string;
+}
+
+export const GPS_HARDWARE_PROFILES: GpsHardwareProfile[] = [
+  {
+    id: "teltonika_4g_2g",
+    brand: "Teltonika (2G & 4G)",
+    models: "FMC920, FMC130, FMM130, FMB920",
+    networkSupport: "4G LTE Cat-1/M1 + 2G GSM Fallback",
+    traccarProtocol: "teltonika",
+    port: 5027,
+    transport: "TCP/UDP",
+    voltageRange: "10V – 30V (12V & 24V Trucks)",
+    offlineBlackBox: "128,000+ records onboard flash (~2–4 weeks)",
+    supportsRelayCut: true,
+    defaultSmsPassword: "",
+    deadZoneNotes: "Automatically stores GPS points in internal flash during dead zones and uploads full route on reconnect.",
+  },
+  {
+    id: "teltonika_fmc650_tsm232",
+    brand: "Teltonika Dual-Mode Satellite",
+    models: "FMC650 + TSM232 (Iridium SBD)",
+    networkSupport: "4G LTE + 2G Fallback + Iridium Satellite",
+    traccarProtocol: "teltonika",
+    port: 5027,
+    transport: "TCP/UDP",
+    voltageRange: "10V – 30V (Heavy Trucks & Mining)",
+    offlineBlackBox: "Dual SIM + microSD + Live Iridium Failover",
+    supportsRelayCut: true,
+    defaultSmsPassword: "",
+    deadZoneNotes: "Uses cheap 4G/2G when available; fails over to live Iridium satellite automatically when cellular drops.",
+  },
+  {
+    id: "jimi_gt06",
+    brand: "Jimi IoT / Concox / Wanway (GT06)",
+    models: "VL103, VL802, JM-VL03, GT06N, WeTrack",
+    networkSupport: "4G LTE Cat-1 + 2G GSM Fallback (model dependent)",
+    traccarProtocol: "gt06",
+    port: 5023,
+    transport: "TCP/UDP",
+    voltageRange: "9V – 90V (VL103/VL802) · 9V – 36V (GT06)",
+    offlineBlackBox: "1,000–5,000 blind-zone records",
+    supportsRelayCut: true,
+    defaultSmsPassword: "",
+    deadZoneNotes: "Very widely available across East Africa. Prefer 4G VL103/VL802 over legacy 2G-only GT06N for long-term reliability.",
+  },
+  {
+    id: "sinotrack_h02",
+    brand: "SinoTrack / H02",
+    models: "ST-901 4G, ST-906 4G, ST-907, H02",
+    networkSupport: "4G LTE + 2G GSM",
+    traccarProtocol: "h02",
+    port: 5013,
+    transport: "TCP/UDP",
+    voltageRange: "9V – 40V (Waterproof IP65)",
+    offlineBlackBox: "Basic blind-area memory",
+    supportsRelayCut: true,
+    defaultSmsPassword: "0000",
+    deadZoneNotes: "Low-cost waterproof units common on motorbikes and light assets. Set GPRS mode (7100000) after server config.",
+  },
+  {
+    id: "ruptela",
+    brand: "Ruptela",
+    models: "Pro5, Trace5, Eco5 (Heavy Commercial)",
+    networkSupport: "4G LTE Cat-1/M1 + 2G Fallback",
+    traccarProtocol: "ruptela",
+    port: 5046,
+    transport: "TCP",
+    voltageRange: "9V – 32V (24V Trucks & CAN/J1939)",
+    offlineBlackBox: "Up to 200,000+ records internal memory",
+    supportsRelayCut: true,
+    defaultSmsPassword: "",
+    deadZoneNotes: "Enterprise European truck tracker; supports dual-SIM roaming and RS485 fuel probes.",
+  },
+  {
+    id: "queclink",
+    brand: "Queclink",
+    models: "GV350CEU (4G+2G), GV300, GV65",
+    networkSupport: "4G LTE Cat-1 + 2G Fallback",
+    traccarProtocol: "queclink",
+    port: 5004,
+    transport: "TCP/UDP",
+    voltageRange: "8V – 32V",
+    offlineBlackBox: "10,000+ buffered messages",
+    supportsRelayCut: true,
+    defaultSmsPassword: "gv300",
+    deadZoneNotes: "Reliable heavy-fleet hardware with rich fuel/temp/CAN interfaces.",
+  },
+  {
+    id: "meitrack",
+    brand: "Meitrack",
+    models: "T366G, T399L (4G), MVT600",
+    networkSupport: "4G LTE + 2G Fallback",
+    traccarProtocol: "meitrack",
+    port: 5020,
+    transport: "TCP/UDP",
+    voltageRange: "9V – 36V (IP67 models available)",
+    offlineBlackBox: "8 MB flash (~65,000+ records)",
+    supportsRelayCut: true,
+    defaultSmsPassword: "0000",
+    deadZoneNotes: "Strong waterproof IP67 housings suited for mining excavators & tippers.",
+  },
+  {
+    id: "coban",
+    brand: "Coban / TK103",
+    models: "GPS303G, GPS403 (4G), TK103B",
+    networkSupport: "4G LTE (GPS403) / 2G (TK103)",
+    traccarProtocol: "coban",
+    port: 5005,
+    transport: "TCP/UDP",
+    voltageRange: "12V – 24V",
+    offlineBlackBox: "Internal + SD card slot",
+    supportsRelayCut: true,
+    defaultSmsPassword: "123456",
+    deadZoneNotes: "Common on legacy customer fleets migrating to MachineCare.",
+  },
+  {
+    id: "wialon_ips",
+    brand: "Wialon IPS (Universal / Migration)",
+    models: "Any tracker supporting Wialon IPS v2.0",
+    networkSupport: "2G / 3G / 4G / Satellite Gateways",
+    traccarProtocol: "wialon",
+    port: 5093,
+    transport: "TCP",
+    voltageRange: "Device dependent",
+    offlineBlackBox: "Supports black-box batch upload (#B#)",
+    supportsRelayCut: false,
+    defaultSmsPassword: "",
+    deadZoneNotes: "Point existing third-party fleets that only speak Wialon IPS straight to Traccar port 5093.",
+  },
+  {
+    id: "iridium_direct",
+    brand: "Iridium SBD DirectIP (Pure Satellite)",
+    models: "Iridium Edge, NAL Shout Nano, RockBLOCK",
+    networkSupport: "100% Global Iridium Satellite",
+    traccarProtocol: "iridium",
+    port: 5128,
+    transport: "TCP",
+    voltageRange: "9V – 32V / Solar Battery",
+    offlineBlackBox: "Direct global coverage everywhere outdoors",
+    supportsRelayCut: false,
+    defaultSmsPassword: "",
+    deadZoneNotes: "Configure your Iridium airtime partner DirectIP MO destination to gps.machinecare.co.tz:5128.",
+  },
+  {
+    id: "osmand_sat_http",
+    brand: "OsmAnd / Satellite HTTP Gateway",
+    models: "ORBCOMM OGx, Globalstar, Skylo NTN, Mobile App",
+    networkSupport: "Satellite HTTP Bridge / 4G Smartphone",
+    traccarProtocol: "osmand",
+    port: 5055,
+    transport: "HTTP",
+    voltageRange: "Gateway / Device dependent",
+    offlineBlackBox: "HTTP retry queue on gateway/device",
+    supportsRelayCut: false,
+    defaultSmsPassword: "",
+    deadZoneNotes: "Push HTTP GET/POST to http://gps.machinecare.co.tz:5055 or directly to MachineCare telemetry-ingest webhook.",
+  },
+];
+
+export const SIM_APN_PRESETS = [
+  { label: "Vodacom TZ", apn: "internet" },
+  { label: "Airtel TZ", apn: "internet" },
+  { label: "Yas / Tigo TZ", apn: "tigoweb" },
+  { label: "Halotel TZ", apn: "internet" },
+  { label: "1NCE Multi-Network M2M", apn: "iot.1nce.net" },
+  { label: "ThingsMobile M2M", apn: "TM" },
+];
+
+export interface TrackerSmsStep {
+  label: string;
+  command: string;
+  note?: string;
+}
+
+/**
+ * Generates exact SMS / server provisioning commands for a third-party tracker brand
+ * pointing directly to the self-hosted MachineCare Traccar server.
+ */
+export function generateTrackerSmsCommands(
+  profileId: string,
+  opts: { host?: string; apn?: string; smsPassword?: string }
+): TrackerSmsStep[] {
+  const host = (opts.host || "gps.machinecare.co.tz").trim();
+  const apn = (opts.apn || "internet").trim();
+  const pwd = (opts.smsPassword ?? "").trim();
+
+  switch (profileId) {
+    case "teltonika_4g_2g": {
+      const prefix = pwd ? `${pwd} ` : "  ";
+      return [
+        {
+          label: "1. Set APN + MachineCare Traccar Server (Port 5027, TCP)",
+          command: `${prefix}setparam 2001:${apn};2004:${host};2005:5027;2006:0`,
+          note: "Notice the two leading spaces if no SMS login/password is configured on Teltonika.",
+        },
+        {
+          label: "2. Enable Offline Dead-Zone Black-Box (Oldest-First FIFO + 30s moving)",
+          command: `${prefix}setparam 10000:0;10050:30;10051:200;10052:30`,
+          note: "Saves GPS coordinates to flash when 2G/4G drops and uploads full history automatically upon reconnect.",
+        },
+        {
+          label: "3. Verify Status & Signal",
+          command: `${prefix}getinfo`,
+        },
+      ];
+    }
+
+    case "teltonika_fmc650_tsm232": {
+      const prefix = pwd ? `${pwd} ` : "  ";
+      return [
+        {
+          label: "1. Configure Primary 4G/2G APN + Traccar Server (Port 5027)",
+          command: `${prefix}setparam 2001:${apn};2004:${host};2005:5027;2006:0`,
+        },
+        {
+          label: "2. Configure Dual-Mode Iridium TSM232 Fallback (via Teltonika Configurator)",
+          command: `RS232 Mode = TSM232 Satellite · Backup Link = Enable · Cellular Loss Timeout = 300s · Server = ${host}:5027`,
+          note: "FMC650 stays on 4G/2G normally and fails over to Iridium SBD only after 5 min of zero cellular coverage.",
+        },
+      ];
+    }
+
+    case "jimi_gt06":
+      return [
+        { label: "1. Set SIM APN", command: `APN,${apn}#` },
+        { label: "2. Point to MachineCare Traccar (Port 5023)", command: `SERVER,1,${host},5023,0#` },
+        { label: "3. Set Reporting Interval (30s moving / 300s parked)", command: `TIMER,30,300#` },
+        { label: "4. Enable GPRS & Check Parameters", command: `PARAM#` },
+      ];
+
+    case "sinotrack_h02": {
+      const p = pwd || "0000";
+      return [
+        { label: "1. Set SIM APN", command: `803${p} ${apn}` },
+        { label: "2. Point to MachineCare Traccar (Port 5013)", command: `804${p} ${host} 5013` },
+        { label: "3. Switch to GPRS Mode & 30s Interval", command: `710${p}` },
+        { label: "4. Set Upload Interval (30s)", command: `805${p} 30` },
+      ];
+    }
+
+    case "ruptela": {
+      const prefix = pwd ? `${pwd} ` : "";
+      return [
+        {
+          label: "1. Set APN + Traccar Server (Port 5046)",
+          command: `${prefix}setcfg 1100 ${apn};1104 ${host};1105 5046`,
+          note: "Can also be pushed via Ruptela Device Center USB/OTA template.",
+        },
+        { label: "2. Check Device Connection Status", command: `${prefix}getstatus` },
+      ];
+    }
+
+    case "queclink": {
+      const p = pwd || "gv300";
+      return [
+        {
+          label: "1. Configure APN & GPRS Bearer",
+          command: `AT+GTBSI=${p},${apn},,,,,,0001$`,
+        },
+        {
+          label: "2. Point to MachineCare Traccar (Port 5004)",
+          command: `AT+GTSRI=${p},3,,1,${host},5004,${host},5004,,10,0,0,0,,,0002$`,
+        },
+      ];
+    }
+
+    case "meitrack": {
+      const p = pwd || "0000";
+      return [
+        {
+          label: "1. Set APN + Traccar Server (Port 5020)",
+          command: `${p},A21,1,${host},5020,${apn},,`,
+        },
+        { label: "2. Set 30s Tracking Interval", command: `${p},A12,3,0` },
+      ];
+    }
+
+    case "coban": {
+      const p = pwd || "123456";
+      return [
+        { label: "1. Initialize & Set APN", command: `apn${p} ${apn}` },
+        { label: "2. Point to MachineCare Traccar (Port 5005)", command: `adminip${p} ${host} 5005` },
+        { label: "3. Enable GPRS + 30s Continuous Tracking", command: `gprs${p}` },
+        { label: "4. Start Fixed Interval (30s)", command: `fix030s***n${p}` },
+      ];
+    }
+
+    case "wialon_ips":
+      return [
+        {
+          label: "Point Legacy / Multi-Brand Tracker (Wialon IPS v2.0)",
+          command: `Host: ${host}  |  Port: 5093  |  Protocol: Wialon IPS TCP  |  ID: <15-digit IMEI>`,
+          note: "Use this when migrating fleets whose existing trackers support Wialon IPS output.",
+        },
+      ];
+
+    case "iridium_direct":
+      return [
+        {
+          label: "Iridium Airtime Portal DirectIP Destination",
+          command: `MO DirectIP Host: ${host}  |  Port: 5128 (TCP)  |  Register Iridium IMEI in MachineCare`,
+          note: "Register the 15-digit Iridium IMEI in Devices Inventory with Connectivity Mode = Satellite.",
+        },
+      ];
+
+    case "osmand_sat_http":
+    default:
+      return [
+        {
+          label: "Traccar OsmAnd HTTP Endpoint (Port 5055)",
+          command: `http://${host}:5055/?id=<IMEI>&lat=-6.8235&lon=39.2695&speed=25&mode=satellite&provider=ORBCOMM`,
+          note: "Or POST directly to MachineCare telemetry-ingest webhook with X-API-Key header.",
+        },
+      ];
+  }
+}
+
+/**
+ * Pure offline black-box replay classifier matching syncEngine.ts and telemetry-ingest/index.ts.
+ * Prevents older dead-zone buffered points from overwriting live map coordinates or spamming stale alerts.
+ */
+export function classifyOfflineReplayPacket(
+  recordedAt: string,
+  latestRecordedAt: string | null | undefined,
+  nowMs: number = Date.now(),
+  staleThresholdMs: number = 15 * 60 * 1000
+): {
+  isOutOfOrder: boolean;
+  isHistoricalReplay: boolean;
+  shouldPersistBreadcrumb: boolean;
+  shouldUpdateLivePosition: boolean;
+  shouldRunMultipathCheckAgainstLatest: boolean;
+  shouldFireRealtimeAlerts: boolean;
+} {
+  const packetMs = new Date(recordedAt).getTime();
+  const latestMs = latestRecordedAt ? new Date(latestRecordedAt).getTime() : null;
+
+  const isOutOfOrder = Boolean(
+    latestMs != null && Number.isFinite(packetMs) && packetMs < latestMs
+  );
+  const isHistoricalReplay =
+    isOutOfOrder || (Number.isFinite(packetMs) && nowMs - packetMs > staleThresholdMs);
+
+  return {
+    isOutOfOrder,
+    isHistoricalReplay,
+    shouldPersistBreadcrumb: true,
+    shouldUpdateLivePosition: !isOutOfOrder,
+    shouldRunMultipathCheckAgainstLatest: !isOutOfOrder && latestMs != null,
+    shouldFireRealtimeAlerts: !isHistoricalReplay,
+  };
+}
+
+
 
 
 

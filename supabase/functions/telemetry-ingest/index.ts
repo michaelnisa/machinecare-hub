@@ -18,6 +18,21 @@ const corsHeaders = {
 const OVERSPEED_DEFAULT_KMH = 90;
 const JUMP_MAX_SPEED_KMH = 220;
 const ALERT_COOLDOWN_MS = 5 * 60 * 1000; // 5 min per vehicle + alert_type
+const HISTORICAL_REPLAY_THRESHOLD_MS = 15 * 60 * 1000; // 15 min: suppress live alert spam for buffered 2G/4G replays
+
+function pickNumAttr(attrs: Record<string, any>, keys: string[]): number | null {
+  for (const key of keys) {
+    const v = attrs?.[key];
+    if (v != null && v !== "" && Number.isFinite(Number(v))) return Number(v);
+  }
+  return null;
+}
+
+function normalizeVoltage(raw: number | null): number | null {
+  if (raw == null || !Number.isFinite(raw) || raw < 0) return null;
+  const v = raw > 100 ? raw / 1000 : raw;
+  return Math.round(v * 100) / 100;
+}
 
 async function sha256Hex(value: string): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
@@ -162,9 +177,20 @@ function parseIncomingPayload(body: any, urlParams: URLSearchParams): ParsedPack
     const dev = body.device || {};
     const attrs = pos.attributes || {};
     const speedKmh = Math.round(Number(pos.speed || 0) * 1.852 * 10) / 10;
-    const odoMeters = attrs.totalDistance ?? attrs.odometer ?? null;
-    const odometerKm = odoMeters != null ? Math.round((Number(odoMeters) / 1000) * 10) / 10 : null;
+    const odoMeters = pickNumAttr(attrs, ["totalDistance", "odometer", "io16"]);
+    const odometerKm = odoMeters != null ? Math.round((odoMeters / 1000) * 10) / 10 : null;
     const { mode, provider } = detectConnectionMode(pos.protocol, dev.category, attrs);
+    const rawIgnition =
+      attrs.ignition != null
+        ? attrs.ignition
+        : attrs.acc != null
+        ? attrs.acc
+        : attrs.io239 != null
+        ? Number(attrs.io239) > 0
+        : speedKmh > 3;
+    const alarmStr = String(attrs.alarm || "").toLowerCase();
+    const driverRaw =
+      attrs.driverUniqueId ?? attrs.ibutton ?? attrs.rfid ?? attrs.driverId ?? attrs.io78;
 
     return {
       imei: dev.uniqueId ? String(dev.uniqueId).trim() : undefined,
@@ -174,15 +200,39 @@ function parseIncomingPayload(body: any, urlParams: URLSearchParams): ParsedPack
       speedKmh,
       heading: Number(pos.course || 0),
       altitude: Number(pos.altitude || 0),
-      ignition: Boolean(attrs.ignition ?? speedKmh > 3),
-      batteryVoltage: attrs.power != null ? Number(attrs.power) : attrs.battery != null ? Number(attrs.battery) : null,
-      externalPower: attrs.charge !== false && attrs.alarm !== "powerCut",
-      satelliteCount: Number(attrs.sat || 0),
+      ignition: Boolean(rawIgnition),
+      batteryVoltage: normalizeVoltage(pickNumAttr(attrs, ["power", "io66", "battery", "io67", "extBatt"])),
+      externalPower:
+        attrs.charge !== false &&
+        attrs.extPower !== false &&
+        alarmStr !== "powercut" &&
+        alarmStr !== "removing" &&
+        alarmStr !== "tampering",
+      satelliteCount: Number(attrs.sat ?? attrs.satellites ?? attrs.io69 ?? 0),
       accuracyM: pos.accuracy != null ? Number(pos.accuracy) : null,
       odometerKm,
-      fuelLevelLitres: attrs.fuel != null ? Number(attrs.fuel) : attrs.ioFuel != null ? Number(attrs.ioFuel) : null,
-      temperatureC: attrs.temp1 != null ? Number(attrs.temp1) : attrs.temperature != null ? Number(attrs.temperature) : null,
-      driverRfid: attrs.driverUniqueId ? String(attrs.driverUniqueId) : null,
+      fuelLevelLitres: pickNumAttr(attrs, [
+        "fuel",
+        "fuelLevel",
+        "ioFuel",
+        "fuel1",
+        "lls1",
+        "bleFuel1",
+        "io270",
+        "io273",
+        "canFuelLevel",
+        "fls1",
+      ]),
+      temperatureC: pickNumAttr(attrs, [
+        "temp1",
+        "temperature",
+        "bleTemp1",
+        "io72",
+        "io25",
+        "temp",
+        "tempSensor1",
+      ]),
+      driverRfid: driverRaw ? String(driverRaw).trim() : null,
       address: pos.address || null,
       recordedAt: pos.deviceTime || pos.fixTime || new Date().toISOString(),
       connectionMode: mode,
@@ -398,18 +448,31 @@ serve(async (req) => {
     const vehicleId = assignment.vehicle_id;
     const orgId = device.organisation_id;
 
-    // Fetch previous position for multipath jump check & fuel-drop detection
+    // Fetch previous position for offline black-box replay detection, multipath jump check & fuel-drop detection
     const { data: prevPos } = await supabase
       .from("latest_vehicle_positions")
       .select("latitude, longitude, recorded_at, fuel_level_litres, connection_mode, speed_kmh")
       .eq("vehicle_id", vehicleId)
       .maybeSingle();
 
-    if (prevPos?.latitude != null && prevPos?.longitude != null && prevPos?.recorded_at) {
-      const dtSec = Math.max(
-        (new Date(packet.recordedAt).getTime() - new Date(prevPos.recorded_at).getTime()) / 1000,
-        1
-      );
+    const packetMs = new Date(packet.recordedAt).getTime();
+    const prevMs = prevPos?.recorded_at ? new Date(prevPos.recorded_at).getTime() : null;
+    const isOutOfOrder = Boolean(
+      prevMs != null && Number.isFinite(packetMs) && packetMs < prevMs
+    );
+    const isHistoricalReplay =
+      isOutOfOrder ||
+      (Number.isFinite(packetMs) && Date.now() - packetMs > HISTORICAL_REPLAY_THRESHOLD_MS);
+
+    // Only check multipath jump on forward-in-time points; NEVER reject older offline black-box replays
+    if (
+      !isOutOfOrder &&
+      prevPos?.latitude != null &&
+      prevPos?.longitude != null &&
+      prevMs != null &&
+      Number.isFinite(packetMs)
+    ) {
+      const dtSec = Math.max((packetMs - prevMs) / 1000, 1);
       const distKm = haversineKm(
         Number(prevPos.latitude),
         Number(prevPos.longitude),
@@ -435,7 +498,53 @@ serve(async (req) => {
       packet.satelliteProvider ||
       (packet.connectionMode === "satellite" ? device.satellite_provider || "Satellite Link" : null);
 
-    // 1. Upsert latest_vehicle_positions
+    const persistedAttrs = isHistoricalReplay
+      ? { ...packet.rawAttributes, _blackbox_replay: true }
+      : packet.rawAttributes;
+
+    // 1. Always insert historical breadcrumb into vehicle_positions (complete dead-zone route history)
+    await supabase.from("vehicle_positions").insert({
+      organisation_id: orgId,
+      vehicle_id: vehicleId,
+      device_id: device.id,
+      latitude: packet.latitude,
+      longitude: packet.longitude,
+      speed_kmh: packet.speedKmh,
+      heading: packet.heading,
+      altitude: packet.altitude,
+      ignition: packet.ignition,
+      odometer_km: packet.odometerKm,
+      battery_voltage: packet.batteryVoltage,
+      satellite_count: packet.satelliteCount,
+      accuracy_m: packet.accuracyM,
+      connection_mode: packet.connectionMode,
+      satellite_provider: effectiveSatProvider,
+      fuel_level_litres: packet.fuelLevelLitres,
+      temperature_c: packet.temperatureC,
+      driver_rfid: packet.driverRfid,
+      recorded_at: packet.recordedAt,
+      received_at: receivedAt,
+      raw_attributes: persistedAttrs,
+    });
+
+    // If out-of-order buffered black-box packet (older than latest known position),
+    // preserve trip history ONLY — never jump the Live Map backward or fire stale alerts.
+    if (isOutOfOrder) {
+      return new Response(
+        JSON.stringify({
+          status: "SUCCESS_HISTORICAL_REPLAY",
+          message: "Out-of-order offline black-box breadcrumb archived without overwriting live position",
+          received_at: receivedAt,
+          recorded_at: packet.recordedAt,
+          device_id: device.id,
+          vehicle_id: vehicleId,
+          alerts_triggered: 0,
+        }),
+        { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
+
+    // 2. Upsert latest_vehicle_positions
     await supabase.from("latest_vehicle_positions").upsert({
       vehicle_id: vehicleId,
       device_id: device.id,
@@ -460,32 +569,7 @@ serve(async (req) => {
       driver_rfid: packet.driverRfid,
       recorded_at: packet.recordedAt,
       received_at: receivedAt,
-      raw_attributes: packet.rawAttributes,
-    });
-
-    // 2. Insert historical breadcrumb into vehicle_positions
-    await supabase.from("vehicle_positions").insert({
-      organisation_id: orgId,
-      vehicle_id: vehicleId,
-      device_id: device.id,
-      latitude: packet.latitude,
-      longitude: packet.longitude,
-      speed_kmh: packet.speedKmh,
-      heading: packet.heading,
-      altitude: packet.altitude,
-      ignition: packet.ignition,
-      odometer_km: packet.odometerKm,
-      battery_voltage: packet.batteryVoltage,
-      satellite_count: packet.satelliteCount,
-      accuracy_m: packet.accuracyM,
-      connection_mode: packet.connectionMode,
-      satellite_provider: effectiveSatProvider,
-      fuel_level_litres: packet.fuelLevelLitres,
-      temperature_c: packet.temperatureC,
-      driver_rfid: packet.driverRfid,
-      recorded_at: packet.recordedAt,
-      received_at: receivedAt,
-      raw_attributes: packet.rawAttributes,
+      raw_attributes: persistedAttrs,
     });
 
     // 3. Sync machines snapshot
@@ -511,6 +595,22 @@ serve(async (req) => {
       machinePatch.current_odometer_km = packet.odometerKm;
     }
     await supabase.from("machines").update(machinePatch).eq("id", vehicleId);
+
+    // Suppress live real-time alert spam for stale buffered black-box packets (> 15 min old)
+    if (isHistoricalReplay) {
+      return new Response(
+        JSON.stringify({
+          status: "SUCCESS_BUFFERED_SYNC",
+          message: "Historical black-box packet persisted; real-time alerts suppressed for stale timestamp",
+          received_at: receivedAt,
+          recorded_at: packet.recordedAt,
+          device_id: device.id,
+          vehicle_id: vehicleId,
+          alerts_triggered: 0,
+        }),
+        { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
 
     // 4. Alert Evaluation with 5-minute cooldown deduplication
     const cutoffIso = new Date(Date.now() - ALERT_COOLDOWN_MS).toISOString();

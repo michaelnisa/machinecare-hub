@@ -165,6 +165,41 @@ export class GpsSyncEngine {
     console.log(
       `[SyncEngine] Active mappings loaded: ${this.imeiMap.size} devices (${this.traccarIdMap.size} linked to Traccar IDs).`
     );
+
+    // Seed latestPositionsCache from Supabase on startup so out-of-order black-box replays
+    // arriving right after a container restart cannot overwrite newer live coordinates.
+    if (this.latestPositionsCache.size === 0 && this.imeiMap.size > 0) {
+      const vehicleIds = Array.from(this.imeiMap.values()).map((m) => m.vehicleId);
+      const { data: latestRows } = await this.supabase
+        .from("latest_vehicle_positions")
+        .select("vehicle_id, device_id, organisation_id, latitude, longitude, speed_kmh, heading, altitude, ignition, external_power_connected, motion_status, satellite_count, connection_mode, recorded_at, received_at, raw_attributes")
+        .in("vehicle_id", vehicleIds);
+
+      for (const r of latestRows || []) {
+        if (r.vehicle_id && r.recorded_at && r.latitude != null && r.longitude != null) {
+          this.latestPositionsCache.set(r.vehicle_id, {
+            deviceId: r.device_id,
+            vehicleId: r.vehicle_id,
+            organisationId: r.organisation_id,
+            latitude: Number(r.latitude),
+            longitude: Number(r.longitude),
+            speedKmh: Number(r.speed_kmh || 0),
+            heading: Number(r.heading || 0),
+            altitude: Number(r.altitude || 0),
+            ignition: Boolean(r.ignition),
+            externalPower: r.external_power_connected !== false,
+            motionStatus: (r.motion_status || "stopped") as any,
+            satelliteCount: Number(r.satellite_count || 0),
+            connectionMode: (r.connection_mode || "cellular") as any,
+            recordedAt: r.recorded_at,
+            receivedAt: r.received_at || r.recorded_at,
+            isHistoricalReplay: false,
+            isOutOfOrder: false,
+            rawAttributes: (r.raw_attributes || {}) as Record<string, any>,
+          });
+        }
+      }
+    }
   }
 
   public async processPositionsBatch(positions: TraccarPosition[], explicitImei?: string) {
@@ -240,10 +275,8 @@ export class GpsSyncEngine {
 
     if (!normalized) return;
 
-    this.latestPositionsCache.set(mapping.vehicleId, normalized);
-
-    await this.updateLatestPosition(normalized);
-
+    // Always append to historical breadcrumbs (`vehicle_positions`) so dead-zone black-box
+    // trips have 100% continuous route history, mileage, and stops.
     this.positionBatch.push({
       organisation_id: normalized.organisationId,
       vehicle_id: normalized.vehicleId,
@@ -272,6 +305,25 @@ export class GpsSyncEngine {
       void this.flushPositionsBatch();
     }
 
+    // Out-of-order offline black-box guard:
+    // NEVER overwrite `latest_vehicle_positions` or `machines` with an older timestamp!
+    if (normalized.isOutOfOrder) {
+      return;
+    }
+
+    this.latestPositionsCache.set(mapping.vehicleId, normalized);
+    await this.updateLatestPosition(normalized);
+
+    this.updateVehicleMetrics(normalized).catch((err) => {
+      console.error("[SyncEngine] Error updating machine record:", err.message);
+    });
+
+    // Skip real-time SMS/push alarm spam and deferred immobilizer triggers for stale buffered
+    // black-box packets (> 15 min old) replaying after a vehicle exits a cellular dead zone.
+    if (normalized.isHistoricalReplay) {
+      return;
+    }
+
     // Evaluate speed-guarded deferred engineStop commands if vehicle slowed down
     if (this.commandDispatcher) {
       this.commandDispatcher
@@ -281,10 +333,6 @@ export class GpsSyncEngine {
 
     this.alertEvaluator.evaluate(normalized).catch((err) => {
       console.error("[SyncEngine] Alert evaluation error:", err.message);
-    });
-
-    this.updateVehicleMetrics(normalized).catch((err) => {
-      console.error("[SyncEngine] Error updating machine record:", err.message);
     });
   }
 

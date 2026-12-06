@@ -19,21 +19,29 @@
     <entry key='web.timeout'>120000</entry>
 
     <!-- =================================================================== -->
-    <!-- CELLULAR + SATELLITE / DUAL-MODE GPS HARDWARE PROTOCOLS             -->
+    <!-- MULTI-BRAND CELLULAR (2G/4G) + SATELLITE / DUAL-MODE GPS PROTOCOLS  -->
     <!-- Teltonika FMC920 / FMC130 / FMC650 + TSM232 Iridium (5027 TCP/UDP)  -->
-    <!-- OsmAnd / Satellite HTTP Bridge (5055 HTTP)                          -->
-    <!-- Iridium SBD DirectIP Satellite (5128 TCP)                           -->
-    <!-- Concox / Jimi IoT GT06 / JM-VL03 (5023 TCP)                         -->
+    <!-- Concox / Jimi IoT GT06 / VL103 / VL802 / Wanway (5023 TCP)          -->
+    <!-- SinoTrack ST-901 / H02 2G & 4G (5013 TCP)                           -->
+    <!-- Ruptela Pro5 / Trace5 / Eco5 (5046 TCP)                             -->
+    <!-- Meitrack T366 / T399 / MVT (5020 TCP)                               -->
     <!-- Queclink GV300 / GV65 / GV350 (5004 TCP)                            -->
-    <!-- Suntech (5011 TCP) · Coban / TK103 (5005 TCP)                       -->
+    <!-- Suntech ST4310 / ST4340 (5011 TCP) · Coban / TK103 (5005 TCP)       -->
+    <!-- Wialon IPS Universal Re-Translator / Multi-Brand (5093 TCP)         -->
+    <!-- Iridium SBD DirectIP Satellite (5128 TCP)                           -->
+    <!-- OsmAnd / Satellite HTTP Bridge (5055 HTTP)                          -->
     <!-- =================================================================== -->
     <entry key='teltonika.port'>5027</entry>
-    <entry key='osmand.port'>5055</entry>
-    <entry key='iridium.port'>5128</entry>
     <entry key='gt06.port'>5023</entry>
+    <entry key='h02.port'>5013</entry>
+    <entry key='ruptela.port'>5046</entry>
+    <entry key='meitrack.port'>5020</entry>
     <entry key='queclink.port'>5004</entry>
     <entry key='suntech.port'>5011</entry>
     <entry key='coban.port'>5005</entry>
+    <entry key='wialon.port'>5093</entry>
+    <entry key='iridium.port'>5128</entry>
+    <entry key='osmand.port'>5055</entry>
 
     <!-- Connection Timeout: 10 minutes idle threshold (friendly to satellite SBD) -->
     <entry key='server.timeout'>600</entry>

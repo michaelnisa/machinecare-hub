@@ -37,6 +37,9 @@ import {
   GpsDevice,
   DeviceAssignmentHistoryItem,
   GpsInstallationRecord,
+  GPS_HARDWARE_PROFILES,
+  SIM_APN_PRESETS,
+  generateTrackerSmsCommands,
 } from "@/services/gpsService";
 import { Checkbox } from "@/components/ui/checkbox";
 import { supabase } from "@/integrations/supabase/client";
@@ -146,6 +149,27 @@ export default function GpsDevices() {
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyDevice, setHistoryDevice] = useState<GpsDevice | null>(null);
   const [historyList, setHistoryList] = useState<DeviceAssignmentHistoryItem[]>([]);
+
+  // Multi-Brand SMS Provisioning Helper State (Tab 3)
+  const [setupProfileId, setSetupProfileId] = useState<string>("teltonika_4g_2g");
+  const [setupHost, setSetupHost] = useState<string>("gps.machinecare.co.tz");
+  const [setupApn, setSetupApn] = useState<string>("internet");
+  const [setupSmsPwd, setSetupSmsPwd] = useState<string>("");
+
+  const activeHardwareProfile = useMemo(
+    () => GPS_HARDWARE_PROFILES.find((p) => p.id === setupProfileId) || GPS_HARDWARE_PROFILES[0],
+    [setupProfileId]
+  );
+
+  const generatedSmsSteps = useMemo(
+    () =>
+      generateTrackerSmsCommands(activeHardwareProfile.id, {
+        host: setupHost,
+        apn: setupApn,
+        smsPassword: setupSmsPwd || activeHardwareProfile.defaultSmsPassword,
+      }),
+    [activeHardwareProfile, setupHost, setupApn, setupSmsPwd]
+  );
 
   const loadData = async () => {
     if (!organisation?.id) return;
@@ -970,64 +994,207 @@ export default function GpsDevices() {
           </div>
         </TabsContent>
 
-        {/* Tab 3: Installation Sign-Offs & Traccar / Satellite Hardware Setup */}
+        {/* Tab 3: Installation Sign-Offs & Multi-Brand Traccar / Satellite Hardware Setup */}
         <TabsContent value="installations" className="space-y-5">
-          {/* Traccar & Satellite Protocol Configuration Card */}
+          {/* Interactive Multi-Brand 2G/4G & Satellite SMS Provisioning Helper */}
           <div className="rounded-xl border border-indigo-500/30 bg-indigo-500/[0.04] p-5 space-y-4">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
                 <h3 className="text-sm font-bold text-foreground flex items-center gap-2">
                   <Satellite className="h-4 w-4 text-indigo-600" />
-                  Traccar &amp; Satellite Gateway Connection Guide
+                  Multi-Brand 2G/4G &amp; Satellite Device Setup Wizard (Traccar)
                 </h3>
                 <p className="text-xs text-muted-foreground mt-0.5">
-                  Point cellular and dual-mode satellite trackers to your self-hosted Traccar server (<code className="font-mono">gps.machinecare.co.tz</code>) or push satellite webhooks directly to MachineCare&apos;s <code className="font-mono">telemetry-ingest</code> endpoint.
+                  Connect any third-party 2G, 4G, or Dual-Mode Satellite tracker to MachineCare (<code className="font-mono">{setupHost}</code>). Offline dead-zone black-box replays are protected automatically.
                 </p>
               </div>
-              <Button
-                size="sm"
-                variant="outline"
-                className="gap-1.5 text-xs"
-                onClick={() => {
-                  const ingestUrl = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/telemetry-ingest`;
-                  navigator.clipboard.writeText(ingestUrl);
-                  toast.success("Copied telemetry-ingest webhook URL!");
-                }}
-              >
-                <Copy className="h-3.5 w-3.5" />
-                Copy Webhook URL
-              </Button>
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="gap-1.5 text-xs"
+                  onClick={() => {
+                    const allCmds = generatedSmsSteps.map((s) => `${s.label}\n${s.command}`).join("\n\n");
+                    navigator.clipboard.writeText(allCmds);
+                    toast.success(`Copied ${activeHardwareProfile.brand} setup commands!`);
+                  }}
+                >
+                  <Copy className="h-3.5 w-3.5" />
+                  Copy All SMS Steps
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="gap-1.5 text-xs"
+                  onClick={() => {
+                    const ingestUrl = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/telemetry-ingest`;
+                    navigator.clipboard.writeText(ingestUrl);
+                    toast.success("Copied telemetry-ingest webhook URL!");
+                  }}
+                >
+                  <Copy className="h-3.5 w-3.5" />
+                  Copy Webhook URL
+                </Button>
+              </div>
             </div>
 
+            {/* Config Controls */}
+            <div className="grid gap-3 md:grid-cols-4">
+              <div className="md:col-span-2">
+                <Label className="text-[11px] font-semibold">1. Select Third-Party Tracker Brand / Protocol</Label>
+                <Select
+                  value={setupProfileId}
+                  onValueChange={(val) => {
+                    setSetupProfileId(val);
+                    const found = GPS_HARDWARE_PROFILES.find((p) => p.id === val);
+                    setSetupSmsPwd(found?.defaultSmsPassword || "");
+                  }}
+                >
+                  <SelectTrigger className="mt-1 h-9 text-xs bg-card">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {GPS_HARDWARE_PROFILES.map((p) => (
+                      <SelectItem key={p.id} value={p.id}>
+                        {p.brand} — Port {p.port} ({p.transport})
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+
+              <div>
+                <Label className="text-[11px] font-semibold">2. SIM APN</Label>
+                <Input
+                  value={setupApn}
+                  onChange={(e) => setSetupApn(e.target.value)}
+                  placeholder="internet"
+                  className="mt-1 h-9 font-mono text-xs bg-card"
+                />
+              </div>
+
+              <div>
+                <Label className="text-[11px] font-semibold">3. Traccar Server Host</Label>
+                <Input
+                  value={setupHost}
+                  onChange={(e) => setSetupHost(e.target.value)}
+                  placeholder="gps.machinecare.co.tz"
+                  className="mt-1 h-9 font-mono text-xs bg-card"
+                />
+              </div>
+            </div>
+
+            {/* Quick SIM Carrier APN Pills + Optional SMS Password */}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                <span className="text-muted-foreground font-medium">Quick APN:</span>
+                {SIM_APN_PRESETS.map((preset) => (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    onClick={() => setSetupApn(preset.apn)}
+                    className={`px-2 py-0.5 rounded-full border text-[10.5px] transition-colors ${
+                      setupApn === preset.apn
+                        ? "bg-primary text-primary-foreground border-primary font-semibold"
+                        : "bg-card text-muted-foreground border-border hover:text-foreground"
+                    }`}
+                  >
+                    {preset.label} ({preset.apn})
+                  </button>
+                ))}
+              </div>
+              <div className="flex items-center gap-1.5">
+                <span className="text-[11px] text-muted-foreground">SMS Password:</span>
+                <Input
+                  value={setupSmsPwd}
+                  onChange={(e) => setSetupSmsPwd(e.target.value)}
+                  placeholder={activeHardwareProfile.defaultSmsPassword || "(blank)"}
+                  className="h-7 w-28 font-mono text-[11px] bg-card"
+                />
+              </div>
+            </div>
+
+            {/* Selected Hardware Capabilities Summary */}
             <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4 text-xs">
               <div className="rounded-lg border border-border bg-card p-3">
-                <div className="font-bold text-foreground">Teltonika + TSM232 Iridium</div>
-                <div className="font-mono text-primary text-[11px] mt-0.5">TCP/UDP Port 5027</div>
-                <p className="text-[11px] text-muted-foreground mt-1">
-                  FMC920, FMC130, FMC650 + TSM232 Iridium Satellite fallback. Supports 2-way <code className="font-mono">engineStop</code> &amp; LLS fuel sensors.
-                </p>
+                <div className="text-[10px] uppercase tracking-wider text-muted-foreground">Traccar Endpoint</div>
+                <div className="font-mono font-bold text-primary text-xs mt-0.5">
+                  {setupHost}:{activeHardwareProfile.port} ({activeHardwareProfile.transport})
+                </div>
+                <div className="text-[11px] text-muted-foreground mt-0.5 truncate" title={activeHardwareProfile.models}>
+                  {activeHardwareProfile.models}
+                </div>
               </div>
               <div className="rounded-lg border border-border bg-card p-3">
-                <div className="font-bold text-foreground">Iridium SBD DirectIP</div>
-                <div className="font-mono text-indigo-600 text-[11px] mt-0.5">TCP Port 5128</div>
-                <p className="text-[11px] text-muted-foreground mt-1">
-                  Native Traccar Iridium protocol for pure satellite modems in remote corridors &amp; mining zones.
-                </p>
+                <div className="text-[10px] uppercase tracking-wider text-muted-foreground">Network &amp; Fallback</div>
+                <div className="font-semibold text-foreground mt-0.5">{activeHardwareProfile.networkSupport}</div>
+                <div className="text-[11px] text-muted-foreground mt-0.5">
+                  Voltage: {activeHardwareProfile.voltageRange}
+                </div>
               </div>
               <div className="rounded-lg border border-border bg-card p-3">
-                <div className="font-bold text-foreground">Satellite HTTP / OsmAnd</div>
-                <div className="font-mono text-sky-600 text-[11px] mt-0.5">HTTP Port 5055</div>
-                <p className="text-[11px] text-muted-foreground mt-1">
-                  ORBCOMM OGx, Globalstar HTTP/XML, Skylo 3GPP NTN bridges &amp; mobile telemetry forwarding.
-                </p>
+                <div className="text-[10px] uppercase tracking-wider text-muted-foreground">Dead-Zone Black Box</div>
+                <div className="font-semibold text-foreground mt-0.5">{activeHardwareProfile.offlineBlackBox}</div>
+                <div className="text-[11px] text-emerald-600 dark:text-emerald-400 mt-0.5">
+                  Out-of-order replay guard active
+                </div>
               </div>
               <div className="rounded-lg border border-border bg-card p-3">
-                <div className="font-bold text-foreground">GT06 / Queclink / Coban</div>
-                <div className="font-mono text-emerald-600 text-[11px] mt-0.5">5023 · 5004 · 5011 · 5005</div>
-                <p className="text-[11px] text-muted-foreground mt-1">
-                  Concox/Jimi (5023), Queclink (5004), Suntech (5011), Coban/TK103 (5005) — auto-synced via IMEI.
-                </p>
+                <div className="text-[10px] uppercase tracking-wider text-muted-foreground">2-Way Engine Cut Relay</div>
+                <div className="font-semibold text-foreground mt-0.5">
+                  {activeHardwareProfile.supportsRelayCut
+                    ? "Supported (Traccar engineStop)"
+                    : "Tracking / Telemetry Only"}
+                </div>
+                <div className="text-[11px] text-muted-foreground mt-0.5">
+                  Speed safety guard (&le;10 km/h)
+                </div>
               </div>
+            </div>
+
+            {/* Generated Copyable SMS Commands */}
+            <div className="rounded-lg border border-border bg-card p-3.5 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-foreground">
+                  Installer SMS / Configuration Commands — {activeHardwareProfile.brand}
+                </span>
+                <span className="text-[11px] text-muted-foreground">
+                  Protocol: <code className="font-mono font-semibold text-foreground">{activeHardwareProfile.traccarProtocol}</code>
+                </span>
+              </div>
+              <div className="space-y-2">
+                {generatedSmsSteps.map((step, idx) => (
+                  <div
+                    key={idx}
+                    className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-md border border-border/70 bg-muted/30 px-3 py-2"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="text-[11px] font-semibold text-foreground">{step.label}</div>
+                      <code className="block font-mono text-xs text-primary break-all mt-0.5 select-all">
+                        {step.command}
+                      </code>
+                      {step.note && (
+                        <div className="text-[10.5px] text-muted-foreground mt-0.5">{step.note}</div>
+                      )}
+                    </div>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="h-7 px-2 text-[11px] shrink-0"
+                      onClick={() => {
+                        navigator.clipboard.writeText(step.command);
+                        toast.success("Copied SMS command!");
+                      }}
+                    >
+                      <Copy className="h-3 w-3 mr-1" />
+                      Copy
+                    </Button>
+                  </div>
+                ))}
+              </div>
+              <p className="text-[11px] text-muted-foreground pt-1 border-t border-border/60">
+                <strong>Dead-Zone Note:</strong> {activeHardwareProfile.deadZoneNotes}
+              </p>
             </div>
           </div>
 
@@ -1218,23 +1385,29 @@ export default function GpsDevices() {
                   setRegManufacturer(val);
                   if (val === "Teltonika") setRegModel("FMC920 4G");
                   else if (val === "Concox") setRegModel("GT06 / VG02U");
-                  else if (val === "Jimi IoT") setRegModel("JM-VL03 4G");
-                  else if (val === "Queclink") setRegModel("GV300");
-                  else if (val === "Coban") setRegModel("GPS303G");
-                  else if (val === "Suntech") setRegModel("ST4305");
+                  else if (val === "Jimi IoT") setRegModel("VL103 4G+2G");
+                  else if (val === "SinoTrack") setRegModel("ST-901 4G (H02)");
+                  else if (val === "Ruptela") setRegModel("Pro5 4G+2G");
+                  else if (val === "Queclink") setRegModel("GV350CEU 4G");
+                  else if (val === "Meitrack") setRegModel("T399L 4G");
+                  else if (val === "Coban") setRegModel("GPS403 4G / TK103");
+                  else if (val === "Suntech") setRegModel("ST4310 4G");
+                  else if (val === "Wialon IPS") setRegModel("Generic Wialon IPS");
                 }}>
                   <SelectTrigger className="mt-1">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="Teltonika">Teltonika (Lithuania)</SelectItem>
-                    <SelectItem value="Concox">Concox</SelectItem>
-                    <SelectItem value="Jimi IoT">Jimi IoT</SelectItem>
-                    <SelectItem value="Queclink">Queclink</SelectItem>
-                    <SelectItem value="Coban">Coban</SelectItem>
-                    <SelectItem value="Suntech">Suntech</SelectItem>
-                    <SelectItem value="Meitrack">Meitrack</SelectItem>
-                    <SelectItem value="Astra Telematics">Astra Telematics</SelectItem>
+                    <SelectItem value="Teltonika">Teltonika (Port 5027)</SelectItem>
+                    <SelectItem value="Jimi IoT">Jimi IoT / VL103 (Port 5023)</SelectItem>
+                    <SelectItem value="Concox">Concox / GT06 (Port 5023)</SelectItem>
+                    <SelectItem value="SinoTrack">SinoTrack / H02 (Port 5013)</SelectItem>
+                    <SelectItem value="Ruptela">Ruptela (Port 5046)</SelectItem>
+                    <SelectItem value="Queclink">Queclink (Port 5004)</SelectItem>
+                    <SelectItem value="Meitrack">Meitrack (Port 5020)</SelectItem>
+                    <SelectItem value="Suntech">Suntech (Port 5011)</SelectItem>
+                    <SelectItem value="Coban">Coban / TK103 (Port 5005)</SelectItem>
+                    <SelectItem value="Wialon IPS">Wialon IPS Generic (Port 5093)</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
@@ -1269,8 +1442,10 @@ export default function GpsDevices() {
                   <SelectContent>
                     <SelectItem value="Vodacom TZ">Vodacom Tanzania</SelectItem>
                     <SelectItem value="Airtel TZ">Airtel Tanzania</SelectItem>
-                    <SelectItem value="Tigo TZ">Tigo Tanzania</SelectItem>
+                    <SelectItem value="Yas / Tigo TZ">Yas / Tigo Tanzania</SelectItem>
                     <SelectItem value="Halotel TZ">Halotel Tanzania</SelectItem>
+                    <SelectItem value="1NCE M2M Roaming">1NCE Multi-Network M2M</SelectItem>
+                    <SelectItem value="ThingsMobile M2M">ThingsMobile Multi-Network M2M</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
