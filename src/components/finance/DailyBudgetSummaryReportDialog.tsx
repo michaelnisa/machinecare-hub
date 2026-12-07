@@ -12,6 +12,7 @@ import html2canvas from "html2canvas";
 import { formatDate } from "@/lib/format";
 import {
   buildDailyBudgetPeriodSummary,
+  buildBudgetPeriodSummaryXlsx,
   computeDailyBudgetSettlement,
   getDailyBudgetReportRange,
   suggestExpenseCode,
@@ -23,21 +24,25 @@ interface DailyBudgetSummaryReportDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   defaultPeriod?: DailyBudgetReportPeriod;
+  referenceDate?: string;
 }
 
 export function DailyBudgetSummaryReportDialog({
   open,
   onOpenChange,
-  defaultPeriod = "monthly",
+  defaultPeriod = "weekly",
+  referenceDate,
 }: DailyBudgetSummaryReportDialogProps) {
   const { organisation } = useAuth();
   const orgId = organisation?.id;
 
   const now = new Date();
-  const currentMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
-  const currentYear = String(now.getFullYear());
+  const initialDate = referenceDate || now.toISOString().slice(0, 10);
+  const currentMonth = initialDate.slice(0, 7);
+  const currentYear = initialDate.slice(0, 4);
 
   const [period, setPeriod] = useState<DailyBudgetReportPeriod>(defaultPeriod);
+  const [weekDate, setWeekDate] = useState<string>(initialDate);
   const [monthValue, setMonthValue] = useState<string>(currentMonth);
   const [yearValue, setYearValue] = useState<string>(currentYear);
   const [loading, setLoading] = useState(false);
@@ -47,12 +52,19 @@ export function DailyBudgetSummaryReportDialog({
   const sheetRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (open) setPeriod(defaultPeriod);
-  }, [open, defaultPeriod]);
+    if (open) {
+      setPeriod(defaultPeriod);
+      if (referenceDate) {
+        setWeekDate(referenceDate);
+        setMonthValue(referenceDate.slice(0, 7));
+        setYearValue(referenceDate.slice(0, 4));
+      }
+    }
+  }, [open, defaultPeriod, referenceDate]);
 
   const range = useMemo(
-    () => getDailyBudgetReportRange(period, { monthValue, yearValue }),
-    [period, monthValue, yearValue]
+    () => getDailyBudgetReportRange(period, { weekDate, monthValue, yearValue }),
+    [period, weekDate, monthValue, yearValue]
   );
 
   // Load all daily budget entries across the selected Month or Year
@@ -126,22 +138,53 @@ export function DailyBudgetSummaryReportDialog({
   }, [open, orgId, range.startDate, range.endDate]);
 
   const summary = useMemo(
-    () => buildDailyBudgetPeriodSummary(entries, { period, monthValue, yearValue }),
-    [entries, period, monthValue, yearValue]
+    () => buildDailyBudgetPeriodSummary(entries, { period, weekDate, monthValue, yearValue }),
+    [entries, period, weekDate, monthValue, yearValue]
   );
 
   const availableYears = useMemo(() => {
-    const y = now.getFullYear();
+    const y = new Date().getFullYear();
     return [String(y), String(y - 1), String(y - 2)];
-  }, [now]);
+  }, []);
 
   const handleShiftPeriod = (delta: -1 | 0) => {
     const d = new Date();
-    if (period === "monthly") {
+    if (period === "weekly") {
+      if (delta === -1) d.setDate(d.getDate() - 7);
+      setWeekDate(d.toISOString().slice(0, 10));
+    } else if (period === "monthly") {
       if (delta === -1) d.setMonth(d.getMonth() - 1);
       setMonthValue(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`);
     } else {
       setYearValue(String(d.getFullYear() + delta));
+    }
+  };
+
+  const handleExportExcel = () => {
+    if (summary.entries.length === 0) {
+      toast.info("No daily budget records in this period to download as Excel.");
+      return;
+    }
+    try {
+      const xlsxBytes = buildBudgetPeriodSummaryXlsx(
+        summary,
+        organisation?.name || "LOGISTIXWARE"
+      );
+      const blob = new Blob([new Uint8Array(xlsxBytes)], {
+        type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `Budget_Summary_${summary.fileSlug}.xlsx`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(url);
+      toast.success(`Downloaded Budget_Summary_${summary.fileSlug}.xlsx`);
+    } catch (err) {
+      console.error("Budget summary Excel export failed:", err);
+      toast.error("Could not export Excel summary.");
     }
   };
 
@@ -262,15 +305,23 @@ export function DailyBudgetSummaryReportDialog({
             <div>
               <DialogTitle className="flex items-center gap-2 text-lg">
                 <BarChart3 className="h-5 w-5 text-primary" />
-                Daily Budget Report (Monthly &amp; Yearly Totals)
+                Budget Spend Report (Weekly, Monthly &amp; Yearly Totals)
               </DialogTitle>
               <DialogDescription className="text-xs">
-                Automatically rolls up your Daily Budget entries into Monthly or Annual totals in Tsh and USD.
+                Automatically rolls up your Daily Budget entries into Weekly, Monthly, and Annual totals in Tsh and USD.
               </DialogDescription>
             </div>
             <div className="flex flex-wrap items-center gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={handleExportExcel}
+                className="gap-1.5 text-xs border-emerald-600/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/10"
+              >
+                <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-600" /> Download Excel
+              </Button>
               <Button variant="outline" size="sm" onClick={handleExportCsv} className="gap-1.5 text-xs">
-                <FileSpreadsheet className="h-3.5 w-3.5" /> CSV
+                CSV
               </Button>
               <Button variant="outline" size="sm" onClick={() => window.print()} className="gap-1.5 text-xs">
                 <Printer className="h-3.5 w-3.5" /> Print
@@ -292,7 +343,7 @@ export function DailyBudgetSummaryReportDialog({
         <div className="rounded-xl border border-border bg-muted/30 p-3.5 flex flex-wrap items-end justify-between gap-3 print:hidden">
           <div className="flex flex-wrap items-center gap-3">
             <div className="inline-flex rounded-lg border border-border bg-background p-1">
-              {(["monthly", "yearly"] as DailyBudgetReportPeriod[]).map((p) => (
+              {(["weekly", "monthly", "yearly"] as DailyBudgetReportPeriod[]).map((p) => (
                 <button
                   key={p}
                   type="button"
@@ -303,7 +354,7 @@ export function DailyBudgetSummaryReportDialog({
                       : "text-muted-foreground hover:text-foreground"
                   }`}
                 >
-                  {p === "monthly" ? "Monthly Total" : "Yearly Total"}
+                  {p === "weekly" ? "Weekly Total" : p === "monthly" ? "Monthly Total" : "Yearly Total"}
                 </button>
               ))}
             </div>
@@ -311,9 +362,16 @@ export function DailyBudgetSummaryReportDialog({
             <div className="space-y-1">
               <Label className="text-[11px] font-semibold flex items-center gap-1">
                 <Calendar className="h-3 w-3 text-primary" />
-                {period === "monthly" ? "Select Month" : "Select Year"}
+                {period === "weekly" ? "Any Date in Week" : period === "monthly" ? "Select Month" : "Select Year"}
               </Label>
-              {period === "monthly" ? (
+              {period === "weekly" ? (
+                <Input
+                  type="date"
+                  value={weekDate}
+                  onChange={(e) => setWeekDate(e.target.value)}
+                  className="h-8 text-xs bg-background w-40"
+                />
+              ) : period === "monthly" ? (
                 <Input
                   type="month"
                   value={monthValue}
@@ -336,10 +394,10 @@ export function DailyBudgetSummaryReportDialog({
 
           <div className="flex items-center gap-1.5">
             <Button type="button" size="sm" variant="outline" className="h-8 text-xs" onClick={() => handleShiftPeriod(0)}>
-              {period === "monthly" ? "This Month" : "This Year"}
+              {period === "weekly" ? "This Week" : period === "monthly" ? "This Month" : "This Year"}
             </Button>
             <Button type="button" size="sm" variant="outline" className="h-8 text-xs" onClick={() => handleShiftPeriod(-1)}>
-              {period === "monthly" ? "Last Month" : "Last Year"}
+              {period === "weekly" ? "Last Week" : period === "monthly" ? "Last Month" : "Last Year"}
             </Button>
           </div>
         </div>
@@ -362,7 +420,12 @@ export function DailyBudgetSummaryReportDialog({
                   {organisation?.name || "LOGISTIXWARE LOGISTICS"}
                 </h2>
                 <p className="text-xs font-bold uppercase tracking-wider text-blue-700 mt-0.5">
-                  {period === "monthly" ? "MONTHLY TOTAL BUDGET REPORT" : "ANNUAL (YEARLY) TOTAL BUDGET REPORT"} — COMPILED FROM DAILY BUDGETS
+                  {period === "weekly"
+                    ? "WEEKLY TOTAL BUDGET REPORT (MON – SUN)"
+                    : period === "monthly"
+                    ? "MONTHLY TOTAL BUDGET REPORT"
+                    : "ANNUAL (YEARLY) TOTAL BUDGET REPORT"}{" "}
+                  — COMPILED FROM DAILY BUDGETS
                 </p>
               </div>
               <div className="text-right">
@@ -424,15 +487,22 @@ export function DailyBudgetSummaryReportDialog({
               </div>
             ) : (
               <>
-                {/* 1. Time Breakdown (By Day for Monthly / By Month for Yearly) */}
+                {/* 1. Time Breakdown (7 Days for Weekly / Days for Monthly / Months for Yearly) */}
                 <div>
                   <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">
-                    1. {period === "monthly" ? "Daily Totals Breakdown" : "Monthly Totals Breakdown (Jan – Dec)"}
+                    1.{" "}
+                    {period === "weekly"
+                      ? "Daily Budgets Forming This Week (Mon – Sun)"
+                      : period === "monthly"
+                      ? "Daily Totals Breakdown"
+                      : "Monthly Totals Breakdown (Jan – Dec)"}
                   </h3>
                   <table className="w-full text-[11px] border border-slate-300 border-collapse">
                     <thead className="bg-slate-900 text-white text-[10px] uppercase">
                       <tr>
-                        <th className="p-2 text-left border border-slate-700">{period === "monthly" ? "Budget Date" : "Month"}</th>
+                        <th className="p-2 text-left border border-slate-700">
+                          {period === "yearly" ? "Month" : "Daily Budget Date"}
+                        </th>
                         <th className="p-2 text-right border border-slate-700">Items</th>
                         <th className="p-2 text-right border border-slate-700">Amount (Tsh)</th>
                         <th className="p-2 text-right border border-slate-700">Paid (Tsh)</th>
@@ -473,6 +543,43 @@ export function DailyBudgetSummaryReportDialog({
                   </table>
                 </div>
 
+                {/* Weekly Rollup inside Monthly report */}
+                {period === "monthly" && summary.byWeekBucket && summary.byWeekBucket.length > 0 && (
+                  <div>
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">
+                      Weekly Rollup Within {summary.periodLabel}
+                    </h3>
+                    <table className="w-full text-[11px] border border-slate-300 border-collapse">
+                      <thead className="bg-slate-100 text-[10px] uppercase text-slate-700">
+                        <tr>
+                          <th className="p-2 text-left border border-slate-300">Week</th>
+                          <th className="p-2 text-right border border-slate-300">Items</th>
+                          <th className="p-2 text-right border border-slate-300">Amount (Tsh)</th>
+                          <th className="p-2 text-right border border-slate-300">Paid (Tsh)</th>
+                          <th className="p-2 text-right border border-slate-300">Balance (Tsh)</th>
+                          <th className="p-2 text-right border border-slate-300">Amount (USD)</th>
+                          <th className="p-2 text-right border border-slate-300">Paid (USD)</th>
+                          <th className="p-2 text-right border border-slate-300">Balance (USD)</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-200">
+                        {summary.byWeekBucket.map((w) => (
+                          <tr key={w.key}>
+                            <td className="p-2 font-semibold border border-slate-200">{w.label}</td>
+                            <td className="p-2 text-right font-mono border border-slate-200">{w.count}</td>
+                            <td className="p-2 text-right font-mono border border-slate-200">{w.amountTzs.toLocaleString()}</td>
+                            <td className="p-2 text-right font-mono border border-slate-200">{w.paidTzs.toLocaleString()}</td>
+                            <td className="p-2 text-right font-mono font-bold border border-slate-200">{w.balanceTzs.toLocaleString()}</td>
+                            <td className="p-2 text-right font-mono border border-slate-200">${w.amountUsd.toFixed(2)}</td>
+                            <td className="p-2 text-right font-mono border border-slate-200">${w.paidUsd.toFixed(2)}</td>
+                            <td className="p-2 text-right font-mono font-bold border border-slate-200">${w.balanceUsd.toFixed(2)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+
                 {/* 2. Expenses Code Summary */}
                 <div>
                   <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">
@@ -508,8 +615,8 @@ export function DailyBudgetSummaryReportDialog({
                   </table>
                 </div>
 
-                {/* 3. Itemized Daily Register (shown on Monthly reports) */}
-                {period === "monthly" && (
+                {/* 3. Itemized Daily Register (shown on Weekly & Monthly reports) */}
+                {(period === "weekly" || period === "monthly") && (
                   <div>
                     <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">
                       3. Itemized Daily Budget Lines ({summary.entries.length} entries)

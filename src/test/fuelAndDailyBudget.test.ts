@@ -5,6 +5,9 @@ import {
   suggestExpenseCode,
   computeDailyBudgetSettlement,
   buildDailyBudgetPeriodSummary,
+  getDailyBudgetReportRange,
+  computeBudgetRollupOverview,
+  buildBudgetPeriodSummaryXlsx,
   parseBudgetMoneyValue,
   parseBudgetImportGrid,
   buildBudgetLedgerXlsx,
@@ -332,6 +335,53 @@ describe("Daily Budget Expenses Codes & Dual-Currency Settlement", () => {
     const tplBytes = buildBudgetImportTemplateXlsx("2026-12-07");
     const tplParsed = parseBudgetImportGrid(parseXlsxGrid(tplBytes), "2026-12-07");
     expect(tplParsed.items.length).toBe(2);
+  });
+
+  it("rolls up Daily Budgets into Weekly (Mon-Sun), Monthly (with week buckets), and Yearly totals", () => {
+    // 2026-12-07 is Monday; 2026-12-13 is Sunday
+    const wkRange = getDailyBudgetReportRange("weekly", { weekDate: "2026-12-09" });
+    expect(wkRange.startDate).toBe("2026-12-07");
+    expect(wkRange.endDate).toBe("2026-12-13");
+
+    const rows = [
+      // Selected day (Tue Dec 08)
+      { id: "d1", budget_date: "2026-12-08", description: "Fuel Day 2", expenses_code: "EXP-FUEL", amount_tzs: 500000, paid_tzs: 500000, amount_usd: 100, paid_usd: 100 },
+      // Same week (Thu Dec 10)
+      { id: "d2", budget_date: "2026-12-10", description: "Posho Day 4", expenses_code: "EXP-POSHO", amount_tzs: 300000, paid_tzs: 300000, amount_usd: 50, paid_usd: 0 },
+      // Earlier week in same month (Wed Dec 02)
+      { id: "d3", budget_date: "2026-12-02", description: "Tyres Week 1", expenses_code: "EXP-TYRE", amount_tzs: 1200000, paid_tzs: 600000, amount_usd: 0, paid_usd: 0 },
+      // Earlier month in same year (May 14)
+      { id: "d4", budget_date: "2026-05-14", description: "Border May", expenses_code: "EXP-BORDER", amount_tzs: 0, paid_tzs: 0, amount_usd: 400, paid_usd: 400 },
+    ];
+
+    const overview = computeBudgetRollupOverview(rows, "2026-12-08");
+    // Daily = Dec 08 only
+    expect(overview.daily.amountTzs).toBe(500000);
+    expect(overview.daily.amountUsd).toBe(100);
+    expect(overview.daily.entryCount).toBe(1);
+    // Weekly = Dec 07..Dec 13 (d1 + d2)
+    expect(overview.weekly.amountTzs).toBe(800000);
+    expect(overview.weekly.amountUsd).toBe(150);
+    expect(overview.weekly.activeDaysCount).toBe(2);
+    // Monthly = Dec 01..Dec 31 (d1 + d2 + d3)
+    expect(overview.monthly.amountTzs).toBe(2000000);
+    expect(overview.monthly.amountUsd).toBe(150);
+    expect(overview.monthly.activeDaysCount).toBe(3);
+    // Yearly = Jan 01..Dec 31 (d1 + d2 + d3 + d4)
+    expect(overview.yearly.amountTzs).toBe(2000000);
+    expect(overview.yearly.amountUsd).toBe(550);
+    expect(overview.yearly.activeDaysCount).toBe(4);
+
+    // Weekly summary pre-seeds all 7 days (Mon..Sun) and exports valid .xlsx
+    const weeklySummary = buildDailyBudgetPeriodSummary(rows, { period: "weekly", weekDate: "2026-12-08" });
+    expect(weeklySummary.byTimeBucket.length).toBe(7);
+    expect(weeklySummary.totals.amountTzs).toBe(800000);
+    const weeklyXlsx = buildBudgetPeriodSummaryXlsx(weeklySummary, "LOGISTIXWARE");
+    expect(weeklyXlsx.byteLength).toBeGreaterThan(500);
+
+    // Monthly summary includes week-by-week rollup buckets
+    const monthlySummary = buildDailyBudgetPeriodSummary(rows, { period: "monthly", monthValue: "2026-12" });
+    expect(monthlySummary.byWeekBucket?.length).toBe(2);
   });
 });
 

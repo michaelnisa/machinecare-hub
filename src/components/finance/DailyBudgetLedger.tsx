@@ -199,12 +199,23 @@ const DEFAULT_SAMPLE_ENTRIES: Omit<DailyBudgetEntry, "id">[] = [
 interface DailyBudgetLedgerProps {
   selectedDate?: string;
   onDateChange?: (date: string) => void;
+  onEntriesChanged?: () => void;
   className?: string;
+}
+
+function isLocalBudgetId(id: string): boolean {
+  return (
+    id.startsWith("sample-") ||
+    id.startsWith("local-") ||
+    id.startsWith("corridor-") ||
+    id.startsWith("excel-")
+  );
 }
 
 export function DailyBudgetLedger({
   selectedDate: propDate,
   onDateChange,
+  onEntriesChanged,
   className,
 }: DailyBudgetLedgerProps) {
   const { organisation, profile } = useAuth();
@@ -273,9 +284,11 @@ export function DailyBudgetLedger({
   const pdfSheetRef = useRef<HTMLDivElement>(null);
   const excelInputRef = useRef<HTMLInputElement>(null);
 
-  // Excel Bulk Import Modal State
+  // Excel Bulk Import Modal State (Daily Budget -> rolls up to Week / Month / Year)
   const [importModalOpen, setImportModalOpen] = useState(false);
   const [importFileName, setImportFileName] = useState("");
+  const [importTargetDate, setImportTargetDate] = useState<string>(date);
+  const [importUseRowDates, setImportUseRowDates] = useState<boolean>(true);
   const [importPreviewRows, setImportPreviewRows] = useState<ImportedBudgetLine[]>([]);
   const [importSkippedCount, setImportSkippedCount] = useState(0);
   const [importParsing, setImportParsing] = useState(false);
@@ -620,9 +633,10 @@ export function DailyBudgetLedger({
       const updatedList = [...entries, newEntry];
       setEntries(updatedList);
       localStorage.setItem(storageKey, JSON.stringify(updatedList));
-      toast.success("Budget entry added successfully");
+      toast.success("Daily budget entry added — Weekly, Monthly & Yearly totals updated");
     }
 
+    onEntriesChanged?.();
     setModalOpen(false);
     resetForm();
   };
@@ -644,9 +658,9 @@ export function DailyBudgetLedger({
     setEntries(updatedList);
     localStorage.setItem(storageKey, JSON.stringify(updatedList));
 
-    if (orgId && !entry.id.startsWith("sample-") && !entry.id.startsWith("local-") && !entry.id.startsWith("corridor-")) {
+    if (orgId && !isLocalBudgetId(entry.id)) {
       try {
-        await supabase
+        const { error } = await supabase
           .from("finance_daily_budget_entries" as any)
           .update({
             paid_tzs: entry.amount_tzs,
@@ -656,10 +670,12 @@ export function DailyBudgetLedger({
             updated_at: new Date().toISOString(),
           })
           .eq("id", entry.id);
+        if (error) console.warn("Could not sync Mark Paid to Supabase:", error.message);
       } catch (err) {
         console.warn("Could not sync Mark Paid to Supabase:", err);
       }
     }
+    onEntriesChanged?.();
     toast.success(`Marked "${entry.description}" as Paid`);
   };
 
@@ -672,16 +688,18 @@ export function DailyBudgetLedger({
     setEntries(updatedList);
     localStorage.setItem(storageKey, JSON.stringify(updatedList));
 
-    if (orgId && !id.startsWith("sample-") && !id.startsWith("local-")) {
+    if (orgId && !isLocalBudgetId(id)) {
       try {
-        await supabase
+        const { error } = await supabase
           .from("finance_daily_budget_entries" as any)
           .delete()
           .eq("id", id);
+        if (error) console.warn("Could not delete from Supabase:", error.message);
       } catch (err) {
         console.warn("Could not delete from Supabase:", err);
       }
     }
+    onEntriesChanged?.();
     toast.success("Entry removed");
   };
 
@@ -821,6 +839,7 @@ export function DailyBudgetLedger({
     const updated = [...entries, ...newItems];
     setEntries(updated);
     localStorage.setItem(storageKey, JSON.stringify(updated));
+    onEntriesChanged?.();
     toast.success(`Inserted ${newItems.length} corridor budget items for ${corridor.name}`);
     setCorridorModalOpen(false);
   };
@@ -918,7 +937,7 @@ export function DailyBudgetLedger({
     }
   };
 
-  // Parse uploaded Excel (.xlsx / .xls / .csv) file into preview rows
+  // Parse uploaded Excel (.xlsx / .xls / .csv) file into Daily Budget preview rows
   const handleExcelFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -926,16 +945,23 @@ export function DailyBudgetLedger({
     setImportFileName(file.name);
     try {
       const grid = await parseSpreadsheetGrid(file);
-      const parsed = parseBudgetImportGrid(grid, date, profile?.full_name || "Fleet Operations");
+      const parsed = parseBudgetImportGrid(
+        grid,
+        importTargetDate || date,
+        profile?.full_name || "Fleet Operations"
+      );
       if (parsed.items.length === 0) {
-        toast.error("No valid budget rows found. Ensure the sheet has a DESCRIPTION column and Tsh/USD amounts.");
+        toast.error("No valid Daily Budget rows found. Ensure the sheet has a DESCRIPTION column and Tsh/USD amounts.");
         setImportPreviewRows([]);
         setImportSkippedCount(parsed.skippedCount);
         return;
       }
       setImportPreviewRows(parsed.items);
       setImportSkippedCount(parsed.skippedCount);
-      toast.success(`Parsed ${parsed.items.length} budget line(s) from ${file.name}`);
+      const distinctDates = Array.from(new Set(parsed.items.map((i) => i.budget_date)));
+      toast.success(
+        `Parsed ${parsed.items.length} Daily Budget line(s) across ${distinctDates.length} day(s) from ${file.name}`
+      );
     } catch (err: any) {
       console.error("Excel parse error:", err);
       toast.error(err?.message || "Could not read Excel file. Please use .xlsx, .xls, or .csv format.");
@@ -946,16 +972,17 @@ export function DailyBudgetLedger({
     }
   };
 
-  // Confirm & persist all imported Excel lines to Supabase + Live Ledger
+  // Confirm & persist all imported Daily Budget lines to Supabase + Live Ledger + Weekly/Monthly/Yearly rollup
   const handleConfirmExcelImport = async () => {
     if (importPreviewRows.length === 0) {
-      toast.error("No parsed rows to import.");
+      toast.error("No parsed Daily Budget rows to import.");
       return;
     }
     setImportSaving(true);
-    const storageKey = `mc_daily_budget_${orgId || "default"}_${date}`;
+    const fallbackDate = importTargetDate || date;
     try {
       const newEntries: DailyBudgetEntry[] = importPreviewRows.map((row, idx) => {
+        const effectiveDate = importUseRowDates && row.budget_date ? row.budget_date : fallbackDate;
         const matchedVeh = vehicles.find(
           (v) =>
             row.truck_no &&
@@ -966,7 +993,7 @@ export function DailyBudgetLedger({
         return {
           id: `excel-${Date.now()}-${idx}`,
           organisation_id: orgId,
-          budget_date: date,
+          budget_date: effectiveDate,
           description: row.description,
           expenses_code: row.expenses_code,
           requested_by: row.requested_by,
@@ -983,7 +1010,7 @@ export function DailyBudgetLedger({
           received_by: row.received_by || "--",
           payment_method: "cash",
           voucher_no: "",
-          notes: row.notes || `Imported from Excel (${importFileName})`,
+          notes: row.notes || `Daily Budget imported from Excel (${importFileName})`,
           created_at: new Date().toISOString(),
         };
       });
@@ -991,7 +1018,7 @@ export function DailyBudgetLedger({
       if (orgId) {
         const payload = newEntries.map((n) => ({
           organisation_id: orgId,
-          budget_date: date,
+          budget_date: n.budget_date,
           description: n.description,
           expenses_code: n.expenses_code,
           requested_by: n.requested_by,
@@ -1018,21 +1045,50 @@ export function DailyBudgetLedger({
             newEntries[i].id = dbRow.id;
           });
         } else if (insertErr) {
-          console.warn("Could not batch insert Excel rows to Supabase:", insertErr.message);
+          console.warn("Could not batch insert Daily Budget Excel rows to Supabase:", insertErr.message);
         }
       }
 
-      const updated = [...entries, ...newEntries];
-      setEntries(updated);
-      localStorage.setItem(storageKey, JSON.stringify(updated));
+      // Persist per-date into localStorage cache so multi-day Excel imports reflect across every date
+      const groupedByDate = new Map<string, DailyBudgetEntry[]>();
+      for (const item of newEntries) {
+        if (!groupedByDate.has(item.budget_date)) groupedByDate.set(item.budget_date, []);
+        groupedByDate.get(item.budget_date)!.push(item);
+      }
+
+      for (const [dayKey, dayRows] of groupedByDate.entries()) {
+        const dayStorageKey = `mc_daily_budget_${orgId || "default"}_${dayKey}`;
+        if (dayKey === date) {
+          const updated = [...entries, ...dayRows];
+          setEntries(updated);
+          localStorage.setItem(dayStorageKey, JSON.stringify(updated));
+        } else {
+          try {
+            const existingRaw = localStorage.getItem(dayStorageKey);
+            const existingArr = existingRaw ? JSON.parse(existingRaw) : [];
+            const merged = [...(Array.isArray(existingArr) ? existingArr : []), ...dayRows];
+            localStorage.setItem(dayStorageKey, JSON.stringify(merged));
+          } catch {
+            localStorage.setItem(dayStorageKey, JSON.stringify(dayRows));
+          }
+        }
+      }
+
+      const importedDates = Array.from(groupedByDate.keys()).sort();
+      // If none of the imported rows matched the currently viewed date, switch to the latest imported Daily Budget date
+      if (!groupedByDate.has(date) && importedDates.length > 0) {
+        handleDateSelect(importedDates[importedDates.length - 1]);
+      }
+
+      onEntriesChanged?.();
       toast.success(
-        `Imported ${newEntries.length} budget line(s)! They are now live in the table and included in Download Excel.`
+        `Imported ${newEntries.length} Daily Budget line(s) across ${importedDates.length} day(s) — Weekly, Monthly & Yearly spend totals updated!`
       );
       setImportPreviewRows([]);
       setImportFileName("");
       setImportModalOpen(false);
     } catch (err: any) {
-      toast.error(err?.message || "Failed to save imported budget lines");
+      toast.error(err?.message || "Failed to save imported Daily Budget lines");
     } finally {
       setImportSaving(false);
     }
@@ -1215,16 +1271,18 @@ export function DailyBudgetLedger({
             variant="outline"
             size="sm"
             onClick={() => {
+              setImportTargetDate(date);
+              setImportUseRowDates(true);
               setImportPreviewRows([]);
               setImportFileName("");
               setImportSkippedCount(0);
               setImportModalOpen(true);
             }}
             className="h-8 text-xs font-semibold gap-1.5 border-blue-600/40 text-blue-700 dark:text-blue-300 hover:bg-blue-500/10"
-            title="Bulk import multiple Budget Request Details lines from Excel (.xlsx, .xls, .csv)"
+            title="Import Daily Budget lines from Excel (.xlsx, .xls, .csv) — automatically rolls up into Weekly, Monthly & Yearly totals"
           >
             <Upload className="h-3.5 w-3.5 text-blue-600" />
-            Import Excel
+            Import Daily Budget (Excel)
           </Button>
 
           <Button
@@ -2438,26 +2496,58 @@ export function DailyBudgetLedger({
         </DialogContent>
       </Dialog>
 
-      {/* Excel Bulk Import Modal for Budget Request Details */}
+      {/* Excel Bulk Import Modal for Daily Budget (rolls up to Week -> Month -> Year) */}
       <Dialog open={importModalOpen} onOpenChange={setImportModalOpen}>
         <DialogContent className="max-w-4xl max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
               <FileSpreadsheet className="h-5 w-5 text-emerald-600" />
-              Import Budget Request Details from Excel (.xlsx / .xls / .csv)
+              Import Daily Budget from Excel (.xlsx / .xls / .csv)
             </DialogTitle>
             <DialogDescription>
-              Upload an Excel spreadsheet to add multiple budget lines at once without entering them one by one. All imported and manually added lines automatically appear in <strong>Download Excel</strong>.
+              Every imported row is recorded as a <strong>Daily Budget</strong> entry and automatically rolls up into <strong>Weekly → Monthly → Yearly</strong> spend totals, as well as <strong>Download Excel</strong>.
             </DialogDescription>
           </DialogHeader>
 
           <div className="space-y-4 py-2">
+            {/* Daily Budget Date & Rollup Notice */}
+            <div className="rounded-xl border border-blue-500/30 bg-blue-500/[0.05] p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="space-y-1 text-xs">
+                <div className="font-bold text-foreground flex items-center gap-1.5">
+                  <Badge className="bg-blue-600 text-white text-[10px] font-bold uppercase">Daily Budget</Badge>
+                  <span>Auto-Rollup: Daily → Weekly → Monthly → Yearly Spend</span>
+                </div>
+                <p className="text-[11px] text-muted-foreground">
+                  Set the Daily Budget date below (used when the Excel file has no <code className="font-mono">DATE</code> column, or override all rows to one day).
+                </p>
+                <label className="inline-flex items-center gap-2 pt-1 cursor-pointer text-[11px] font-medium text-foreground">
+                  <input
+                    type="checkbox"
+                    checked={importUseRowDates}
+                    onChange={(e) => setImportUseRowDates(e.target.checked)}
+                    className="h-3.5 w-3.5 rounded border-border"
+                  />
+                  Use each row&apos;s <code className="font-mono">DATE</code> column when present (supports importing multiple Daily Budgets at once)
+                </label>
+              </div>
+
+              <div className="shrink-0 space-y-1">
+                <Label className="text-[11px] font-bold uppercase text-muted-foreground">Daily Budget Date</Label>
+                <Input
+                  type="date"
+                  value={importTargetDate}
+                  onChange={(e) => setImportTargetDate(e.target.value)}
+                  className="h-8 w-40 text-xs font-mono bg-card"
+                />
+              </div>
+            </div>
+
             {/* Step 1: Download Template & Upload Zone */}
             <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 rounded-xl border border-emerald-500/30 bg-emerald-500/[0.04] p-3.5">
               <div className="text-xs space-y-0.5">
-                <div className="font-bold text-foreground">Need the exact Budget Request Details Excel format?</div>
+                <div className="font-bold text-foreground">Need the exact Daily Budget Request Details Excel format?</div>
                 <p className="text-muted-foreground">
-                  Download the template with <code className="font-mono">DESCRIPTION</code>, <code className="font-mono">EXPENSES CODE</code>, <code className="font-mono">REQUESTED BY</code>, <code className="font-mono">AMOUNT (TSH)</code>, <code className="font-mono">AMOUNT (USD)</code>, and <code className="font-mono">RECEIVED BY</code> columns — or re-upload any sheet downloaded from this page.
+                  Download the template with <code className="font-mono">DESCRIPTION</code>, <code className="font-mono">EXPENSES CODE</code>, <code className="font-mono">REQUESTED BY</code>, <code className="font-mono">AMOUNT (TSH)</code>, <code className="font-mono">AMOUNT (USD)</code>, <code className="font-mono">RECEIVED BY</code>, and <code className="font-mono">DATE</code> columns.
                 </p>
               </div>
               <Button
@@ -2486,7 +2576,7 @@ export function DailyBudgetLedger({
               </div>
               <div>
                 <p className="text-xs font-semibold text-foreground">
-                  {importFileName ? `Selected file: ${importFileName}` : "Choose an Excel (.xlsx, .xls) or CSV file"}
+                  {importFileName ? `Selected file: ${importFileName}` : "Choose a Daily Budget Excel (.xlsx, .xls) or CSV file"}
                 </p>
                 <p className="text-[11px] text-muted-foreground mt-0.5">
                   Balances (Tsh &amp; USD), expense codes, and categories are calculated automatically; summary TOTAL rows are safely skipped.
@@ -2505,14 +2595,19 @@ export function DailyBudgetLedger({
               </Button>
             </div>
 
-            {/* Step 2: Live Preview of Parsed Budget Lines */}
+            {/* Step 2: Live Preview of Parsed Daily Budget Lines */}
             {importPreviewRows.length > 0 && (
               <div className="space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2 flex-wrap">
                     <Badge className="bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 font-semibold">
-                      {importPreviewRows.length} line(s) ready to import for {date}
+                      {importPreviewRows.length} Daily Budget line(s) ready
                     </Badge>
+                    <span className="text-[11px] font-mono text-muted-foreground">
+                      {importUseRowDates
+                        ? `Dates: ${Array.from(new Set(importPreviewRows.map((r) => r.budget_date || importTargetDate))).sort().join(", ")}`
+                        : `Daily Date: ${importTargetDate}`}
+                    </span>
                     {importSkippedCount > 0 && (
                       <span className="text-[11px] text-muted-foreground">
                         ({importSkippedCount} blank/total row(s) skipped)
@@ -2535,6 +2630,7 @@ export function DailyBudgetLedger({
                   <table className="w-full text-[11px] text-left border-collapse">
                     <thead className="sticky top-0 bg-muted border-b border-border text-[10px] uppercase text-muted-foreground">
                       <tr>
+                        <th className="py-2 px-2">Daily Date</th>
                         <th className="py-2 px-2.5">Description</th>
                         <th className="py-2 px-2">Code</th>
                         <th className="py-2 px-2">Requested By</th>
@@ -2550,6 +2646,9 @@ export function DailyBudgetLedger({
                     <tbody className="divide-y divide-border bg-card">
                       {importPreviewRows.map((r, idx) => (
                         <tr key={idx} className="hover:bg-muted/20">
+                          <td className="py-1.5 px-2 font-mono whitespace-nowrap text-muted-foreground">
+                            {importUseRowDates ? r.budget_date || importTargetDate : importTargetDate}
+                          </td>
                           <td className="py-1.5 px-2.5 font-semibold text-foreground">{r.description}</td>
                           <td className="py-1.5 px-2 font-mono">{r.expenses_code}</td>
                           <td className="py-1.5 px-2">{r.requested_by}</td>
@@ -2610,8 +2709,8 @@ export function DailyBudgetLedger({
                 <CheckCircle className="h-3.5 w-3.5" />
               )}
               {importSaving
-                ? "Importing..."
-                : `Import ${importPreviewRows.length} Budget Line(s)`}
+                ? "Importing Daily Budget..."
+                : `Import ${importPreviewRows.length} Daily Budget Line(s)`}
             </Button>
           </DialogFooter>
         </DialogContent>

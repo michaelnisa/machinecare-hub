@@ -98,7 +98,7 @@ export function computeDailyBudgetSettlement(input: {
   };
 }
 
-export type DailyBudgetReportPeriod = "monthly" | "yearly";
+export type DailyBudgetReportPeriod = "weekly" | "monthly" | "yearly";
 
 export interface DailyBudgetEntryLike {
   id: string;
@@ -147,7 +147,8 @@ export interface DailyBudgetPeriodSummary {
     paidUsd: number;
     balanceUsd: number;
   };
-  byTimeBucket: BudgetTotalsBucket[]; // Days for monthly, Months (Jan-Dec) for yearly
+  byTimeBucket: BudgetTotalsBucket[]; // 7 Days (Mon-Sun) for weekly, Days for monthly, Months (Jan-Dec) for yearly
+  byWeekBucket?: BudgetTotalsBucket[]; // Week 1..5 rollup inside monthly reports
   byExpenseCode: BudgetTotalsBucket[];
   entries: DailyBudgetEntryLike[];
 }
@@ -157,15 +158,53 @@ const REPORT_MONTH_NAMES = [
   "July", "August", "September", "October", "November", "December",
 ];
 
+const SHORT_MONTH_NAMES = [
+  "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+  "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
+const SHORT_DAY_NAMES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
 function pad2(n: number): string {
   return String(n).padStart(2, "0");
 }
 
+function parseIsoDateUtc(dateStr?: string): Date {
+  const clean = String(dateStr || "").slice(0, 10);
+  const m = clean.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (m) {
+    return new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+  }
+  const now = new Date();
+  return new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()));
+}
+
+function formatShortUtcDate(d: Date): string {
+  return `${SHORT_MONTH_NAMES[d.getUTCMonth()]} ${pad2(d.getUTCDate())}`;
+}
+
 export function getDailyBudgetReportRange(
   period: DailyBudgetReportPeriod,
-  reference: { monthValue?: string; yearValue?: string }
+  reference: { weekDate?: string; monthValue?: string; yearValue?: string }
 ): { startDate: string; endDate: string; periodLabel: string; fileSlug: string } {
   const now = new Date();
+
+  if (period === "weekly") {
+    const dt = parseIsoDateUtc(reference.weekDate);
+    const dow = dt.getUTCDay(); // 0=Sun, 1=Mon..6=Sat
+    const mondayOffset = dow === 0 ? -6 : 1 - dow;
+    const monday = new Date(dt.getTime() + mondayOffset * 86400000);
+    const sunday = new Date(monday.getTime() + 6 * 86400000);
+    const startDate = monday.toISOString().slice(0, 10);
+    const endDate = sunday.toISOString().slice(0, 10);
+    return {
+      startDate,
+      endDate,
+      periodLabel: `Week: ${formatShortUtcDate(monday)} – ${formatShortUtcDate(sunday)}, ${sunday.getUTCFullYear()}`,
+      fileSlug: `weekly_${startDate}_to_${endDate}`,
+    };
+  }
+
   if (period === "monthly") {
     const raw = (reference.monthValue || `${now.getFullYear()}-${pad2(now.getMonth() + 1)}`).slice(0, 7);
     const [yStr, mStr] = raw.split("-");
@@ -190,13 +229,14 @@ export function getDailyBudgetReportRange(
 }
 
 /**
- * Aggregates Daily Budget rows into Monthly (broken down by Day & Expense Code)
- * or Yearly (broken down by Month & Expense Code) summaries in both Tsh and USD.
+ * Aggregates Daily Budget rows into Weekly (Mon–Sun daily totals), Monthly (daily + weekly rollup),
+ * or Yearly (Jan–Dec monthly rollup) summaries in both Tsh and USD.
  */
 export function buildDailyBudgetPeriodSummary(
   allEntries: DailyBudgetEntryLike[],
   options: {
     period: DailyBudgetReportPeriod;
+    weekDate?: string;
     monthValue?: string;
     yearValue?: string;
   }
@@ -223,7 +263,28 @@ export function buildDailyBudgetPeriodSummary(
   let unpaidCount = 0;
 
   const timeMap = new Map<string, BudgetTotalsBucket>();
+  const weekMap = new Map<string, BudgetTotalsBucket>();
   const codeMap = new Map<string, BudgetTotalsBucket>();
+
+  // Pre-seed all 7 days (Mon – Sun) for weekly report so every day's daily budget is visible
+  if (options.period === "weekly") {
+    const startDt = parseIsoDateUtc(range.startDate);
+    for (let i = 0; i < 7; i++) {
+      const d = new Date(startDt.getTime() + i * 86400000);
+      const dKey = d.toISOString().slice(0, 10);
+      timeMap.set(dKey, {
+        key: dKey,
+        label: `${SHORT_DAY_NAMES[d.getUTCDay()]}, ${formatShortUtcDate(d)}`,
+        count: 0,
+        amountTzs: 0,
+        paidTzs: 0,
+        balanceTzs: 0,
+        amountUsd: 0,
+        paidUsd: 0,
+        balanceUsd: 0,
+      });
+    }
+  }
 
   // Pre-seed all 12 months for yearly report so full Jan–Dec table is always neat
   if (options.period === "yearly") {
@@ -258,7 +319,7 @@ export function buildDailyBudgetPeriodSummary(
     else unpaidCount += 1;
 
     const dateStr = String(row.budget_date || "").slice(0, 10);
-    const tKey = options.period === "monthly" ? dateStr : dateStr.slice(0, 7);
+    const tKey = options.period === "yearly" ? dateStr.slice(0, 7) : dateStr;
     if (!timeMap.has(tKey)) {
       timeMap.set(tKey, {
         key: tKey,
@@ -280,6 +341,33 @@ export function buildDailyBudgetPeriodSummary(
     tb.amountUsd = Number((tb.amountUsd + s.amountUsd).toFixed(2));
     tb.paidUsd = Number((tb.paidUsd + s.paidUsd).toFixed(2));
     tb.balanceUsd = Number((tb.balanceUsd + s.balanceUsd).toFixed(2));
+
+    // For Monthly reports, also compute Week 1..5 rollup buckets from Daily Budgets
+    if (options.period === "monthly") {
+      const wkRange = getDailyBudgetReportRange("weekly", { weekDate: dateStr });
+      const wKey = wkRange.startDate;
+      if (!weekMap.has(wKey)) {
+        weekMap.set(wKey, {
+          key: wKey,
+          label: wkRange.periodLabel,
+          count: 0,
+          amountTzs: 0,
+          paidTzs: 0,
+          balanceTzs: 0,
+          amountUsd: 0,
+          paidUsd: 0,
+          balanceUsd: 0,
+        });
+      }
+      const wb = weekMap.get(wKey)!;
+      wb.count += 1;
+      wb.amountTzs += s.amountTzs;
+      wb.paidTzs += s.paidTzs;
+      wb.balanceTzs += s.balanceTzs;
+      wb.amountUsd = Number((wb.amountUsd + s.amountUsd).toFixed(2));
+      wb.paidUsd = Number((wb.paidUsd + s.paidUsd).toFixed(2));
+      wb.balanceUsd = Number((wb.balanceUsd + s.balanceUsd).toFixed(2));
+    }
 
     const code = String(row.expenses_code || "").trim().toUpperCase() || suggestExpenseCode(row.category);
     if (!codeMap.has(code)) {
@@ -307,6 +395,10 @@ export function buildDailyBudgetPeriodSummary(
   }
 
   const byTimeBucket = Array.from(timeMap.values()).sort((a, b) => a.key.localeCompare(b.key));
+  const byWeekBucket =
+    options.period === "monthly"
+      ? Array.from(weekMap.values()).sort((a, b) => a.key.localeCompare(b.key))
+      : undefined;
   const byExpenseCode = Array.from(codeMap.values()).sort(
     (a, b) => b.amountTzs + b.amountUsd * 2600 - (a.amountTzs + a.amountUsd * 2600)
   );
@@ -320,9 +412,254 @@ export function buildDailyBudgetPeriodSummary(
     unpaidCount,
     totals,
     byTimeBucket,
+    byWeekBucket,
     byExpenseCode,
     entries: filtered,
   };
+}
+
+export interface BudgetRollupCardStats {
+  title: string;
+  rangeLabel: string;
+  startDate: string;
+  endDate: string;
+  entryCount: number;
+  activeDaysCount: number;
+  amountTzs: number;
+  paidTzs: number;
+  balanceTzs: number;
+  amountUsd: number;
+  paidUsd: number;
+  balanceUsd: number;
+}
+
+export interface BudgetRollupOverview {
+  daily: BudgetRollupCardStats;
+  weekly: BudgetRollupCardStats;
+  monthly: BudgetRollupCardStats;
+  yearly: BudgetRollupCardStats;
+}
+
+/**
+ * Computes live Daily -> Weekly -> Monthly -> Yearly spend rollups from Daily Budget entries
+ * anchored to the selected date.
+ */
+export function computeBudgetRollupOverview(
+  allYearEntries: DailyBudgetEntryLike[],
+  selectedDate: string
+): BudgetRollupOverview {
+  const safeDate = String(selectedDate || new Date().toISOString().slice(0, 10)).slice(0, 10);
+  const dt = parseIsoDateUtc(safeDate);
+  const monthVal = safeDate.slice(0, 7);
+  const yearVal = safeDate.slice(0, 4);
+
+  const weekSummary = buildDailyBudgetPeriodSummary(allYearEntries, {
+    period: "weekly",
+    weekDate: safeDate,
+  });
+  const monthSummary = buildDailyBudgetPeriodSummary(allYearEntries, {
+    period: "monthly",
+    monthValue: monthVal,
+  });
+  const yearSummary = buildDailyBudgetPeriodSummary(allYearEntries, {
+    period: "yearly",
+    yearValue: yearVal,
+  });
+
+  // Daily stats for exact selectedDate
+  const dayRows = (allYearEntries || []).filter(
+    (e) => String(e.budget_date || "").slice(0, 10) === safeDate
+  );
+  let dAmtTzs = 0, dPaidTzs = 0, dBalTzs = 0;
+  let dAmtUsd = 0, dPaidUsd = 0, dBalUsd = 0;
+  for (const r of dayRows) {
+    const s = computeDailyBudgetSettlement(r);
+    dAmtTzs += s.amountTzs;
+    dPaidTzs += s.paidTzs;
+    dBalTzs += s.balanceTzs;
+    dAmtUsd = Number((dAmtUsd + s.amountUsd).toFixed(2));
+    dPaidUsd = Number((dPaidUsd + s.paidUsd).toFixed(2));
+    dBalUsd = Number((dBalUsd + s.balanceUsd).toFixed(2));
+  }
+
+  const countUniqueDays = (rows: DailyBudgetEntryLike[]) =>
+    new Set(rows.map((r) => String(r.budget_date || "").slice(0, 10)).filter(Boolean)).size;
+
+  return {
+    daily: {
+      title: "Daily Budget",
+      rangeLabel: `${SHORT_DAY_NAMES[dt.getUTCDay()]}, ${formatShortUtcDate(dt)}, ${dt.getUTCFullYear()}`,
+      startDate: safeDate,
+      endDate: safeDate,
+      entryCount: dayRows.length,
+      activeDaysCount: dayRows.length > 0 ? 1 : 0,
+      amountTzs: dAmtTzs,
+      paidTzs: dPaidTzs,
+      balanceTzs: dBalTzs,
+      amountUsd: dAmtUsd,
+      paidUsd: dPaidUsd,
+      balanceUsd: dBalUsd,
+    },
+    weekly: {
+      title: "Weekly Spend",
+      rangeLabel: weekSummary.periodLabel.replace(/^Week:\s*/i, ""),
+      startDate: weekSummary.startDate,
+      endDate: weekSummary.endDate,
+      entryCount: weekSummary.entryCount,
+      activeDaysCount: countUniqueDays(weekSummary.entries),
+      amountTzs: weekSummary.totals.amountTzs,
+      paidTzs: weekSummary.totals.paidTzs,
+      balanceTzs: weekSummary.totals.balanceTzs,
+      amountUsd: weekSummary.totals.amountUsd,
+      paidUsd: weekSummary.totals.paidUsd,
+      balanceUsd: weekSummary.totals.balanceUsd,
+    },
+    monthly: {
+      title: "Monthly Spend",
+      rangeLabel: monthSummary.periodLabel,
+      startDate: monthSummary.startDate,
+      endDate: monthSummary.endDate,
+      entryCount: monthSummary.entryCount,
+      activeDaysCount: countUniqueDays(monthSummary.entries),
+      amountTzs: monthSummary.totals.amountTzs,
+      paidTzs: monthSummary.totals.paidTzs,
+      balanceTzs: monthSummary.totals.balanceTzs,
+      amountUsd: monthSummary.totals.amountUsd,
+      paidUsd: monthSummary.totals.paidUsd,
+      balanceUsd: monthSummary.totals.balanceUsd,
+    },
+    yearly: {
+      title: "Yearly Spend",
+      rangeLabel: `Year ${yearVal} (Jan – Dec)`,
+      startDate: yearSummary.startDate,
+      endDate: yearSummary.endDate,
+      entryCount: yearSummary.entryCount,
+      activeDaysCount: countUniqueDays(yearSummary.entries),
+      amountTzs: yearSummary.totals.amountTzs,
+      paidTzs: yearSummary.totals.paidTzs,
+      balanceTzs: yearSummary.totals.balanceTzs,
+      amountUsd: yearSummary.totals.amountUsd,
+      paidUsd: yearSummary.totals.paidUsd,
+      balanceUsd: yearSummary.totals.balanceUsd,
+    },
+  };
+}
+
+/**
+ * Generates a real Microsoft Excel (.xlsx) report for Weekly, Monthly, or Yearly Budget Rollups
+ * compiled from Daily Budget entries.
+ */
+export function buildBudgetPeriodSummaryXlsx(
+  summary: DailyBudgetPeriodSummary,
+  organisationName?: string
+): Uint8Array {
+  const rows: Array<Array<string | number>> = [];
+  const periodTitle =
+    summary.period === "weekly"
+      ? "WEEKLY BUDGET SPEND REPORT (FROM DAILY BUDGETS)"
+      : summary.period === "monthly"
+      ? "MONTHLY BUDGET SPEND REPORT (FROM DAILY BUDGETS)"
+      : "YEARLY BUDGET SPEND REPORT (FROM DAILY BUDGETS)";
+
+  rows.push([
+    organisationName || "LOGISTIXWARE",
+    periodTitle,
+    summary.periodLabel,
+    `${summary.startDate} to ${summary.endDate}`,
+  ]);
+  rows.push([]);
+
+  // Section 1: Time Breakdown (Days for Weekly/Monthly, Months for Yearly)
+  rows.push([
+    summary.period === "yearly" ? "MONTH" : "DAILY BUDGET DATE",
+    "ITEMS",
+    "AMOUNT (TSH)",
+    "AMOUNT PAID (TSH)",
+    "BALANCE (TSH)",
+    "AMOUNT (USD)",
+    "AMOUNT PAID (USD)",
+    "BALANCE (USD)",
+  ]);
+  for (const b of summary.byTimeBucket) {
+    rows.push([
+      b.label,
+      b.count,
+      b.amountTzs,
+      b.paidTzs,
+      b.balanceTzs,
+      b.amountUsd,
+      b.paidUsd,
+      b.balanceUsd,
+    ]);
+  }
+  rows.push([
+    `GRAND TOTAL (${summary.periodLabel})`,
+    summary.entryCount,
+    summary.totals.amountTzs,
+    summary.totals.paidTzs,
+    summary.totals.balanceTzs,
+    summary.totals.amountUsd,
+    summary.totals.paidUsd,
+    summary.totals.balanceUsd,
+  ]);
+
+  // Section 2: Weekly Rollup inside Monthly report
+  if (summary.byWeekBucket && summary.byWeekBucket.length > 0) {
+    rows.push([]);
+    rows.push([
+      "WEEKLY ROLLUP",
+      "ITEMS",
+      "AMOUNT (TSH)",
+      "AMOUNT PAID (TSH)",
+      "BALANCE (TSH)",
+      "AMOUNT (USD)",
+      "AMOUNT PAID (USD)",
+      "BALANCE (USD)",
+    ]);
+    for (const w of summary.byWeekBucket) {
+      rows.push([
+        w.label,
+        w.count,
+        w.amountTzs,
+        w.paidTzs,
+        w.balanceTzs,
+        w.amountUsd,
+        w.paidUsd,
+        w.balanceUsd,
+      ]);
+    }
+  }
+
+  // Section 3: Expenses Code Summary
+  rows.push([]);
+  rows.push([
+    "EXPENSES CODE",
+    "ITEMS",
+    "AMOUNT (TSH)",
+    "AMOUNT PAID (TSH)",
+    "BALANCE (TSH)",
+    "AMOUNT (USD)",
+    "AMOUNT PAID (USD)",
+    "BALANCE (USD)",
+  ]);
+  for (const c of summary.byExpenseCode) {
+    rows.push([
+      c.label,
+      c.count,
+      c.amountTzs,
+      c.paidTzs,
+      c.balanceTzs,
+      c.amountUsd,
+      c.paidUsd,
+      c.balanceUsd,
+    ]);
+  }
+
+  return createRichXlsxWorkbook({
+    sheetName: `${summary.period.toUpperCase()} Budget Summary`,
+    rows,
+    columnWidths: [34, 10, 18, 18, 18, 15, 15, 15],
+  });
 }
 
 // =============================================================================
