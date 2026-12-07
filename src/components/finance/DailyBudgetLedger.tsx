@@ -464,6 +464,14 @@ export function DailyBudgetLedger({
     loadEntries();
   }, [date, orgId]);
 
+  useEffect(() => {
+    const handleSync = () => {
+      void loadEntries();
+    };
+    window.addEventListener("mc_org_data_synced", handleSync);
+    return () => window.removeEventListener("mc_org_data_synced", handleSync);
+  }, [date, orgId]);
+
   // Save entry (insert or update)
   const handleSaveEntry = async (e: React.FormEvent) => {
     e.preventDefault();

@@ -123,6 +123,58 @@ export async function syncAllOrgDataFromCloud(orgId: string): Promise<boolean> {
       }
     }
 
+    // Honor one-time Finance & Accounts reset epoch published in org_shared_store
+    // so browsers with older Finance localStorage caches purge stale rows once
+    // without touching any non-Finance module data or re-uploading deleted rows.
+    const financeResetPayload = cloudMap.get("finance_module_reset_epoch") as
+      | { version?: string }
+      | string
+      | null
+      | undefined;
+    const financeResetVersion =
+      typeof financeResetPayload === "string"
+        ? financeResetPayload.trim()
+        : typeof financeResetPayload?.version === "string"
+          ? financeResetPayload.version.trim()
+          : "";
+
+    if (financeResetVersion) {
+      const appliedKey = `mc_finance_reset_applied_${orgId}`;
+      let alreadyApplied = false;
+      try {
+        alreadyApplied = localStorage.getItem(appliedKey) === financeResetVersion;
+      } catch {
+        alreadyApplied = false;
+      }
+
+      if (!alreadyApplied) {
+        const financeDailyPrefix = `mc_daily_budget_${orgId}_`;
+        const financeDeductPrefix = `mc_payroll_deductions_${orgId}_`;
+        const keysToRemove: string[] = [];
+        try {
+          for (let i = 0; i < localStorage.length; i++) {
+            const k = localStorage.key(i);
+            if (!k) continue;
+            if (k.startsWith(financeDailyPrefix) || k.startsWith(financeDeductPrefix)) {
+              keysToRemove.push(k);
+            }
+          }
+          for (const k of keysToRemove) {
+            localStorage.removeItem(k);
+          }
+          localStorage.setItem(`company_budgets_${orgId}`, "[]");
+          localStorage.setItem(`mc_staff_workers_${orgId}`, "[]");
+          localStorage.setItem(`mc_staff_overtime_${orgId}`, "[]");
+          // Mark payroll cloud-initialized so FinancePayroll does not re-seed or re-upload old local workers
+          localStorage.setItem(`mc_payroll_workers_seeded_${orgId}`, "1");
+          localStorage.setItem(`mc_payroll_overtime_seeded_${orgId}`, "1");
+          localStorage.setItem(appliedKey, financeResetVersion);
+        } catch {
+          // ignore storage quota errors
+        }
+      }
+    }
+
     const bindings = getStandardBindings(orgId);
     const localKeyToStoreKey = new Map<string, string>();
     for (const b of bindings) {

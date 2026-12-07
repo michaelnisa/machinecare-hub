@@ -813,6 +813,103 @@ describe("Direct Password Team Member Provisioning", () => {
     }
   });
 
+  it("syncAllOrgDataFromCloud honors finance_module_reset_epoch once without touching non-Finance caches", async () => {
+    localStorage.clear();
+    const orgId = "df6b0c4b-e56b-4694-838a-0381eb480043";
+
+    // Seed stale Finance caches AND non-Finance operational caches
+    localStorage.setItem(`company_budgets_${orgId}`, JSON.stringify([{ id: "old-b-1", title: "Old Budget" }]));
+    localStorage.setItem(`mc_daily_budget_${orgId}_2026-12-01`, JSON.stringify([{ id: "old-d-1", description: "Old Daily" }]));
+    localStorage.setItem(`mc_staff_workers_${orgId}`, JSON.stringify([{ id: "old-w-1", full_name: "Old Worker" }]));
+    localStorage.setItem(`mc_staff_overtime_${orgId}`, JSON.stringify([{ id: "old-ot-1", overtime_hours: 4 }]));
+    localStorage.setItem(`mc_payroll_deductions_${orgId}_2026_12`, JSON.stringify({ "old-w-1": 50000 }));
+
+    // Non-Finance operational caches that MUST remain untouched
+    localStorage.setItem(`mc_fleet_approvals_${orgId}`, JSON.stringify([{ id: "app-keep-1", title: "Keep Approval" }]));
+    localStorage.setItem(`mc_hr_employees_${orgId}`, JSON.stringify([{ id: "hr-keep-1", full_name: "Keep HR Staff" }]));
+    localStorage.setItem(`machinecare_driver_complaints_${orgId}`, JSON.stringify([{ id: "cmp-keep-1" }]));
+    localStorage.setItem("fleet_corridor_bank_settings", JSON.stringify({ bankName: "CRDB" }));
+
+    const upsertedBatches: any[] = [];
+    const origFrom = (supabase as any).from;
+    (supabase as any).from = vi.fn((table: string) => {
+      if (table === "hr_records") {
+        return {
+          select: vi.fn(() => ({
+            eq: vi.fn(() => ({
+              order: vi.fn(async () => ({ data: [], error: null })),
+            })),
+          })),
+          upsert: vi.fn(async () => ({ data: null, error: null })),
+        };
+      }
+      if (table === "org_shared_store") {
+        return {
+          select: vi.fn(() => ({
+            eq: vi.fn(async () => ({
+              data: [
+                { store_key: "company_budgets", payload: [], updated_at: "2026-12-07T20:00:00Z" },
+                { store_key: "staff_workers_cache", payload: [], updated_at: "2026-12-07T20:00:00Z" },
+                { store_key: "staff_overtime_cache", payload: [], updated_at: "2026-12-07T20:00:00Z" },
+                {
+                  store_key: "finance_module_reset_epoch",
+                  payload: { version: "20261207_finance_clean_v1", reset_at: "2026-12-07T20:00:00Z" },
+                  updated_at: "2026-12-07T20:00:00Z",
+                },
+              ],
+              error: null,
+            })),
+          })),
+          upsert: vi.fn(async (rows: any) => {
+            upsertedBatches.push(rows);
+            return { data: null, error: null };
+          }),
+        };
+      }
+      return origFrom(table);
+    });
+
+    try {
+      const ok = await syncAllOrgDataFromCloud(orgId);
+      expect(ok).toBe(true);
+
+      // Finance caches purged and NOT re-uploaded
+      expect(localStorage.getItem(`mc_daily_budget_${orgId}_2026-12-01`)).toBeNull();
+      expect(localStorage.getItem(`mc_payroll_deductions_${orgId}_2026_12`)).toBeNull();
+      expect(JSON.parse(localStorage.getItem(`company_budgets_${orgId}`) || "null")).toEqual([]);
+      expect(JSON.parse(localStorage.getItem(`mc_staff_workers_${orgId}`) || "null")).toEqual([]);
+      expect(JSON.parse(localStorage.getItem(`mc_staff_overtime_${orgId}`) || "null")).toEqual([]);
+      expect(localStorage.getItem(`mc_payroll_workers_seeded_${orgId}`)).toBe("1");
+      expect(localStorage.getItem(`mc_payroll_overtime_seeded_${orgId}`)).toBe("1");
+      expect(localStorage.getItem(`mc_finance_reset_applied_${orgId}`)).toBe("20261207_finance_clean_v1");
+
+      const allUploadedKeys = upsertedBatches.flat().map((r: any) => r.store_key);
+      expect(allUploadedKeys).not.toContain("company_budgets");
+      expect(allUploadedKeys).not.toContain("staff_workers_cache");
+      expect(allUploadedKeys).not.toContain("staff_overtime_cache");
+      expect(allUploadedKeys.some((k: string) => k.startsWith("daily_budget:"))).toBe(false);
+      expect(allUploadedKeys.some((k: string) => k.startsWith("payroll_deductions:"))).toBe(false);
+
+      // Non-Finance operational caches remain completely intact
+      expect(JSON.parse(localStorage.getItem(`mc_fleet_approvals_${orgId}`) || "[]")).toHaveLength(1);
+      expect(JSON.parse(localStorage.getItem(`mc_hr_employees_${orgId}`) || "[]")).toHaveLength(1);
+      expect(JSON.parse(localStorage.getItem(`machinecare_driver_complaints_${orgId}`) || "[]")).toHaveLength(1);
+      expect(JSON.parse(localStorage.getItem("fleet_corridor_bank_settings") || "{}").bankName).toBe("CRDB");
+
+      // New Finance entries created AFTER the reset are NOT wiped on subsequent syncs
+      localStorage.setItem(
+        `mc_daily_budget_${orgId}_2026-12-08`,
+        JSON.stringify([{ id: "fresh-d-1", description: "Fresh Daily Entry" }]),
+      );
+      await syncAllOrgDataFromCloud(orgId);
+      const freshAfterSync = JSON.parse(localStorage.getItem(`mc_daily_budget_${orgId}_2026-12-08`) || "[]");
+      expect(freshAfterSync).toHaveLength(1);
+      expect(freshAfterSync[0].id).toBe("fresh-d-1");
+    } finally {
+      (supabase as any).from = origFrom;
+    }
+  });
+
   it("never throws toLowerCase errors when HR employee records have missing optional fields", () => {
     localStorage.clear();
     const orgId = "df6b0c4b-e56b-4694-838a-0381eb480043";

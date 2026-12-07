@@ -111,6 +111,12 @@ export default function FinanceBudgeting() {
     void loadYearRollup();
   }, [loadYearRollup, rollupVersion]);
 
+  useEffect(() => {
+    const handleSync = () => setRollupVersion((v) => v + 1);
+    window.addEventListener("mc_org_data_synced", handleSync);
+    return () => window.removeEventListener("mc_org_data_synced", handleSync);
+  }, []);
+
   const rollup = useMemo(
     () => computeBudgetRollupOverview(yearEntries, selectedDate),
     [yearEntries, selectedDate]
