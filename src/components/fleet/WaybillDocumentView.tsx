@@ -31,7 +31,9 @@ export interface WaybillDocumentViewProps {
   cleanCargo?: string;
 }
 
-export function RealisticBarcode({ code, className = "" }: { code: string; className?: string }) {
+export function RealisticBarcode({ code, className = "" }: { code?: string | null; className?: string }) {
+  const safeCode = String(code ?? "").trim();
+
   // Deterministic bar widths based on code characters for authentic barcode aesthetic
   const pattern = useMemo(() => {
     const bars: { width: number; isBar: boolean }[] = [];
@@ -41,8 +43,8 @@ export function RealisticBarcode({ code, className = "" }: { code: string; class
     bars.push({ width: 2, isBar: true });
     bars.push({ width: 1, isBar: false });
 
-    for (let i = 0; i < code.length; i++) {
-      const codeVal = code.charCodeAt(i);
+    for (let i = 0; i < safeCode.length; i++) {
+      const codeVal = safeCode.charCodeAt(i);
       const b1 = (codeVal % 3) + 1;
       const s1 = ((codeVal >> 1) % 2) + 1;
       const b2 = ((codeVal >> 2) % 3) + 1;
@@ -59,7 +61,7 @@ export function RealisticBarcode({ code, className = "" }: { code: string; class
     bars.push({ width: 3, isBar: true });
 
     return bars;
-  }, [code]);
+  }, [safeCode]);
 
   return (
     <div className={`flex flex-col items-end select-none ${className}`}>
@@ -73,7 +75,7 @@ export function RealisticBarcode({ code, className = "" }: { code: string; class
         ))}
       </div>
       <div className="text-[8.5px] font-mono tracking-[0.25em] text-slate-600 font-bold uppercase mt-0.5">
-        *{code}*
+        *{safeCode}*
       </div>
     </div>
   );

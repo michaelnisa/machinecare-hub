@@ -385,7 +385,7 @@ export function CustomerOrderPdfDialog({
                   Generated electronically by <strong>{companyName}</strong> · MachineCare Hub
                 </div>
                 <div className="opacity-85">
-                  <RealisticBarcode value={order.order_number} height={26} />
+                  <RealisticBarcode code={order.order_number || "COR"} />
                 </div>
               </div>
             </div>
