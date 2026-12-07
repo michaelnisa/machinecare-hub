@@ -55,9 +55,9 @@ export function escapeXml(str: any): string {
 }
 
 /**
- * Parses XLSX (OpenXML zip) binary buffer in browser or Node.js.
+ * Parses XLSX (OpenXML zip) binary buffer into a raw 2D string grid (preserves multi-row headers).
  */
-export function parseXlsxBuffer(buffer: Uint8Array): ParsedSpreadsheet {
+export function parseXlsxGrid(buffer: Uint8Array): string[][] {
   const unzipped = unzipSync(buffer);
 
   // 1. Shared Strings Table
@@ -137,13 +137,20 @@ export function parseXlsxBuffer(buffer: Uint8Array): ParsedSpreadsheet {
     throw new Error("Spreadsheet contains no data rows.");
   }
 
-  return matrixToSpreadsheet(rawGrid);
+  return rawGrid;
 }
 
 /**
- * Parses CSV or TSV string text.
+ * Parses XLSX (OpenXML zip) binary buffer in browser or Node.js.
  */
-export function parseCsvText(text: string): ParsedSpreadsheet {
+export function parseXlsxBuffer(buffer: Uint8Array): ParsedSpreadsheet {
+  return matrixToSpreadsheet(parseXlsxGrid(buffer));
+}
+
+/**
+ * Parses CSV or TSV string text into a raw 2D grid.
+ */
+export function parseCsvGrid(text: string): string[][] {
   const lines = text.split(/\r\n|\n/).filter((l) => l.trim().length > 0);
   if (lines.length < 1) {
     throw new Error("File is empty.");
@@ -161,8 +168,13 @@ export function parseCsvText(text: string): ParsedSpreadsheet {
     let inQuotes = false;
     for (let i = 0; i < line.length; i++) {
       const char = line[i];
-      if (char === '"' || char === "'") {
-        inQuotes = !inQuotes;
+      if (char === '"') {
+        if (inQuotes && line[i + 1] === '"') {
+          cur += '"';
+          i++;
+        } else {
+          inQuotes = !inQuotes;
+        }
       } else if (char === delimiter && !inQuotes) {
         result.push(cur.trim());
         cur = "";
@@ -174,14 +186,20 @@ export function parseCsvText(text: string): ParsedSpreadsheet {
     return result.map((s) => s.replace(/^["']|["']$/g, "").trim());
   };
 
-  const rawGrid = lines.map(parseLine).filter((row) => row.some((v) => v.length > 0));
-  return matrixToSpreadsheet(rawGrid);
+  return lines.map(parseLine).filter((row) => row.some((v) => v.length > 0));
 }
 
 /**
- * Parses HTML-based spreadsheet export (common in legacy SAP/Oracle .xls exports).
+ * Parses CSV or TSV string text.
  */
-export function parseHtmlTable(html: string): ParsedSpreadsheet {
+export function parseCsvText(text: string): ParsedSpreadsheet {
+  return matrixToSpreadsheet(parseCsvGrid(text));
+}
+
+/**
+ * Parses HTML table string into a raw 2D grid.
+ */
+export function parseHtmlTableGrid(html: string): string[][] {
   const rowMatches = html.match(/<tr\b[^>]*>[\s\S]*?<\/tr>/gi) || [];
   const rawGrid: string[][] = [];
 
@@ -200,7 +218,14 @@ export function parseHtmlTable(html: string): ParsedSpreadsheet {
     throw new Error("Could not parse table rows from file.");
   }
 
-  return matrixToSpreadsheet(rawGrid);
+  return rawGrid;
+}
+
+/**
+ * Parses HTML-based spreadsheet export (common in legacy SAP/Oracle .xls exports).
+ */
+export function parseHtmlTable(html: string): ParsedSpreadsheet {
+  return matrixToSpreadsheet(parseHtmlTableGrid(html));
 }
 
 /**
@@ -229,38 +254,99 @@ function matrixToSpreadsheet(rawGrid: string[][]): ParsedSpreadsheet {
 }
 
 /**
- * Master parser: detects file format automatically (XLSX, HTML/XML XLS, CSV, TSV)
- * and returns headers and rows.
+ * Master grid parser: detects file format automatically (XLSX, HTML/XML XLS, CSV, TSV)
+ * and returns a raw 2D grid so multi-row headers (like Budget Request Details) can be detected.
  */
-export async function parseSpreadsheetFile(file: File): Promise<ParsedSpreadsheet> {
+export async function parseSpreadsheetGrid(file: File): Promise<string[][]> {
   const name = file.name.toLowerCase();
 
-  // Read first 4 bytes to detect zip container (PK\x03\x04 = 0x50, 0x4B, 0x03, 0x04)
   const slice = await file.slice(0, 4).arrayBuffer();
   const bytes = new Uint8Array(slice);
   const isZip = bytes[0] === 0x50 && bytes[1] === 0x4b;
 
   if (isZip || name.endsWith(".xlsx") || name.endsWith(".xlsm")) {
     const arrayBuffer = await file.arrayBuffer();
-    return parseXlsxBuffer(new Uint8Array(arrayBuffer));
+    return parseXlsxGrid(new Uint8Array(arrayBuffer));
   }
 
-  // Read as text
   const text = await file.text();
   const trimmed = text.trim();
 
-  // Check if HTML table exported with .xls extension
   if (trimmed.startsWith("<html") || trimmed.startsWith("<table") || /<tr\b/i.test(trimmed)) {
-    return parseHtmlTable(text);
+    return parseHtmlTableGrid(text);
   }
 
-  // Check if XML Spreadsheet 2003
   if (trimmed.startsWith("<?xml") && trimmed.includes("<Workbook")) {
-    return parseHtmlTable(text);
+    return parseHtmlTableGrid(text);
   }
 
-  // Standard CSV / TSV fallback
-  return parseCsvText(text);
+  return parseCsvGrid(text);
+}
+
+/**
+ * Master parser: detects file format automatically (XLSX, HTML/XML XLS, CSV, TSV)
+ * and returns headers and rows.
+ */
+export async function parseSpreadsheetFile(file: File): Promise<ParsedSpreadsheet> {
+  const grid = await parseSpreadsheetGrid(file);
+  return matrixToSpreadsheet(grid);
+}
+
+/**
+ * Creates a clean Microsoft Excel (.xlsx) workbook with true numeric cells and column widths.
+ */
+export function createRichXlsxWorkbook(options: {
+  sheetName?: string;
+  rows: Array<Array<string | number | null | undefined>>;
+  columnWidths?: number[];
+}): Uint8Array {
+  const safeSheetName = (options.sheetName || "Sheet1")
+    .replace(/[\\/*?:[\]]/g, " ")
+    .trim()
+    .slice(0, 31) || "Sheet1";
+
+  let sheetDataXml = "";
+  options.rows.forEach((row, rIdx) => {
+    const rowNum = rIdx + 1;
+    sheetDataXml += `<row r="${rowNum}">`;
+    row.forEach((cellVal, colIdx) => {
+      if (cellVal === null || cellVal === undefined || cellVal === "") return;
+      const cellRef = indexToColLetter(colIdx) + rowNum;
+      if (typeof cellVal === "number" && Number.isFinite(cellVal)) {
+        sheetDataXml += `<c r="${cellRef}"><v>${cellVal}</v></c>`;
+      } else {
+        sheetDataXml += `<c r="${cellRef}" t="inlineStr"><is><t>${escapeXml(String(cellVal))}</t></is></c>`;
+      }
+    });
+    sheetDataXml += "</row>";
+  });
+
+  const colsXml =
+    options.columnWidths && options.columnWidths.length > 0
+      ? `<cols>${options.columnWidths
+          .map((w, i) => `<col min="${i + 1}" max="${i + 1}" width="${w}" customWidth="1"/>`)
+          .join("")}</cols>`
+      : "";
+
+  const files = {
+    "[Content_Types].xml": strToU8(
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>'
+    ),
+    "_rels/.rels": strToU8(
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>'
+    ),
+    "xl/workbook.xml": strToU8(
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="${escapeXml(safeSheetName)}" sheetId="1" r:id="rId1"/></sheets></workbook>`
+    ),
+    "xl/_rels/workbook.xml.rels": strToU8(
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>'
+    ),
+    "xl/worksheets/sheet1.xml": strToU8(
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">${colsXml}<sheetData>${sheetDataXml}</sheetData></worksheet>`
+    ),
+  };
+
+  return zipSync(files);
 }
 
 /**

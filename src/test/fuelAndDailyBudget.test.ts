@@ -5,7 +5,16 @@ import {
   suggestExpenseCode,
   computeDailyBudgetSettlement,
   buildDailyBudgetPeriodSummary,
+  parseBudgetMoneyValue,
+  parseBudgetImportGrid,
+  buildBudgetLedgerXlsx,
+  buildBudgetImportTemplateXlsx,
 } from "@/lib/dailyBudgetUtils";
+import { parseXlsxGrid } from "@/lib/spreadsheetParser";
+import {
+  extractDriverOrderAutofill,
+  generateNextOrderNumber,
+} from "@/services/customerOrderRequestService";
 
 describe("Multi-currency conversion to TZS", () => {
   it("keeps TZS/TSH unchanged and converts USD/ZMW/KES accurately", () => {
@@ -256,5 +265,119 @@ describe("Daily Budget Expenses Codes & Dual-Currency Settlement", () => {
     expect(annualSummary.totals.amountUsd).toBe(950);
     expect(annualSummary.totals.paidUsd).toBe(650);
     expect(annualSummary.totals.balanceUsd).toBe(300);
+  });
+
+  it("parses formatted currency strings and round-trips Budget Request Details Excel (.xlsx) cleanly", () => {
+    expect(parseBudgetMoneyValue("Tsh 1,050,000")).toBe(1050000);
+    expect(parseBudgetMoneyValue("$450.50")).toBe(450.5);
+    expect(parseBudgetMoneyValue("220,000/-")).toBe(220000);
+    expect(parseBudgetMoneyValue("-")).toBe(0);
+
+    const exportedEntries = [
+      {
+        id: "e1",
+        budget_date: "2026-12-07",
+        description: "Diesel 400L - ASAS FUEL",
+        expenses_code: "EXP-FUEL",
+        requested_by: "Fleet Operations",
+        truck_no: "T 482 DXK",
+        category: "Fuel & Lubricants",
+        amount_tzs: 1200000,
+        paid_tzs: 1200000,
+        amount_usd: 0,
+        paid_usd: 0,
+        received_by: "ASAS FUEL",
+        notes: "Urgent dispatch",
+      },
+      {
+        id: "e2",
+        budget_date: "2026-12-07",
+        description: "Kasumbalesa Border Clearance",
+        expenses_code: "EXP-BORDER",
+        requested_by: "Dispatch Lead",
+        truck_no: "T 915 DBM",
+        category: "Border Clearance & Transit",
+        amount_tzs: 0,
+        paid_tzs: 0,
+        amount_usd: 520,
+        paid_usd: 200,
+        received_by: "Border Clearing Agent",
+      },
+    ];
+
+    // Export live entries (including group banner Row 1 + DAILY TOTALS footer row)
+    const xlsxBytes = buildBudgetLedgerXlsx(exportedEntries, {
+      date: "2026-12-07",
+      organisationName: "LOGISTIXWARE",
+      includeTotalsRow: true,
+    });
+    expect(xlsxBytes.byteLength).toBeGreaterThan(500);
+
+    // Re-import the exact exported Excel workbook and verify round-trip fidelity
+    const grid = parseXlsxGrid(xlsxBytes);
+    const parsed = parseBudgetImportGrid(grid, "2026-12-07", "Finance Officer");
+
+    expect(parsed.headerRowIndex).toBe(1); // Skipped group banner row 0
+    expect(parsed.items.length).toBe(2); // Skipped DAILY TOTALS footer row!
+    expect(parsed.skippedCount).toBe(1);
+    expect(parsed.items[0].description).toBe("Diesel 400L - ASAS FUEL");
+    expect(parsed.items[0].amount_tzs).toBe(1200000);
+    expect(parsed.items[0].balance_tzs).toBe(0);
+    expect(parsed.items[1].expenses_code).toBe("EXP-BORDER");
+    expect(parsed.items[1].amount_usd).toBe(520);
+    expect(parsed.items[1].paid_usd).toBe(200);
+    expect(parsed.items[1].balance_usd).toBe(320);
+
+    // Template workbook also parses cleanly
+    const tplBytes = buildBudgetImportTemplateXlsx("2026-12-07");
+    const tplParsed = parseBudgetImportGrid(parseXlsxGrid(tplBytes), "2026-12-07");
+    expect(tplParsed.items.length).toBe(2);
+  });
+});
+
+describe("Customer Order Request Driver Auto-Fill & Order Numbering", () => {
+  it("auto-fills driver full name, license number, passport, and phone from Driver Management", () => {
+    const filled = extractDriverOrderAutofill({
+      id: "drv-1",
+      organisation_id: "org-1",
+      full_name: "Juma Ramadhan Ally",
+      phone: "+255 712 345 678",
+      status: "active",
+      notes: null,
+      photo_url: null,
+      email: null,
+      license_number: "TZ-DL-449912",
+      licence_number: "TZ-DL-449912",
+      licence_class: "E",
+      licence_expiry: "2028-01-01",
+      medical_expiry: null,
+      nida_number: null,
+      passport_number: "TAE992841",
+      other_id_type: null,
+      other_id_number: null,
+      next_of_kin_name: null,
+      next_of_kin_relation: null,
+      next_of_kin_phone: null,
+      next_of_kin_nida: null,
+      user_notes: null,
+    } as any);
+
+    expect(filled).toEqual({
+      driver_id: "drv-1",
+      driver_full_name: "Juma Ramadhan Ally",
+      driver_license_number: "TZ-DL-449912",
+      driver_passport: "TAE992841",
+      driver_phone: "+255 712 345 678",
+    });
+  });
+
+  it("generates sequential COR-YYYY-NNNN reference numbers", () => {
+    expect(generateNextOrderNumber([], "2026-12-07")).toBe("COR-2026-0001");
+    expect(
+      generateNextOrderNumber(
+        [{ order_number: "COR-2026-0001" }, { order_number: "COR-2026-0005" }],
+        "2026-12-07"
+      )
+    ).toBe("COR-2026-0006");
   });
 });

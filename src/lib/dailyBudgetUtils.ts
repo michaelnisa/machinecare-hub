@@ -1,3 +1,5 @@
+import { createRichXlsxWorkbook } from "@/lib/spreadsheetParser";
+
 export interface ExpenseCodePreset {
   code: string;
   label: string;
@@ -322,3 +324,446 @@ export function buildDailyBudgetPeriodSummary(
     entries: filtered,
   };
 }
+
+// =============================================================================
+// BUDGET REQUEST DETAILS — EXCEL (.XLSX) BULK IMPORT & LIVE WORKBOOK EXPORT
+// =============================================================================
+
+export const BUDGET_EXCEL_HEADERS = [
+  "DESCRIPTION",
+  "EXPENSES CODE",
+  "REQUESTED BY",
+  "TRUCK NO",
+  "CATEGORY",
+  "AMOUNT (TSH)",
+  "AMOUNT PAID (TSH)",
+  "BALANCE (TSH)",
+  "AMOUNT (USD)",
+  "AMOUNT PAID (USD)",
+  "BALANCE (USD)",
+  "PAID STATUS",
+  "RECEIVED BY",
+  "DATE",
+  "NOTES",
+] as const;
+
+export interface ImportedBudgetLine {
+  budget_date: string;
+  description: string;
+  expenses_code: string;
+  requested_by: string;
+  truck_no: string;
+  category: string;
+  amount_tzs: number;
+  paid_tzs: number;
+  balance_tzs: number;
+  amount_usd: number;
+  paid_usd: number;
+  balance_usd: number;
+  received_by: string;
+  notes: string;
+}
+
+/**
+ * Parses currency strings like "Tsh 1,050,000", "$450.50", "220,000/-", "-" into clean numbers.
+ */
+export function parseBudgetMoneyValue(raw: unknown): number {
+  if (typeof raw === "number") return Number.isFinite(raw) ? Math.max(0, raw) : 0;
+  const s = String(raw ?? "").trim();
+  if (!s || s === "-" || s === "--" || s.toLowerCase() === "n/a") return 0;
+  const cleaned = s
+    .replace(/(tsh|tzs|usd|shs|\/-|\$|€|£)/gi, "")
+    .replace(/,/g, "")
+    .replace(/\s+/g, "")
+    .trim();
+  const num = Number(cleaned);
+  return Number.isFinite(num) && num > 0 ? num : 0;
+}
+
+/**
+ * Infers a budget category from an expense code or description when the Excel sheet omits Category.
+ */
+export function inferBudgetCategory(code?: string | null, description?: string | null): string {
+  const normalizedCode = String(code || "").trim().toUpperCase();
+  if (normalizedCode) {
+    const preset = EXPENSE_CODE_PRESETS.find((p) => p.code === normalizedCode);
+    if (preset) return preset.categoryMatch;
+  }
+  const d = String(description || "").toLowerCase();
+  if (d.includes("fuel") || d.includes("diesel") || d.includes("petrol")) return "Fuel & Lubricants";
+  if (d.includes("posho") || d.includes("allowance") || d.includes("driver")) return "Driver & Turnboy Posho";
+  if (d.includes("border") || d.includes("transit") || d.includes("tunduma") || d.includes("kasumbalesa")) return "Border Clearance & Transit";
+  if (d.includes("comesa") || d.includes("permit") || d.includes("carbon")) return "COMESA & Regional Road Permits";
+  if (d.includes("customs") || d.includes("bond") || d.includes("clearing")) return "Customs Bonds & Clearing Fees";
+  if (d.includes("toll") || d.includes("weighbridge") || d.includes("road")) return "Tolls & Weighbridges";
+  if (d.includes("port") || d.includes("demurrage") || d.includes("parking") || d.includes("yard")) return "Port Demurrage & Yard Parking";
+  if (d.includes("tyre") || d.includes("tire") || d.includes("tube")) return "Tyres & Tubes";
+  if (d.includes("repair") || d.includes("brake") || d.includes("spares") || d.includes("workshop") || d.includes("service")) return "Workshop & Repairs";
+  if (d.includes("rescue") || d.includes("breakdown") || d.includes("towing")) return "Emergency Roadside Field Rescue";
+  if (d.includes("kibarua") || d.includes("offload") || d.includes("stevedor")) return "Casual Stevedoring & Offloading (Kibarua)";
+  if (d.includes("escort") || d.includes("security") || d.includes("convoy")) return "Escort & Convoy Security";
+  if (d.includes("adblue") || d.includes("lubricant") || d.includes("oil")) return "AdBlue / DEF & Lubricants";
+  if (d.includes("wht") || d.includes("withholding") || d.includes("tax")) return "Withholding Tax (WHT) Remittances";
+  if (d.includes("rent")) return "Depot, Workshop & Yard Rent";
+  if (d.includes("gps") || d.includes("airtime") || d.includes("telematics")) return "GPS Telematics & Airtime Subscriptions";
+  if (d.includes("insur")) return "Transit Insurance & Regulatory Compliance";
+  return "Contingency / Other";
+}
+
+function normalizeHeaderKey(h: string): string {
+  return String(h || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+function matchBudgetColumnIndex(headers: string[], aliases: string[]): number {
+  const normHeaders = headers.map(normalizeHeaderKey);
+  // 1. Exact normalized match
+  for (const alias of aliases) {
+    const idx = normHeaders.indexOf(alias);
+    if (idx !== -1) return idx;
+  }
+  // 2. Partial contains match
+  for (const alias of aliases) {
+    const idx = normHeaders.findIndex((h) => h.includes(alias));
+    if (idx !== -1) return idx;
+  }
+  return -1;
+}
+
+function normalizeExcelDate(raw: string, fallbackDate: string): string {
+  const s = String(raw || "").trim();
+  if (!s) return fallbackDate;
+  if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
+  // Excel serial date (e.g. 46362)
+  if (/^\d{5}(\.\d+)?$/.test(s)) {
+    const serial = Math.floor(Number(s));
+    if (serial > 25569 && serial < 70000) {
+      const utcMs = (serial - 25569) * 86400 * 1000;
+      return new Date(utcMs).toISOString().slice(0, 10);
+    }
+  }
+  // DD/MM/YYYY or DD-MM-YYYY
+  const dmy = s.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
+  if (dmy) {
+    return `${dmy[3]}-${dmy[2].padStart(2, "0")}-${dmy[1].padStart(2, "0")}`;
+  }
+  return fallbackDate;
+}
+
+/**
+ * Parses any Excel / CSV 2D grid in the "Budget Request Details" format into normalized daily budget lines.
+ * Automatically detects the true header row (even if row 1 is a group banner) and skips summary TOTAL rows.
+ */
+export function parseBudgetImportGrid(
+  grid: string[][],
+  defaultDate: string,
+  defaultRequestedBy: string = ""
+): {
+  items: ImportedBudgetLine[];
+  skippedCount: number;
+  headerRowIndex: number;
+} {
+  if (!Array.isArray(grid) || grid.length === 0) {
+    return { items: [], skippedCount: 0, headerRowIndex: 0 };
+  }
+
+  // Locate header row among first 10 rows
+  let headerRowIndex = 0;
+  const maxProbe = Math.min(10, grid.length);
+  for (let r = 0; r < maxProbe; r++) {
+    const normCells = grid[r].map(normalizeHeaderKey);
+    const hasDesc = normCells.some(
+      (c) =>
+        c === "description" ||
+        c === "item" ||
+        c === "particulars" ||
+        c === "expense description" ||
+        c === "budget description" ||
+        c === "details"
+    );
+    const hasMoneyOrCode = normCells.some(
+      (c) =>
+        c.includes("tsh") ||
+        c.includes("tzs") ||
+        c.includes("usd") ||
+        c.includes("amount") ||
+        c.includes("expenses code") ||
+        c.includes("expense code")
+    );
+    if (hasDesc && hasMoneyOrCode) {
+      headerRowIndex = r;
+      break;
+    }
+  }
+
+  const headers = grid[headerRowIndex] || [];
+  const colDesc = matchBudgetColumnIndex(headers, [
+    "description",
+    "budget description",
+    "expense description",
+    "particulars",
+    "item",
+    "details",
+  ]);
+  const colCode = matchBudgetColumnIndex(headers, [
+    "expenses code",
+    "expense code",
+    "exp code",
+    "code",
+  ]);
+  const colReqBy = matchBudgetColumnIndex(headers, [
+    "requested by",
+    "requester",
+    "request by",
+    "department",
+  ]);
+  const colTruck = matchBudgetColumnIndex(headers, [
+    "truck no",
+    "truck number",
+    "truck",
+    "vehicle",
+    "plate",
+    "plate number",
+  ]);
+  const colCat = matchBudgetColumnIndex(headers, ["category", "expense category", "type"]);
+  const colAmtTzs = matchBudgetColumnIndex(headers, [
+    "amount tsh",
+    "amount tzs",
+    "budget tsh",
+    "tsh",
+    "tzs",
+  ]);
+  const colPaidTzs = matchBudgetColumnIndex(headers, [
+    "amount paid tsh",
+    "amt paid tsh",
+    "paid tsh",
+    "amount paid tzs",
+    "paid tzs",
+  ]);
+  const colAmtUsd = matchBudgetColumnIndex(headers, [
+    "amount usd",
+    "budget usd",
+    "usd",
+  ]);
+  const colPaidUsd = matchBudgetColumnIndex(headers, [
+    "amount paid usd",
+    "amt paid usd",
+    "paid usd",
+  ]);
+  const colRecBy = matchBudgetColumnIndex(headers, [
+    "received by",
+    "payee",
+    "recipient",
+    "vendor",
+    "supplier",
+  ]);
+  const colDate = matchBudgetColumnIndex(headers, ["date", "budget date"]);
+  const colNotes = matchBudgetColumnIndex(headers, ["notes", "remarks", "comment", "comments"]);
+
+  const items: ImportedBudgetLine[] = [];
+  let skippedCount = 0;
+
+  for (let r = headerRowIndex + 1; r < grid.length; r++) {
+    const row = grid[r];
+    if (!row || row.every((c) => !String(c || "").trim())) continue;
+
+    const getCell = (idx: number) => (idx >= 0 ? String(row[idx] ?? "").trim() : "");
+    const rawDesc = getCell(colDesc >= 0 ? colDesc : 0);
+
+    // Skip summary/total rows automatically (allows safe round-trip import of exported Excel files!)
+    const descUpper = rawDesc.toUpperCase();
+    const rowJoinedUpper = row.slice(0, 4).join(" ").toUpperCase();
+    if (
+      !rawDesc ||
+      /^(DAILY\s+)?TOTALS?:?$/.test(descUpper) ||
+      /^GRAND\s+TOTAL:?$/.test(descUpper) ||
+      descUpper.startsWith("DAILY TOTALS") ||
+      rowJoinedUpper.includes("DAILY TOTALS") ||
+      rowJoinedUpper.includes("GRAND TOTAL")
+    ) {
+      skippedCount++;
+      continue;
+    }
+
+    const rawCode = getCell(colCode).toUpperCase();
+    const rawCat = getCell(colCat);
+    const category = rawCat || inferBudgetCategory(rawCode, rawDesc);
+    const expenses_code = rawCode || suggestExpenseCode(category);
+
+    const amount_tzs = parseBudgetMoneyValue(getCell(colAmtTzs));
+    const paid_tzs = parseBudgetMoneyValue(getCell(colPaidTzs));
+    const amount_usd = parseBudgetMoneyValue(getCell(colAmtUsd));
+    const paid_usd = parseBudgetMoneyValue(getCell(colPaidUsd));
+
+    const settlement = computeDailyBudgetSettlement({
+      amount_tzs,
+      paid_tzs,
+      amount_usd,
+      paid_usd,
+    });
+
+    items.push({
+      budget_date: normalizeExcelDate(getCell(colDate), defaultDate),
+      description: rawDesc,
+      expenses_code,
+      requested_by: getCell(colReqBy) || defaultRequestedBy || "Fleet Operations",
+      truck_no: getCell(colTruck) || "--",
+      category,
+      amount_tzs: settlement.amountTzs,
+      paid_tzs: settlement.paidTzs,
+      balance_tzs: settlement.balanceTzs,
+      amount_usd: settlement.amountUsd,
+      paid_usd: settlement.paidUsd,
+      balance_usd: settlement.balanceUsd,
+      received_by: getCell(colRecBy) || "--",
+      notes: getCell(colNotes),
+    });
+  }
+
+  return { items, skippedCount, headerRowIndex };
+}
+
+/**
+ * Generates a real Microsoft Excel (.xlsx) workbook in the exact "Budget Request Details" format,
+ * containing all current ledger lines (manual + Excel imported) plus a bottom DAILY TOTALS row.
+ */
+export function buildBudgetLedgerXlsx(
+  entries: Array<DailyBudgetEntryLike & { notes?: string | null }>,
+  options: {
+    date: string;
+    organisationName?: string;
+    includeTotalsRow?: boolean;
+  }
+): Uint8Array {
+  const rows: Array<Array<string | number>> = [];
+
+  // Row 1: Group header matching the on-screen Budget Request Details layout
+  rows.push([
+    "BUDGET REQUEST DETAILS",
+    "",
+    "",
+    "",
+    "",
+    "TANZANIAN SHILLINGS (TSH)",
+    "",
+    "",
+    "US DOLLARS (USD $)",
+    "",
+    "",
+    "SETTLEMENT & VERIFICATION",
+    "",
+    `DATE: ${options.date}`,
+    options.organisationName || "LOGISTIXWARE",
+  ]);
+
+  // Row 2: Exact column headers
+  rows.push([...BUDGET_EXCEL_HEADERS]);
+
+  let sumAmtTzs = 0;
+  let sumPaidTzs = 0;
+  let sumBalTzs = 0;
+  let sumAmtUsd = 0;
+  let sumPaidUsd = 0;
+  let sumBalUsd = 0;
+
+  for (const e of entries) {
+    const s = computeDailyBudgetSettlement(e);
+    sumAmtTzs += s.amountTzs;
+    sumPaidTzs += s.paidTzs;
+    sumBalTzs += s.balanceTzs;
+    sumAmtUsd = Number((sumAmtUsd + s.amountUsd).toFixed(2));
+    sumPaidUsd = Number((sumPaidUsd + s.paidUsd).toFixed(2));
+    sumBalUsd = Number((sumBalUsd + s.balanceUsd).toFixed(2));
+
+    rows.push([
+      e.description || "",
+      e.expenses_code || suggestExpenseCode(e.category),
+      e.requested_by || "",
+      e.truck_no && e.truck_no !== "--" ? e.truck_no : "",
+      e.category || "Contingency / Other",
+      s.amountTzs,
+      s.paidTzs,
+      s.balanceTzs,
+      s.amountUsd,
+      s.paidUsd,
+      s.balanceUsd,
+      s.paidStatus.toUpperCase(),
+      e.received_by && e.received_by !== "--" ? e.received_by : "",
+      e.budget_date || options.date,
+      e.notes || "",
+    ]);
+  }
+
+  if (options.includeTotalsRow !== false && entries.length > 0) {
+    rows.push([
+      `DAILY TOTALS (${entries.length} lines)`,
+      "",
+      "",
+      "",
+      "",
+      sumAmtTzs,
+      sumPaidTzs,
+      sumBalTzs,
+      sumAmtUsd,
+      sumPaidUsd,
+      sumBalUsd,
+      "",
+      "",
+      options.date,
+      "",
+    ]);
+  }
+
+  return createRichXlsxWorkbook({
+    sheetName: "Budget Request Details",
+    rows,
+    columnWidths: [34, 15, 18, 14, 24, 16, 16, 16, 14, 14, 14, 12, 20, 12, 24],
+  });
+}
+
+/**
+ * Generates a ready-to-fill blank Excel (.xlsx) import template matching Budget Request Details.
+ */
+export function buildBudgetImportTemplateXlsx(date: string): Uint8Array {
+  const sampleEntries: Array<DailyBudgetEntryLike & { notes?: string }> = [
+    {
+      id: "tpl-1",
+      budget_date: date,
+      description: "Diesel Fuel 350L - ASAS FUEL",
+      expenses_code: "EXP-FUEL",
+      requested_by: "Fleet Operations",
+      truck_no: "T 482 DXK",
+      category: "Fuel & Lubricants",
+      amount_tzs: 1050000,
+      paid_tzs: 1050000,
+      amount_usd: 0,
+      paid_usd: 0,
+      received_by: "ASAS FUEL",
+      notes: "Sample row — replace or add your lines below",
+    },
+    {
+      id: "tpl-2",
+      budget_date: date,
+      description: "Tunduma Border Transit Clearance",
+      expenses_code: "EXP-BORDER",
+      requested_by: "Dispatch Officer",
+      truck_no: "T 915 DBM",
+      category: "Border Clearance & Transit",
+      amount_tzs: 0,
+      paid_tzs: 0,
+      amount_usd: 450,
+      paid_usd: 0,
+      received_by: "Border Clearing Agent",
+      notes: "Unpaid balance auto-calculates on import",
+    },
+  ];
+
+  return buildBudgetLedgerXlsx(sampleEntries, {
+    date,
+    organisationName: "Budget Import Template",
+    includeTotalsRow: false,
+  });
+}
+

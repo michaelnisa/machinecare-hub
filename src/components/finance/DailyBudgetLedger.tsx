@@ -12,6 +12,8 @@ import {
   Printer,
   Download,
   FileDown,
+  FileSpreadsheet,
+  Upload,
   Search,
   DollarSign,
   Coins,
@@ -55,7 +57,12 @@ import {
   EXPENSE_CODE_PRESETS,
   suggestExpenseCode,
   computeDailyBudgetSettlement,
+  parseBudgetImportGrid,
+  buildBudgetLedgerXlsx,
+  buildBudgetImportTemplateXlsx,
+  type ImportedBudgetLine,
 } from "@/lib/dailyBudgetUtils";
+import { parseSpreadsheetGrid } from "@/lib/spreadsheetParser";
 
 export interface DailyBudgetEntry {
   id: string;
@@ -264,6 +271,15 @@ export function DailyBudgetLedger({
   // Print & PDF export refs
   const printRef = useRef<HTMLDivElement>(null);
   const pdfSheetRef = useRef<HTMLDivElement>(null);
+  const excelInputRef = useRef<HTMLInputElement>(null);
+
+  // Excel Bulk Import Modal State
+  const [importModalOpen, setImportModalOpen] = useState(false);
+  const [importFileName, setImportFileName] = useState("");
+  const [importPreviewRows, setImportPreviewRows] = useState<ImportedBudgetLine[]>([]);
+  const [importSkippedCount, setImportSkippedCount] = useState(0);
+  const [importParsing, setImportParsing] = useState(false);
+  const [importSaving, setImportSaving] = useState(false);
 
   // Load Vehicles for dropdown
   useEffect(() => {
@@ -850,6 +866,178 @@ export function DailyBudgetLedger({
     );
   }, [entries]);
 
+  // Download Real Excel (.xlsx) in Budget Request Details format (includes all manual & imported lines)
+  const exportToExcel = () => {
+    if (entries.length === 0) {
+      toast.error("No budget lines to download. Add or import lines first.");
+      return;
+    }
+    try {
+      const xlsxBytes = buildBudgetLedgerXlsx(entries, {
+        date,
+        organisationName: organisation?.name || "LOGISTIXWARE",
+        includeTotalsRow: true,
+      });
+      const blob = new Blob([new Uint8Array(xlsxBytes)], {
+        type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `Budget_Request_Details_${date}.xlsx`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(url);
+      toast.success(`Downloaded Budget_Request_Details_${date}.xlsx (${entries.length} lines)`);
+    } catch (err) {
+      console.error("Excel export failed:", err);
+      toast.error("Failed to generate Excel workbook.");
+    }
+  };
+
+  // Download Blank Excel Template (.xlsx) matching Budget Request Details
+  const handleDownloadImportTemplate = () => {
+    try {
+      const xlsxBytes = buildBudgetImportTemplateXlsx(date);
+      const blob = new Blob([new Uint8Array(xlsxBytes)], {
+        type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `Budget_Request_Details_Template_${date}.xlsx`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(url);
+      toast.success("Downloaded Excel import template (.xlsx)");
+    } catch (err) {
+      console.error("Template export failed:", err);
+      toast.error("Failed to generate Excel template.");
+    }
+  };
+
+  // Parse uploaded Excel (.xlsx / .xls / .csv) file into preview rows
+  const handleExcelFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setImportParsing(true);
+    setImportFileName(file.name);
+    try {
+      const grid = await parseSpreadsheetGrid(file);
+      const parsed = parseBudgetImportGrid(grid, date, profile?.full_name || "Fleet Operations");
+      if (parsed.items.length === 0) {
+        toast.error("No valid budget rows found. Ensure the sheet has a DESCRIPTION column and Tsh/USD amounts.");
+        setImportPreviewRows([]);
+        setImportSkippedCount(parsed.skippedCount);
+        return;
+      }
+      setImportPreviewRows(parsed.items);
+      setImportSkippedCount(parsed.skippedCount);
+      toast.success(`Parsed ${parsed.items.length} budget line(s) from ${file.name}`);
+    } catch (err: any) {
+      console.error("Excel parse error:", err);
+      toast.error(err?.message || "Could not read Excel file. Please use .xlsx, .xls, or .csv format.");
+      setImportPreviewRows([]);
+    } finally {
+      setImportParsing(false);
+      if (excelInputRef.current) excelInputRef.current.value = "";
+    }
+  };
+
+  // Confirm & persist all imported Excel lines to Supabase + Live Ledger
+  const handleConfirmExcelImport = async () => {
+    if (importPreviewRows.length === 0) {
+      toast.error("No parsed rows to import.");
+      return;
+    }
+    setImportSaving(true);
+    const storageKey = `mc_daily_budget_${orgId || "default"}_${date}`;
+    try {
+      const newEntries: DailyBudgetEntry[] = importPreviewRows.map((row, idx) => {
+        const matchedVeh = vehicles.find(
+          (v) =>
+            row.truck_no &&
+            row.truck_no !== "--" &&
+            (v.plate_number.toLowerCase() === row.truck_no.toLowerCase() ||
+              v.name.toLowerCase() === row.truck_no.toLowerCase())
+        );
+        return {
+          id: `excel-${Date.now()}-${idx}`,
+          organisation_id: orgId,
+          budget_date: date,
+          description: row.description,
+          expenses_code: row.expenses_code,
+          requested_by: row.requested_by,
+          category: row.category,
+          truck_no: row.truck_no || "--",
+          vehicle_id: matchedVeh?.id || null,
+          trip_id: null,
+          amount_usd: row.amount_usd,
+          paid_usd: row.paid_usd,
+          balance_usd: row.balance_usd,
+          amount_tzs: row.amount_tzs,
+          paid_tzs: row.paid_tzs,
+          balance_tzs: row.balance_tzs,
+          received_by: row.received_by || "--",
+          payment_method: "cash",
+          voucher_no: "",
+          notes: row.notes || `Imported from Excel (${importFileName})`,
+          created_at: new Date().toISOString(),
+        };
+      });
+
+      if (orgId) {
+        const payload = newEntries.map((n) => ({
+          organisation_id: orgId,
+          budget_date: date,
+          description: n.description,
+          expenses_code: n.expenses_code,
+          requested_by: n.requested_by,
+          category: n.category,
+          truck_no: n.truck_no === "--" ? null : n.truck_no,
+          vehicle_id: n.vehicle_id || null,
+          trip_id: null,
+          amount_usd: n.amount_usd,
+          paid_usd: n.paid_usd,
+          balance_usd: n.balance_usd,
+          amount_tzs: n.amount_tzs,
+          paid_tzs: n.paid_tzs,
+          balance_tzs: n.balance_tzs,
+          received_by: n.received_by === "--" ? null : n.received_by,
+          payment_method: n.payment_method,
+          notes: n.notes || null,
+        }));
+        const { data: insertedRows, error: insertErr } = await (supabase as any)
+          .from("finance_daily_budget_entries")
+          .insert(payload)
+          .select();
+        if (!insertErr && Array.isArray(insertedRows) && insertedRows.length === newEntries.length) {
+          insertedRows.forEach((dbRow: any, i: number) => {
+            newEntries[i].id = dbRow.id;
+          });
+        } else if (insertErr) {
+          console.warn("Could not batch insert Excel rows to Supabase:", insertErr.message);
+        }
+      }
+
+      const updated = [...entries, ...newEntries];
+      setEntries(updated);
+      localStorage.setItem(storageKey, JSON.stringify(updated));
+      toast.success(
+        `Imported ${newEntries.length} budget line(s)! They are now live in the table and included in Download Excel.`
+      );
+      setImportPreviewRows([]);
+      setImportFileName("");
+      setImportModalOpen(false);
+    } catch (err: any) {
+      toast.error(err?.message || "Failed to save imported budget lines");
+    } finally {
+      setImportSaving(false);
+    }
+  };
+
   // CSV Export
   const exportToCSV = () => {
     if (entries.length === 0) {
@@ -1015,12 +1203,39 @@ export function DailyBudgetLedger({
           <Button
             variant="outline"
             size="sm"
+            onClick={exportToExcel}
+            className="h-8 text-xs font-semibold gap-1.5 border-emerald-600/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/10"
+            title="Download live Budget Request Details workbook in Microsoft Excel (.xlsx)"
+          >
+            <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-600" />
+            Download Excel
+          </Button>
+
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              setImportPreviewRows([]);
+              setImportFileName("");
+              setImportSkippedCount(0);
+              setImportModalOpen(true);
+            }}
+            className="h-8 text-xs font-semibold gap-1.5 border-blue-600/40 text-blue-700 dark:text-blue-300 hover:bg-blue-500/10"
+            title="Bulk import multiple Budget Request Details lines from Excel (.xlsx, .xls, .csv)"
+          >
+            <Upload className="h-3.5 w-3.5 text-blue-600" />
+            Import Excel
+          </Button>
+
+          <Button
+            variant="outline"
+            size="sm"
             onClick={exportToCSV}
             className="h-8 text-xs font-semibold gap-1.5"
             title="Download CSV spreadsheet"
           >
             <Download className="h-3.5 w-3.5" />
-            Export CSV
+            CSV
           </Button>
 
           <Button
@@ -1244,7 +1459,9 @@ export function DailyBudgetLedger({
                 <tr>
                   <td colSpan={12} className="py-12 text-center text-muted-foreground">
                     <p className="text-sm font-semibold">No budget line items recorded for this date.</p>
-                    <p className="text-xs mt-1">Click &quot;Add Expense Line&quot; above to create daily budget entries in Tsh and USD.</p>
+                    <p className="text-xs mt-1">
+                      Click &quot;Add Expense Line&quot; or &quot;Import Excel&quot; above to add budget entries in Tsh and USD — all lines automatically appear in Download Excel (.xlsx).
+                    </p>
                   </td>
                 </tr>
               ) : (
@@ -2218,6 +2435,185 @@ export function DailyBudgetLedger({
               </Button>
             </DialogFooter>
           </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* Excel Bulk Import Modal for Budget Request Details */}
+      <Dialog open={importModalOpen} onOpenChange={setImportModalOpen}>
+        <DialogContent className="max-w-4xl max-h-[90vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <FileSpreadsheet className="h-5 w-5 text-emerald-600" />
+              Import Budget Request Details from Excel (.xlsx / .xls / .csv)
+            </DialogTitle>
+            <DialogDescription>
+              Upload an Excel spreadsheet to add multiple budget lines at once without entering them one by one. All imported and manually added lines automatically appear in <strong>Download Excel</strong>.
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-4 py-2">
+            {/* Step 1: Download Template & Upload Zone */}
+            <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 rounded-xl border border-emerald-500/30 bg-emerald-500/[0.04] p-3.5">
+              <div className="text-xs space-y-0.5">
+                <div className="font-bold text-foreground">Need the exact Budget Request Details Excel format?</div>
+                <p className="text-muted-foreground">
+                  Download the template with <code className="font-mono">DESCRIPTION</code>, <code className="font-mono">EXPENSES CODE</code>, <code className="font-mono">REQUESTED BY</code>, <code className="font-mono">AMOUNT (TSH)</code>, <code className="font-mono">AMOUNT (USD)</code>, and <code className="font-mono">RECEIVED BY</code> columns — or re-upload any sheet downloaded from this page.
+                </p>
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={handleDownloadImportTemplate}
+                className="shrink-0 gap-1.5 text-xs border-emerald-600/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/10"
+              >
+                <Download className="h-3.5 w-3.5" />
+                Download Template (.xlsx)
+              </Button>
+            </div>
+
+            <div className="rounded-xl border-2 border-dashed border-border bg-muted/20 p-5 text-center space-y-2.5">
+              <input
+                ref={excelInputRef}
+                type="file"
+                accept=".xlsx,.xls,.csv,.tsv"
+                onChange={handleExcelFileChange}
+                className="hidden"
+                id="daily-budget-excel-upload"
+              />
+              <div className="mx-auto h-10 w-10 rounded-full bg-primary/10 text-primary flex items-center justify-center">
+                {importParsing ? <Loader2 className="h-5 w-5 animate-spin" /> : <Upload className="h-5 w-5" />}
+              </div>
+              <div>
+                <p className="text-xs font-semibold text-foreground">
+                  {importFileName ? `Selected file: ${importFileName}` : "Choose an Excel (.xlsx, .xls) or CSV file"}
+                </p>
+                <p className="text-[11px] text-muted-foreground mt-0.5">
+                  Balances (Tsh &amp; USD), expense codes, and categories are calculated automatically; summary TOTAL rows are safely skipped.
+                </p>
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={importParsing}
+                onClick={() => excelInputRef.current?.click()}
+                className="gap-1.5 text-xs"
+              >
+                <FileSpreadsheet className="h-3.5 w-3.5" />
+                {importFileName ? "Choose Different File" : "Browse Excel / CSV File"}
+              </Button>
+            </div>
+
+            {/* Step 2: Live Preview of Parsed Budget Lines */}
+            {importPreviewRows.length > 0 && (
+              <div className="space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="flex items-center gap-2">
+                    <Badge className="bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 font-semibold">
+                      {importPreviewRows.length} line(s) ready to import for {date}
+                    </Badge>
+                    {importSkippedCount > 0 && (
+                      <span className="text-[11px] text-muted-foreground">
+                        ({importSkippedCount} blank/total row(s) skipped)
+                      </span>
+                    )}
+                  </div>
+                  <div className="font-mono text-[11px] font-bold text-foreground">
+                    Total Tsh:{" "}
+                    {Math.round(
+                      importPreviewRows.reduce((s, r) => s + r.amount_tzs, 0)
+                    ).toLocaleString()}{" "}
+                    · Total USD: $
+                    {importPreviewRows
+                      .reduce((s, r) => s + r.amount_usd, 0)
+                      .toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  </div>
+                </div>
+
+                <div className="max-h-72 overflow-auto rounded-lg border border-border">
+                  <table className="w-full text-[11px] text-left border-collapse">
+                    <thead className="sticky top-0 bg-muted border-b border-border text-[10px] uppercase text-muted-foreground">
+                      <tr>
+                        <th className="py-2 px-2.5">Description</th>
+                        <th className="py-2 px-2">Code</th>
+                        <th className="py-2 px-2">Requested By</th>
+                        <th className="py-2 px-2">Truck</th>
+                        <th className="py-2 px-2 text-right">Amt (Tsh)</th>
+                        <th className="py-2 px-2 text-right">Paid (Tsh)</th>
+                        <th className="py-2 px-2 text-right">Amt (USD)</th>
+                        <th className="py-2 px-2 text-right">Paid (USD)</th>
+                        <th className="py-2 px-2">Received By</th>
+                        <th className="py-2 px-1.5 text-center w-8"></th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-border bg-card">
+                      {importPreviewRows.map((r, idx) => (
+                        <tr key={idx} className="hover:bg-muted/20">
+                          <td className="py-1.5 px-2.5 font-semibold text-foreground">{r.description}</td>
+                          <td className="py-1.5 px-2 font-mono">{r.expenses_code}</td>
+                          <td className="py-1.5 px-2">{r.requested_by}</td>
+                          <td className="py-1.5 px-2 font-mono">{r.truck_no}</td>
+                          <td className="py-1.5 px-2 text-right font-mono">
+                            {r.amount_tzs > 0 ? Math.round(r.amount_tzs).toLocaleString() : "-"}
+                          </td>
+                          <td className="py-1.5 px-2 text-right font-mono text-blue-700 dark:text-blue-400">
+                            {r.paid_tzs > 0 ? Math.round(r.paid_tzs).toLocaleString() : "-"}
+                          </td>
+                          <td className="py-1.5 px-2 text-right font-mono">
+                            {r.amount_usd > 0 ? `$${r.amount_usd.toFixed(2)}` : "-"}
+                          </td>
+                          <td className="py-1.5 px-2 text-right font-mono text-emerald-700 dark:text-emerald-400">
+                            {r.paid_usd > 0 ? `$${r.paid_usd.toFixed(2)}` : "-"}
+                          </td>
+                          <td className="py-1.5 px-2">{r.received_by}</td>
+                          <td className="py-1.5 px-1.5 text-center">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setImportPreviewRows((prev) => prev.filter((_, i) => i !== idx))
+                              }
+                              className="text-rose-500 hover:text-rose-700"
+                              title="Remove row"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+          </div>
+
+          <DialogFooter className="gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setImportModalOpen(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              disabled={importPreviewRows.length === 0 || importSaving}
+              onClick={() => void handleConfirmExcelImport()}
+              className="gap-1.5 font-semibold"
+            >
+              {importSaving ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <CheckCircle className="h-3.5 w-3.5" />
+              )}
+              {importSaving
+                ? "Importing..."
+                : `Import ${importPreviewRows.length} Budget Line(s)`}
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
     </div>

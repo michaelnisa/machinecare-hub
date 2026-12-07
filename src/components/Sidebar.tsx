@@ -139,7 +139,7 @@ export function Sidebar() {
         { to: "/finance/fuel", label: "Fuel Finance", icon: Fuel },
         { to: "/finance/trips", label: "Trip Revenue & Costs", icon: Route },
         { to: "/finance/invoices", label: "Customers & Invoicing", icon: FileText },
-        { to: "/finance/budgeting", label: "Budgeting", icon: PiggyBank },
+        { to: "/finance/budgeting", label: "Budget", icon: PiggyBank },
         { to: "/finance/payroll", label: "Staff Payroll & Overtime", icon: Banknote },
         { to: "/finance/suppliers", label: "Supplier Payments", icon: Building2 },
         { to: "/finance/ap-ar", label: "AP & AR Aging", icon: Calendar },
@@ -379,6 +379,7 @@ export function Sidebar() {
           { to: "/fleet/truck-alerts", label: "Truck Alerts Report", icon: AlertTriangle },
           { to: "/live", label: "Live TV", icon: Tv },
           { to: "/fleet/trips", label: "Trips", icon: Route },
+          ...(isLogistix ? [{ to: "/fleet/customer-order-requests", label: "Customer Order Request", icon: ClipboardList }] : []),
           { to: "/fleet/approvals", label: "Approvals", icon: ShieldCheck },
           { to: "/fleet/documents", label: "Documents", icon: FileText },
           { to: "/fleet/tyres", label: "Tyres", icon: CircleDot },
@@ -397,7 +398,6 @@ export function Sidebar() {
             icon: ClipboardList,
           },
           { to: "/fleet/technicians", label: "Technicians", icon: UserCog },
-          { to: "/fault-reports", label: "Fault reports", icon: AlertTriangle },
           { to: "/maintenance/calendar", label: "Maintenance Calendar", icon: Calendar },
           { to: "/maintenance/schedules", label: "PM Schedules", icon: ClipboardCheck },
           {
@@ -470,6 +470,7 @@ export function Sidebar() {
           { to: "/fleet/truck-alerts", label: "Truck Alerts Report", icon: AlertTriangle },
           { to: "/live", label: "Live TV", icon: Tv },
           { to: "/fleet/trips", label: "Trips & Dispatch", icon: Route },
+          ...(isLogistix ? [{ to: "/fleet/customer-order-requests", label: "Customer Order Request", icon: ClipboardList }] : []),
           { to: "/fuel", label: "Fuel & Bowser Logs", icon: Fuel },
           { to: "/fleet/inspections", label: "Pre-Trip Inspections", icon: CheckCircle2 },
           { to: "/fleet/documents", label: "Fleet Compliance & Docs", icon: FileText },
@@ -495,7 +496,6 @@ export function Sidebar() {
           { to: "/work-orders", label: "Job Cards & Repairs", icon: ClipboardList },
           { to: "/maintenance/schedules", label: "Preventive Schedules", icon: ClipboardCheck },
           { to: "/maintenance/calendar", label: "Maintenance Calendar", icon: Calendar },
-          { to: "/fault-reports", label: "Defects & Fault Reports", icon: AlertTriangle },
           { to: "/fleet/tyres", label: "Tyre & Axle Matrix", icon: CircleDot },
           { to: "/fleet/vehicles?tab=plant", label: "Plant & Auxiliary Assets", icon: Factory },
           { to: "/fleet/technicians", label: "Technicians & Rosters", icon: UserCog },
@@ -537,7 +537,7 @@ export function Sidebar() {
           { to: "/finance/expenses", label: "Expense Vouchers", icon: Receipt },
           { to: "/finance/fuel", label: "Fuel Reconciliation", icon: Fuel },
           { to: "/finance/vehicle-profitability", label: "Chassis Profit & Loss", icon: TrendingUp },
-          { to: "/finance/budgeting", label: "Fleet & Depots Budget", icon: PiggyBank },
+          { to: "/finance/budgeting", label: "Budget", icon: PiggyBank },
           { to: "/finance/payroll", label: "Staff Payroll & Overtime", icon: Banknote },
           { to: "/finance/suppliers", label: "Supplier AP & Bills", icon: Building2 },
           { to: "/finance/invoices", label: "Customer Billing & AR", icon: FileText },
@@ -781,6 +781,7 @@ export function Sidebar() {
           { to: "/fleet/live-map", label: "Live Telematics & GPS", icon: MapPin },
           { to: "/fleet/truck-alerts", label: "Truck Alerts Report", icon: AlertTriangle },
           { to: "/fleet/trips", label: "Trips & Dispatch", icon: Route },
+          ...(isLogistix ? [{ to: "/fleet/customer-order-requests", label: "Customer Order Request", icon: ClipboardList }] : []),
           { to: "/fuel", label: "Fuel & Bowser Logs", icon: Fuel },
           { to: "/fleet/inspections", label: "Pre-Trip Inspections", icon: CheckCircle2 },
           { to: "/fleet/documents", label: "Fleet Compliance & Docs", icon: FileText },
@@ -807,7 +808,6 @@ export function Sidebar() {
         items: [
           { to: "/fleet/tyres", label: "Tyre & Axle Matrix", icon: CircleDot },
           { to: "/work-orders", label: "Job Cards & Repairs", icon: ClipboardList },
-          { to: "/fault-reports", label: "Defects & Fault Reports", icon: AlertTriangle },
           { to: "/maintenance/schedules", label: "Preventive Schedules", icon: ClipboardCheck },
           { to: "/maintenance/calendar", label: "Maintenance Calendar", icon: Calendar },
         ],
@@ -829,7 +829,7 @@ export function Sidebar() {
         ],
       },
     ],
-    [t, isEnterpriseOrg],
+    [t, isEnterpriseOrg, isLogistix],
   );
 
   const safetyDeptGroups: NavGroup[] = useMemo(
@@ -964,7 +964,7 @@ export function Sidebar() {
           { to: "/finance/trips", label: "Trip Revenue & Costs", icon: Route },
           { to: "/fleet/trips", label: "Trips & Dispatch (Edit Costs)", icon: Truck },
           { to: "/finance/vehicle-profitability", label: "Chassis Profit & Loss", icon: TrendingUp },
-          { to: "/finance/budgeting", label: "Fleet & Depots Budget", icon: PiggyBank },
+          { to: "/finance/budgeting", label: "Budget", icon: PiggyBank },
           { to: "/finance/payroll", label: "Staff Payroll & Overtime", icon: Banknote },
           { to: "/hr?tab=loans", label: "Staff Loans & Advances", icon: Wallet },
           { to: "/finance/suppliers", label: "Supplier AP & Bills", icon: Building2 },
@@ -1013,7 +1013,6 @@ export function Sidebar() {
         label: "Workshop & Maintenance",
         items: [
           { to: "/work-orders", label: "Job Cards & Repairs", icon: ClipboardList },
-          { to: "/fault-reports", label: "Defects & Fault Reports", icon: AlertTriangle },
           { to: "/maintenance/schedules", label: "Preventive Schedules", icon: ClipboardCheck },
           { to: "/maintenance/calendar", label: "Maintenance Calendar", icon: Calendar },
           { to: "/checklist-templates", label: "Inspection Checklists", icon: ClipboardCheck },
@@ -1061,12 +1060,12 @@ export function Sidebar() {
           { to: "/fleet/live-map", label: "Live Telematics & GPS", icon: MapPin },
           { to: "/fleet/truck-alerts", label: "Truck Alerts Report", icon: AlertTriangle },
           { to: "/fleet/trips", label: "Trips & Dispatch", icon: Route },
+          ...(isLogistix ? [{ to: "/fleet/customer-order-requests", label: "Customer Order Request", icon: ClipboardList }] : []),
           ...(isEnterpriseOrg
             ? [{ to: "/fleet/fuel-requisition", label: "Fuel Requisition", icon: Fuel }]
             : []),
           { to: "/fuel", label: "Fuel & Bowser Logs", icon: Fuel },
           { to: "/fleet/inspections", label: "Pre-Trip Inspections", icon: CheckCircle2 },
-          { to: "/fault-reports", label: "Fault Reports", icon: AlertTriangle },
           { to: "/fleet/documents", label: "Fleet Compliance & Docs", icon: FileText },
           { to: "/fleet/approvals", label: "Approvals", icon: ShieldCheck },
         ],
@@ -1079,7 +1078,7 @@ export function Sidebar() {
         ],
       },
     ],
-    [t, isEnterpriseOrg],
+    [t, isEnterpriseOrg, isLogistix],
   );
 
   const procurementRoleGroups: NavGroup[] = useMemo(

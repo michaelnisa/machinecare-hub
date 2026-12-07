@@ -19,8 +19,8 @@ export default function FinanceBudgeting() {
   return (
     <div className="space-y-5 p-6 animate-fade-in">
       <FinanceNavHeader
-        title="Daily Budget & Disbursements"
-        subtitle="Manage daily operating budgets in Tsh and USD, and compile Monthly & Yearly total reports directly from your daily budget entries."
+        title="Budget"
+        subtitle="Manage daily operating budgets in Tsh and USD, bulk import from Excel, download live Excel (.xlsx) sheets, and compile Monthly & Yearly PDF reports."
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <Button
