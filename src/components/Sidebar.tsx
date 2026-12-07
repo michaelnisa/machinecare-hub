@@ -376,7 +376,6 @@ export function Sidebar() {
         items: [
           { to: "/fleet/vehicles", label: "Vehicles", icon: Truck },
           { to: "/fleet/live-map", label: "Live GPS Fleet", icon: MapPin },
-          { to: "/fleet/truck-alerts", label: "Truck Alerts Report", icon: AlertTriangle },
           { to: "/live", label: "Live TV", icon: Tv },
           { to: "/fleet/trips", label: "Trips", icon: Route },
           ...(isLogistix ? [{ to: "/fleet/customer-order-requests", label: "Customer Order Request", icon: ClipboardList }] : []),
@@ -467,7 +466,6 @@ export function Sidebar() {
           { to: "/dashboard", label: "Fleet Dashboard", icon: LayoutDashboard },
           { to: "/fleet/vehicles", label: "Vehicles & Assets", icon: Truck },
           { to: "/fleet/live-map", label: "Live Telematics & GPS", icon: MapPin },
-          { to: "/fleet/truck-alerts", label: "Truck Alerts Report", icon: AlertTriangle },
           { to: "/live", label: "Live TV", icon: Tv },
           { to: "/fleet/trips", label: "Trips & Dispatch", icon: Route },
           ...(isLogistix ? [{ to: "/fleet/customer-order-requests", label: "Customer Order Request", icon: ClipboardList }] : []),
@@ -779,7 +777,6 @@ export function Sidebar() {
           { to: "/fleet/vehicles", label: "Vehicles & Assets", icon: Truck },
           { to: "/fleet/drivers", label: "Drivers & Roster", icon: Contact },
           { to: "/fleet/live-map", label: "Live Telematics & GPS", icon: MapPin },
-          { to: "/fleet/truck-alerts", label: "Truck Alerts Report", icon: AlertTriangle },
           { to: "/fleet/trips", label: "Trips & Dispatch", icon: Route },
           ...(isLogistix ? [{ to: "/fleet/customer-order-requests", label: "Customer Order Request", icon: ClipboardList }] : []),
           { to: "/fuel", label: "Fuel & Bowser Logs", icon: Fuel },
@@ -843,7 +840,6 @@ export function Sidebar() {
             ? [
                 { to: "/fleet/inspections", label: "Pre-Trip Inspections", icon: CheckCircle2 },
                 { to: "/fleet/live-map", label: "Live Telematics & GPS", icon: MapPin },
-                { to: "/fleet/truck-alerts", label: "Truck Alerts Report", icon: AlertTriangle },
               ]
             : []),
           { to: "/safety/supervisor-radar", label: "Supervisor Radar", icon: MapPin },
@@ -1058,7 +1054,6 @@ export function Sidebar() {
           { to: "/fleet/vehicles", label: "Vehicles & Assets", icon: Truck },
           { to: "/fleet/drivers", label: "Drivers & Roster", icon: Contact },
           { to: "/fleet/live-map", label: "Live Telematics & GPS", icon: MapPin },
-          { to: "/fleet/truck-alerts", label: "Truck Alerts Report", icon: AlertTriangle },
           { to: "/fleet/trips", label: "Trips & Dispatch", icon: Route },
           ...(isLogistix ? [{ to: "/fleet/customer-order-requests", label: "Customer Order Request", icon: ClipboardList }] : []),
           ...(isEnterpriseOrg
