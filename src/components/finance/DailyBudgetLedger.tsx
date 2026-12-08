@@ -69,6 +69,7 @@ export interface DailyBudgetEntry {
   organisation_id?: string;
   budget_date: string;
   description: string;
+  expenses_for?: string;
   expenses_code: string;
   requested_by: string;
   category: string;
@@ -262,6 +263,7 @@ export function DailyBudgetLedger({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [formData, setFormData] = useState({
     description: "",
+    expenses_for: "",
     expenses_code: suggestExpenseCode(BUDGET_CATEGORIES[0]),
     requested_by: "",
     category: BUDGET_CATEGORIES[0],
@@ -371,6 +373,7 @@ export function DailyBudgetLedger({
               organisation_id: d.organisation_id,
               budget_date: d.budget_date,
               description: d.description || "",
+              expenses_for: d.expenses_for || "",
               expenses_code: d.expenses_code || suggestExpenseCode(d.category),
               requested_by: d.requested_by || "",
               category: d.category || "Contingency / Other",
@@ -504,6 +507,7 @@ export function DailyBudgetLedger({
 
     const storageKey = `mc_daily_budget_${orgId || "default"}_${date}`;
 
+    const resolvedExpensesFor = formData.expenses_for.trim();
     const resolvedExpensesCode = formData.expenses_code.trim().toUpperCase() || suggestExpenseCode(formData.category);
     const resolvedRequestedBy = formData.requested_by.trim() || profile?.full_name || "--";
 
@@ -514,6 +518,7 @@ export function DailyBudgetLedger({
           return {
             ...entry,
             description: formData.description.trim(),
+            expenses_for: resolvedExpensesFor,
             expenses_code: resolvedExpensesCode,
             requested_by: resolvedRequestedBy,
             category: formData.category,
@@ -548,6 +553,7 @@ export function DailyBudgetLedger({
             .from("finance_daily_budget_entries" as any)
             .update({
               description: formData.description.trim(),
+              expenses_for: resolvedExpensesFor || null,
               expenses_code: resolvedExpensesCode,
               requested_by: resolvedRequestedBy === "--" ? null : resolvedRequestedBy,
               category: formData.category,
@@ -580,6 +586,7 @@ export function DailyBudgetLedger({
         organisation_id: orgId,
         budget_date: date,
         description: formData.description.trim(),
+        expenses_for: resolvedExpensesFor,
         expenses_code: resolvedExpensesCode,
         requested_by: resolvedRequestedBy,
         category: formData.category,
@@ -611,6 +618,7 @@ export function DailyBudgetLedger({
               organisation_id: orgId,
               budget_date: date,
               description: newEntry.description,
+              expenses_for: newEntry.expenses_for || null,
               expenses_code: newEntry.expenses_code,
               requested_by: newEntry.requested_by === "--" ? null : newEntry.requested_by,
               category: newEntry.category,
@@ -715,6 +723,7 @@ export function DailyBudgetLedger({
     setEditingId(entry.id);
     setFormData({
       description: entry.description,
+      expenses_for: entry.expenses_for === "--" ? "" : entry.expenses_for || "",
       expenses_code: entry.expenses_code || suggestExpenseCode(entry.category),
       requested_by: entry.requested_by === "--" ? "" : entry.requested_by || "",
       category: entry.category,
@@ -738,6 +747,7 @@ export function DailyBudgetLedger({
     setEditingId(null);
     setFormData({
       description: "",
+      expenses_for: "",
       expenses_code: suggestExpenseCode(BUDGET_CATEGORIES[0]),
       requested_by: profile?.full_name || "",
       category: BUDGET_CATEGORIES[0],
@@ -860,6 +870,7 @@ export function DailyBudgetLedger({
       const matchSearch =
         q === "" ||
         String(e.description || "").toLowerCase().includes(q) ||
+        String(e.expenses_for || "").toLowerCase().includes(q) ||
         String(e.expenses_code || "").toLowerCase().includes(q) ||
         String(e.requested_by || "").toLowerCase().includes(q) ||
         String(e.truck_no || "").toLowerCase().includes(q) ||
@@ -1003,6 +1014,7 @@ export function DailyBudgetLedger({
           organisation_id: orgId,
           budget_date: effectiveDate,
           description: row.description,
+          expenses_for: row.expenses_for || "",
           expenses_code: row.expenses_code,
           requested_by: row.requested_by,
           category: row.category,
@@ -1028,6 +1040,7 @@ export function DailyBudgetLedger({
           organisation_id: orgId,
           budget_date: n.budget_date,
           description: n.description,
+          expenses_for: n.expenses_for || null,
           expenses_code: n.expenses_code,
           requested_by: n.requested_by,
           category: n.category,
@@ -1110,6 +1123,7 @@ export function DailyBudgetLedger({
     }
     const headers = [
       "DESCRIPTION",
+      "EXPENSES FOR",
       "EXPENSES CODE",
       "REQUESTED BY",
       "TRUCK NO",
@@ -1128,6 +1142,7 @@ export function DailyBudgetLedger({
       const settlement = computeDailyBudgetSettlement(e);
       return [
         `"${e.description.replace(/"/g, '""')}"`,
+        `"${(e.expenses_for || "").replace(/"/g, '""')}"`,
         `"${(e.expenses_code || suggestExpenseCode(e.category)).replace(/"/g, '""')}"`,
         `"${(e.requested_by || "").replace(/"/g, '""')}"`,
         `"${e.truck_no}"`,
@@ -1474,7 +1489,7 @@ export function DailyBudgetLedger({
             <thead>
               {/* Top grouping header for Tsh and USD separation */}
               <tr className="bg-muted/80 border-b border-border text-[11px] uppercase tracking-wider font-extrabold text-foreground">
-                <th colSpan={3} className="py-2 px-3 border-r border-border text-left">
+                <th colSpan={4} className="py-2 px-3 border-r border-border text-left">
                   Budget Request Details
                 </th>
                 <th colSpan={3} className="py-2 px-3 border-r border-border text-center bg-blue-500/10 text-blue-950 dark:text-blue-300">
@@ -1489,6 +1504,7 @@ export function DailyBudgetLedger({
               </tr>
               <tr className="bg-muted/40 border-b border-border text-[10px] font-bold text-muted-foreground uppercase tracking-wider">
                 <th className="py-3 px-3 min-w-[200px]">Description</th>
+                <th className="py-3 px-3 min-w-[145px]">Expenses For</th>
                 <th className="py-3 px-3 min-w-[115px]">Expenses Code</th>
                 <th className="py-3 px-3 min-w-[125px] border-r border-border">Requested By</th>
 
@@ -1523,7 +1539,7 @@ export function DailyBudgetLedger({
             <tbody className="divide-y divide-border font-sans">
               {filteredEntries.length === 0 ? (
                 <tr>
-                  <td colSpan={12} className="py-12 text-center text-muted-foreground">
+                  <td colSpan={13} className="py-12 text-center text-muted-foreground">
                     <p className="text-sm font-semibold">No budget line items recorded for this date.</p>
                     <p className="text-xs mt-1">
                       Click &quot;Add Expense Line&quot; or &quot;Import Excel&quot; above to add budget entries in Tsh and USD — all lines automatically appear in Download Excel (.xlsx).
@@ -1557,7 +1573,16 @@ export function DailyBudgetLedger({
                         {row.notes && <div className="text-[10px] text-muted-foreground mt-0.5">{row.notes}</div>}
                       </td>
 
-                      {/* 2. EXPENSES CODE */}
+                      {/* 2. EXPENSES FOR */}
+                      <td className="py-2.5 px-3 text-foreground">
+                        {row.expenses_for && row.expenses_for !== "--" ? (
+                          <span>{row.expenses_for}</span>
+                        ) : (
+                          <span className="text-muted-foreground">--</span>
+                        )}
+                      </td>
+
+                      {/* 3. EXPENSES CODE */}
                       <td className="py-2.5 px-3">
                         <Badge variant="outline" className="text-[10px] font-mono font-bold bg-muted/40">
                           {row.expenses_code || suggestExpenseCode(row.category)}
@@ -1718,7 +1743,7 @@ export function DailyBudgetLedger({
             {filteredEntries.length > 0 && (
               <tfoot>
                 <tr className="bg-muted/90 border-t-2 border-border font-extrabold text-foreground">
-                  <td colSpan={3} className="py-3 px-3 text-right uppercase tracking-wider text-[11px] border-r border-border">
+                  <td colSpan={4} className="py-3 px-3 text-right uppercase tracking-wider text-[11px] border-r border-border">
                     Daily Totals ({filteredEntries.length} lines):
                   </td>
 
@@ -1780,6 +1805,7 @@ export function DailyBudgetLedger({
             <thead>
               <tr className="bg-slate-200 border-b border-slate-900 text-[10px] uppercase font-bold">
                 <th className="p-2 border border-slate-900 text-left">Description</th>
+                <th className="p-2 border border-slate-900 text-left">Expenses For</th>
                 <th className="p-2 border border-slate-900 text-left">Expenses Code</th>
                 <th className="p-2 border border-slate-900 text-left">Requested By</th>
                 <th className="p-2 border border-slate-900 text-right">Amount (Tsh)</th>
@@ -1798,6 +1824,7 @@ export function DailyBudgetLedger({
                 return (
                   <tr key={idx} className="border-b border-slate-400">
                     <td className="p-1.5 border border-slate-400 font-semibold">{item.description}</td>
+                    <td className="p-1.5 border border-slate-400">{item.expenses_for || "--"}</td>
                     <td className="p-1.5 border border-slate-400 font-mono">{item.expenses_code || suggestExpenseCode(item.category)}</td>
                     <td className="p-1.5 border border-slate-400">{item.requested_by || "--"}</td>
                     <td className="p-1.5 border border-slate-400 text-right font-mono">{item.amount_tzs > 0 ? Math.round(item.amount_tzs).toLocaleString() : "-"}</td>
@@ -1812,7 +1839,7 @@ export function DailyBudgetLedger({
                 );
               })}
               <tr className="font-black bg-slate-100 border-t-2 border-slate-900">
-                <td colSpan={3} className="p-2 border border-slate-900 text-right">TOTALS:</td>
+                <td colSpan={4} className="p-2 border border-slate-900 text-right">TOTALS:</td>
                 <td className="p-2 border border-slate-900 text-right font-mono">{Math.round(totals.amount_tzs).toLocaleString()}</td>
                 <td className="p-2 border border-slate-900 text-right font-mono">{Math.round(totals.paid_tzs).toLocaleString()}</td>
                 <td className="p-2 border border-slate-900 text-right font-mono">{Math.round(totals.balance_tzs).toLocaleString()}</td>
@@ -1854,6 +1881,7 @@ export function DailyBudgetLedger({
           <thead>
             <tr className="bg-gray-100 border-b border-black text-[10px]">
               <th className="p-2 border border-black text-left">DESCRIPTION</th>
+              <th className="p-2 border border-black text-left">EXPENSES FOR</th>
               <th className="p-2 border border-black text-left">EXPENSES CODE</th>
               <th className="p-2 border border-black text-left">REQUESTED BY</th>
               <th className="p-2 border border-black text-right">AMOUNT (TSH)</th>
@@ -1872,6 +1900,7 @@ export function DailyBudgetLedger({
               return (
                 <tr key={idx} className="border-b border-black">
                   <td className="p-1.5 border border-black font-medium">{item.description}</td>
+                  <td className="p-1.5 border border-black">{item.expenses_for || "--"}</td>
                   <td className="p-1.5 border border-black font-mono">{item.expenses_code || suggestExpenseCode(item.category)}</td>
                   <td className="p-1.5 border border-black">{item.requested_by || "--"}</td>
                   <td className="p-1.5 border border-black text-right font-mono">{item.amount_tzs > 0 ? Math.round(item.amount_tzs).toLocaleString() : "-"}</td>
@@ -1886,7 +1915,7 @@ export function DailyBudgetLedger({
               );
             })}
             <tr className="font-bold bg-gray-100 border-t-2 border-black">
-              <td colSpan={3} className="p-2 border border-black text-right">TOTALS:</td>
+              <td colSpan={4} className="p-2 border border-black text-right">TOTALS:</td>
               <td className="p-2 border border-black text-right font-mono">{Math.round(totals.amount_tzs).toLocaleString()}</td>
               <td className="p-2 border border-black text-right font-mono">{Math.round(totals.paid_tzs).toLocaleString()}</td>
               <td className="p-2 border border-black text-right font-mono">{Math.round(totals.balance_tzs).toLocaleString()}</td>
@@ -1932,7 +1961,7 @@ export function DailyBudgetLedger({
           </DialogHeader>
 
           <form onSubmit={handleSaveEntry} className="space-y-4 py-2">
-            {/* 1. Description, Expenses Code & Requested By */}
+            {/* 1. Description, Expenses For, Expenses Code & Requested By */}
             <div className="space-y-1.5">
               <Label className="text-xs font-bold">DESCRIPTION *</Label>
               <Input
@@ -1944,7 +1973,17 @@ export function DailyBudgetLedger({
               />
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="space-y-1.5">
+                <Label className="text-xs font-bold">EXPENSES FOR</Label>
+                <Input
+                  placeholder="e.g. Truck T 482 DXK, Office, Dar–Lubumbashi Trip"
+                  value={formData.expenses_for}
+                  onChange={(e) => setFormData({ ...formData, expenses_for: e.target.value })}
+                  className="text-xs"
+                />
+              </div>
+
               <div className="space-y-1.5">
                 <Label className="text-xs font-bold">EXPENSES CODE *</Label>
                 <Input
@@ -2555,7 +2594,7 @@ export function DailyBudgetLedger({
               <div className="text-xs space-y-0.5">
                 <div className="font-bold text-foreground">Need the exact Daily Budget Request Details Excel format?</div>
                 <p className="text-muted-foreground">
-                  Download the template with <code className="font-mono">DESCRIPTION</code>, <code className="font-mono">EXPENSES CODE</code>, <code className="font-mono">REQUESTED BY</code>, <code className="font-mono">AMOUNT (TSH)</code>, <code className="font-mono">AMOUNT (USD)</code>, <code className="font-mono">RECEIVED BY</code>, and <code className="font-mono">DATE</code> columns.
+                  Download the template with <code className="font-mono">DESCRIPTION</code>, <code className="font-mono">EXPENSES FOR</code>, <code className="font-mono">EXPENSES CODE</code>, <code className="font-mono">REQUESTED BY</code>, <code className="font-mono">AMOUNT (TSH)</code>, <code className="font-mono">AMOUNT (USD)</code>, <code className="font-mono">RECEIVED BY</code>, and <code className="font-mono">DATE</code> columns.
                 </p>
               </div>
               <Button
@@ -2640,7 +2679,8 @@ export function DailyBudgetLedger({
                       <tr>
                         <th className="py-2 px-2">Daily Date</th>
                         <th className="py-2 px-2.5">Description</th>
-                        <th className="py-2 px-2">Code</th>
+                        <th className="py-2 px-2">Expenses For</th>
+                        <th className="py-2 px-2">Expenses Code</th>
                         <th className="py-2 px-2">Requested By</th>
                         <th className="py-2 px-2">Truck</th>
                         <th className="py-2 px-2 text-right">Amt (Tsh)</th>
@@ -2658,6 +2698,7 @@ export function DailyBudgetLedger({
                             {importUseRowDates ? r.budget_date || importTargetDate : importTargetDate}
                           </td>
                           <td className="py-1.5 px-2.5 font-semibold text-foreground">{r.description}</td>
+                          <td className="py-1.5 px-2 text-foreground">{r.expenses_for || "--"}</td>
                           <td className="py-1.5 px-2 font-mono">{r.expenses_code}</td>
                           <td className="py-1.5 px-2">{r.requested_by}</td>
                           <td className="py-1.5 px-2 font-mono">{r.truck_no}</td>

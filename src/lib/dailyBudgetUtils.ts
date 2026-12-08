@@ -104,6 +104,7 @@ export interface DailyBudgetEntryLike {
   id: string;
   budget_date: string;
   description: string;
+  expenses_for?: string | null;
   expenses_code?: string | null;
   requested_by?: string | null;
   category?: string | null;
@@ -668,6 +669,7 @@ export function buildBudgetPeriodSummaryXlsx(
 
 export const BUDGET_EXCEL_HEADERS = [
   "DESCRIPTION",
+  "EXPENSES FOR",
   "EXPENSES CODE",
   "REQUESTED BY",
   "TRUCK NO",
@@ -687,6 +689,7 @@ export const BUDGET_EXCEL_HEADERS = [
 export interface ImportedBudgetLine {
   budget_date: string;
   description: string;
+  expenses_for: string;
   expenses_code: string;
   requested_by: string;
   truck_no: string;
@@ -826,6 +829,8 @@ export function parseBudgetImportGrid(
         c.includes("tzs") ||
         c.includes("usd") ||
         c.includes("amount") ||
+        c.includes("expenses for") ||
+        c.includes("expense for") ||
         c.includes("expenses code") ||
         c.includes("expense code")
     );
@@ -843,6 +848,13 @@ export function parseBudgetImportGrid(
     "particulars",
     "item",
     "details",
+  ]);
+  const colExpFor = matchBudgetColumnIndex(headers, [
+    "expenses for",
+    "expense for",
+    "exp for",
+    "expense purpose",
+    "purpose",
   ]);
   const colCode = matchBudgetColumnIndex(headers, [
     "expenses code",
@@ -944,6 +956,7 @@ export function parseBudgetImportGrid(
     items.push({
       budget_date: normalizeExcelDate(getCell(colDate), defaultDate),
       description: rawDesc,
+      expenses_for: getCell(colExpFor),
       expenses_code,
       requested_by: getCell(colReqBy) || defaultRequestedBy || "Fleet Operations",
       truck_no: getCell(colTruck) || "--",
@@ -983,6 +996,7 @@ export function buildBudgetLedgerXlsx(
     "",
     "",
     "",
+    "",
     "TANZANIAN SHILLINGS (TSH)",
     "",
     "",
@@ -1016,6 +1030,7 @@ export function buildBudgetLedgerXlsx(
 
     rows.push([
       e.description || "",
+      e.expenses_for && e.expenses_for !== "--" ? e.expenses_for : "",
       e.expenses_code || suggestExpenseCode(e.category),
       e.requested_by || "",
       e.truck_no && e.truck_no !== "--" ? e.truck_no : "",
@@ -1040,6 +1055,7 @@ export function buildBudgetLedgerXlsx(
       "",
       "",
       "",
+      "",
       sumAmtTzs,
       sumPaidTzs,
       sumBalTzs,
@@ -1056,7 +1072,7 @@ export function buildBudgetLedgerXlsx(
   return createRichXlsxWorkbook({
     sheetName: "Budget Request Details",
     rows,
-    columnWidths: [34, 15, 18, 14, 24, 16, 16, 16, 14, 14, 14, 12, 20, 12, 24],
+    columnWidths: [34, 22, 15, 18, 14, 24, 16, 16, 16, 14, 14, 14, 12, 20, 12, 24],
   });
 }
 
@@ -1069,6 +1085,7 @@ export function buildBudgetImportTemplateXlsx(date: string): Uint8Array {
       id: "tpl-1",
       budget_date: date,
       description: "Diesel Fuel 350L - ASAS FUEL",
+      expenses_for: "Truck T 482 DXK — Dar to Lubumbashi",
       expenses_code: "EXP-FUEL",
       requested_by: "Fleet Operations",
       truck_no: "T 482 DXK",
@@ -1084,6 +1101,7 @@ export function buildBudgetImportTemplateXlsx(date: string): Uint8Array {
       id: "tpl-2",
       budget_date: date,
       description: "Tunduma Border Transit Clearance",
+      expenses_for: "Border Clearance — Truck T 915 DBM",
       expenses_code: "EXP-BORDER",
       requested_by: "Dispatch Officer",
       truck_no: "T 915 DBM",

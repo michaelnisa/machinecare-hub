@@ -91,6 +91,7 @@ export function DailyBudgetSummaryReportDialog({
                 id: d.id,
                 budget_date: d.budget_date,
                 description: d.description || "",
+                expenses_for: d.expenses_for || "",
                 expenses_code: d.expenses_code || suggestExpenseCode(d.category),
                 requested_by: d.requested_by || "",
                 category: d.category || "",
@@ -239,6 +240,7 @@ export function DailyBudgetSummaryReportDialog({
     const headers = [
       "DATE",
       "DESCRIPTION",
+      "EXPENSES FOR",
       "EXPENSES CODE",
       "REQUESTED BY",
       "AMOUNT (TSH)",
@@ -255,6 +257,7 @@ export function DailyBudgetSummaryReportDialog({
       return [
         e.budget_date,
         `"${String(e.description || "").replace(/"/g, '""')}"`,
+        `"${String(e.expenses_for || "").replace(/"/g, '""')}"`,
         `"${String(e.expenses_code || suggestExpenseCode(e.category)).replace(/"/g, '""')}"`,
         `"${String(e.requested_by || "").replace(/"/g, '""')}"`,
         st.amountTzs,
@@ -626,7 +629,8 @@ export function DailyBudgetSummaryReportDialog({
                         <tr>
                           <th className="p-1.5 text-left border border-slate-300">Date</th>
                           <th className="p-1.5 text-left border border-slate-300">Description</th>
-                          <th className="p-1.5 text-left border border-slate-300">Code</th>
+                          <th className="p-1.5 text-left border border-slate-300">Expenses For</th>
+                          <th className="p-1.5 text-left border border-slate-300">Expenses Code</th>
                           <th className="p-1.5 text-left border border-slate-300">Requested By</th>
                           <th className="p-1.5 text-right border border-slate-300">Amt (Tsh)</th>
                           <th className="p-1.5 text-right border border-slate-300">Paid (Tsh)</th>
@@ -644,6 +648,7 @@ export function DailyBudgetSummaryReportDialog({
                             <tr key={row.id} className="border-b border-slate-200">
                               <td className="p-1.5 font-mono whitespace-nowrap border border-slate-200">{row.budget_date}</td>
                               <td className="p-1.5 font-medium border border-slate-200">{row.description}</td>
+                              <td className="p-1.5 border border-slate-200">{row.expenses_for || "--"}</td>
                               <td className="p-1.5 font-mono border border-slate-200">{row.expenses_code || suggestExpenseCode(row.category)}</td>
                               <td className="p-1.5 border border-slate-200">{row.requested_by || "--"}</td>
                               <td className="p-1.5 text-right font-mono border border-slate-200">{st.amountTzs > 0 ? st.amountTzs.toLocaleString() : "-"}</td>

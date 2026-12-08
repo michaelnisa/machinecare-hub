@@ -43,7 +43,7 @@ export default function FinanceBudgeting() {
         const { data, error } = await (supabase as any)
           .from("finance_daily_budget_entries")
           .select(
-            "id, budget_date, description, expenses_code, requested_by, category, truck_no, amount_tzs, paid_tzs, balance_tzs, amount_usd, paid_usd, balance_usd, received_by"
+            "id, budget_date, description, expenses_for, expenses_code, requested_by, category, truck_no, amount_tzs, paid_tzs, balance_tzs, amount_usd, paid_usd, balance_usd, received_by"
           )
           .eq("organisation_id", orgId)
           .gte("budget_date", startDate)
@@ -56,6 +56,7 @@ export default function FinanceBudgeting() {
               id: d.id,
               budget_date: d.budget_date,
               description: d.description || "",
+              expenses_for: d.expenses_for || "",
               expenses_code: d.expenses_code || suggestExpenseCode(d.category),
               requested_by: d.requested_by || "",
               category: d.category || "",

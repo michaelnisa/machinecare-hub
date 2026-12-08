@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import { convertToTzs, DEFAULT_USD_TO_TZS_RATE } from "@/services/crossBorderCorridors";
 import { computeFuelPeriodRange, buildFuelCostReport } from "@/lib/fuelReportUtils";
 import {
+  BUDGET_EXCEL_HEADERS,
   suggestExpenseCode,
   computeDailyBudgetSettlement,
   buildDailyBudgetPeriodSummary,
@@ -276,11 +277,18 @@ describe("Daily Budget Expenses Codes & Dual-Currency Settlement", () => {
     expect(parseBudgetMoneyValue("220,000/-")).toBe(220000);
     expect(parseBudgetMoneyValue("-")).toBe(0);
 
+    // Exact column order: DESCRIPTION -> EXPENSES FOR -> EXPENSES CODE -> REQUESTED BY -> ...
+    expect(BUDGET_EXCEL_HEADERS[0]).toBe("DESCRIPTION");
+    expect(BUDGET_EXCEL_HEADERS[1]).toBe("EXPENSES FOR");
+    expect(BUDGET_EXCEL_HEADERS[2]).toBe("EXPENSES CODE");
+    expect(BUDGET_EXCEL_HEADERS[3]).toBe("REQUESTED BY");
+
     const exportedEntries = [
       {
         id: "e1",
         budget_date: "2026-12-07",
         description: "Diesel 400L - ASAS FUEL",
+        expenses_for: "Truck T 482 DXK — Dar to Lubumbashi",
         expenses_code: "EXP-FUEL",
         requested_by: "Fleet Operations",
         truck_no: "T 482 DXK",
@@ -296,6 +304,7 @@ describe("Daily Budget Expenses Codes & Dual-Currency Settlement", () => {
         id: "e2",
         budget_date: "2026-12-07",
         description: "Kasumbalesa Border Clearance",
+        expenses_for: "Border Transit — Truck T 915 DBM",
         expenses_code: "EXP-BORDER",
         requested_by: "Dispatch Lead",
         truck_no: "T 915 DBM",
@@ -318,23 +327,35 @@ describe("Daily Budget Expenses Codes & Dual-Currency Settlement", () => {
 
     // Re-import the exact exported Excel workbook and verify round-trip fidelity
     const grid = parseXlsxGrid(xlsxBytes);
+    expect(grid[1][0]).toBe("DESCRIPTION");
+    expect(grid[1][1]).toBe("EXPENSES FOR");
+    expect(grid[1][2]).toBe("EXPENSES CODE");
+    expect(grid[1][3]).toBe("REQUESTED BY");
+
     const parsed = parseBudgetImportGrid(grid, "2026-12-07", "Finance Officer");
 
     expect(parsed.headerRowIndex).toBe(1); // Skipped group banner row 0
     expect(parsed.items.length).toBe(2); // Skipped DAILY TOTALS footer row!
     expect(parsed.skippedCount).toBe(1);
     expect(parsed.items[0].description).toBe("Diesel 400L - ASAS FUEL");
+    expect(parsed.items[0].expenses_for).toBe("Truck T 482 DXK — Dar to Lubumbashi");
     expect(parsed.items[0].amount_tzs).toBe(1200000);
     expect(parsed.items[0].balance_tzs).toBe(0);
+    expect(parsed.items[1].expenses_for).toBe("Border Transit — Truck T 915 DBM");
     expect(parsed.items[1].expenses_code).toBe("EXP-BORDER");
     expect(parsed.items[1].amount_usd).toBe(520);
     expect(parsed.items[1].paid_usd).toBe(200);
     expect(parsed.items[1].balance_usd).toBe(320);
 
-    // Template workbook also parses cleanly
+    // Template workbook also parses cleanly with EXPENSES FOR right after DESCRIPTION
     const tplBytes = buildBudgetImportTemplateXlsx("2026-12-07");
-    const tplParsed = parseBudgetImportGrid(parseXlsxGrid(tplBytes), "2026-12-07");
+    const tplGrid = parseXlsxGrid(tplBytes);
+    expect(tplGrid[1][0]).toBe("DESCRIPTION");
+    expect(tplGrid[1][1]).toBe("EXPENSES FOR");
+    expect(tplGrid[1][2]).toBe("EXPENSES CODE");
+    const tplParsed = parseBudgetImportGrid(tplGrid, "2026-12-07");
     expect(tplParsed.items.length).toBe(2);
+    expect(tplParsed.items[0].expenses_for).toBe("Truck T 482 DXK — Dar to Lubumbashi");
   });
 
   it("rolls up Daily Budgets into Weekly (Mon-Sun), Monthly (with week buckets), and Yearly totals", () => {

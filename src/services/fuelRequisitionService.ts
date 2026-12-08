@@ -1337,6 +1337,7 @@ export async function confirmFuelIssued(
           organisation_id: req.organisation_id,
           budget_date: recordedDate,
           description: `Fuel ${req.fuel_type || "Diesel"} ${actualLitres}L — ${cleanStation} (${req.requisition_number} · Receipt #${input.receipt_number.trim()})`,
+          expenses_for: `Truck ${req.truck_registration}${validTrip ? ` (${validTrip.origin || "Origin"} → ${validTrip.destination || "Destination"})` : ""}`,
           expenses_code: "FUE",
           requested_by: req.created_by_name || actor.name,
           category: "Fuel & Lubricants",
