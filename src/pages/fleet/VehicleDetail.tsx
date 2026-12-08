@@ -41,6 +41,10 @@ import { getPartsIssuanceHistory, type PartIssuanceRecord } from "@/services/sma
 import { getFleetApprovalRequests, type FleetApprovalRequest } from "@/services/fleetApprovalService";
 import { DriverComplaintModal } from "@/components/fleet/DriverComplaintModal";
 import { SmartPartsFinderModal } from "@/components/fleet/SmartPartsFinderModal";
+import { QuickFuelDialog } from "@/components/QuickFuelDialog";
+import { convertToTzs } from "@/services/crossBorderCorridors";
+import { getFuelPaymentModeMeta, type FuelRequisitionRecord } from "@/services/fuelRequisitionService";
+import { isEnterpriseFleet } from "@/lib/fleetTiers";
 import {
   getDriverComplaints,
   detectRecurringFailures,
@@ -191,6 +195,9 @@ export default function FleetVehicleDetail() {
   const [sparesHistory, setSparesHistory] = useState<PartIssuanceRecord[]>([]);
   const [vehicleApprovals, setVehicleApprovals] = useState<FleetApprovalRequest[]>([]);
   const [complaints, setComplaints] = useState<DriverComplaintRecord[]>([]);
+  const [vehicleFuelLogs, setVehicleFuelLogs] = useState<any[]>([]);
+  const [vehicleFuelReqs, setVehicleFuelReqs] = useState<FuelRequisitionRecord[]>([]);
+  const [quickFuelOpen, setQuickFuelOpen] = useState(false);
   const [complaintModalOpen, setComplaintModalOpen] = useState(false);
   const [smartPartsModalOpen, setSmartPartsModalOpen] = useState(false);
   const [convertingComplaintId, setConvertingComplaintId] = useState<string | null>(null);
@@ -273,6 +280,8 @@ export default function FleetVehicleDetail() {
         { data: rawAllVeh, error: eAllVeh },
         { data: rawWOs, error: eWOs },
         { data: rawVendors, error: eVendors },
+        { data: rawFuelLogs },
+        { data: rawFuelReqs },
       ] = await Promise.all([
         vehRecord
           ? Promise.resolve({ data: vehRecord, error: null })
@@ -286,6 +295,20 @@ export default function FleetVehicleDetail() {
         supabase.from("machines").select(SAFE_MACHINE_COLUMNS).in("category", FLEET_AND_ASSET_CATEGORIES as any),
         supabase.from("work_orders").select("id, wo_number, wo_year, title, work_type, status, priority, is_outsourced, vendor_id, vendor_cost, created_at, due_date").eq("machine_id", targetMachineId).order("created_at", { ascending: false }).limit(20),
         supabase.from("vendors").select("id, name, specialization, phone"),
+        (supabase as any)
+          .from("fuel_logs")
+          .select("id, recorded_at, fuel_litres, fuel_cost, currency, odometer, station, notes, transaction_id, receipt_number, payment_mode, supplier_bill_id")
+          .eq("machine_id", targetMachineId)
+          .order("recorded_at", { ascending: false })
+          .limit(50),
+        (supabase as any)
+          .from("fuel_requisitions")
+          .select("*")
+          .eq("machine_id", targetMachineId)
+          .order("created_at", { ascending: false })
+          .limit(50)
+          .then((res: any) => (res?.error ? { data: [] } : res))
+          .catch(() => ({ data: [] })),
       ]);
 
       const rawVeh = vehRes.data;
@@ -313,6 +336,8 @@ export default function FleetVehicleDetail() {
       setAllTrailers(((rawAllVeh ?? []).map(parseMachine)) as FleetVehicle[]);
       setWorkOrders((rawWOs ?? []) as any[]);
       setVendors((rawVendors ?? []) as any[]);
+      setVehicleFuelLogs(rawFuelLogs ?? []);
+      setVehicleFuelReqs((rawFuelReqs ?? []) as FuelRequisitionRecord[]);
 
       setOdoValue(parsedVehicle.current_odometer_km != null ? String(parsedVehicle.current_odometer_km) : "");
       setHoursValue(parsedVehicle.current_hours != null ? String(parsedVehicle.current_hours) : "");
@@ -354,7 +379,24 @@ export default function FleetVehicleDetail() {
 
   useEffect(() => {
     load();
+    const handleFuelSync = () => void load();
+    window.addEventListener("mc_fuel_updated", handleFuelSync);
+    return () => window.removeEventListener("mc_fuel_updated", handleFuelSync);
   }, [id, profile]);
+
+  const vehicleFuelTotals = useMemo(() => {
+    let totalLitres = 0;
+    let totalCostTzs = 0;
+    vehicleFuelLogs.forEach((f) => {
+      totalLitres += Number(f.fuel_litres || 0);
+      totalCostTzs += convertToTzs(Number(f.fuel_cost || 0), f.currency);
+    });
+    return {
+      totalLitres: Math.round(totalLitres * 100) / 100,
+      totalCostTzs: Math.round(totalCostTzs),
+      count: vehicleFuelLogs.length,
+    };
+  }, [vehicleFuelLogs]);
 
   // Vendor map lookup
   const vendorMap = useMemo(() => new Map(vendors.map((v) => [v.id, v])), [vendors]);
@@ -1122,6 +1164,11 @@ export default function FleetVehicleDetail() {
               <Navigation className="h-3.5 w-3.5" /> Trips ({trips.length})
             </TabsTrigger>
           )}
+          {!isWsAsset && (
+            <TabsTrigger value="fuel" className="gap-1.5">
+              <Fuel className="h-3.5 w-3.5 text-amber-500" /> Fuel Account ({vehicleFuelLogs.length})
+            </TabsTrigger>
+          )}
           <TabsTrigger value="maintenance" className="gap-1.5">
             <Wrench className="h-3.5 w-3.5" /> Maintenance & PM ({schedules.length})
           </TabsTrigger>
@@ -1562,6 +1609,170 @@ export default function FleetVehicleDetail() {
             )}
           </div>
         </TabsContent>
+
+        {/* Tab: Truck Fuel Account & Fuel Requisitions */}
+        {!isWsAsset && (
+          <TabsContent value="fuel" className="space-y-4">
+            <div className="grid gap-3 sm:grid-cols-3">
+              <div className="rounded-xl border border-border bg-card p-4 shadow-2xs">
+                <span className="text-[11px] font-medium uppercase text-muted-foreground">Total Fuel Spend</span>
+                <p className="mt-1 text-xl font-bold font-mono text-amber-600">{formatMoney(vehicleFuelTotals.totalCostTzs)}</p>
+                <p className="text-xs text-muted-foreground mt-0.5">{vehicleFuelTotals.count} confirmed fill-up(s)</p>
+              </div>
+              <div className="rounded-xl border border-border bg-card p-4 shadow-2xs">
+                <span className="text-[11px] font-medium uppercase text-muted-foreground">Total Litres Dispensed</span>
+                <p className="mt-1 text-xl font-bold font-mono text-foreground">{formatNumber(vehicleFuelTotals.totalLitres)} L</p>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  Avg {vehicleFuelTotals.totalLitres > 0 ? formatMoney(Math.round(vehicleFuelTotals.totalCostTzs / vehicleFuelTotals.totalLitres)) : "TZS 0"} / L
+                </p>
+              </div>
+              <div className="rounded-xl border border-border bg-card p-4 shadow-2xs flex flex-col justify-between">
+                <div>
+                  <span className="text-[11px] font-medium uppercase text-muted-foreground">Fuel Requisitions</span>
+                  <p className="mt-1 text-xl font-bold text-primary">{vehicleFuelReqs.length}</p>
+                </div>
+                <div className="flex flex-wrap gap-2 mt-2">
+                  {canWrite && (
+                    <Button size="sm" variant="outline" onClick={() => setQuickFuelOpen(true)} className="h-7 text-xs gap-1">
+                      <Plus className="h-3 w-3" /> Quick Fuel
+                    </Button>
+                  )}
+                  {isEnterpriseFleet(organisation) && (
+                    <Button size="sm" asChild className="h-7 text-xs gap-1">
+                      <Link to="/fleet/fuel-requisition">Fuel Requisition</Link>
+                    </Button>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {isEnterpriseFleet(organisation) && vehicleFuelReqs.length > 0 && (
+              <div className="rounded-2xl border border-border bg-card p-5 shadow-2xs space-y-3">
+                <div className="flex items-center justify-between">
+                  <h3 className="font-semibold text-sm text-foreground flex items-center gap-2">
+                    <Fuel className="h-4 w-4 text-primary" /> Fuel Requisitions ({vehicleFuelReqs.length})
+                  </h3>
+                  <Link to="/fleet/fuel-accounts" className="text-xs text-primary font-semibold hover:underline">
+                    Open Full Truck Fuel Account →
+                  </Link>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="border-b border-border bg-muted/40 text-[11px] uppercase text-muted-foreground">
+                      <tr>
+                        <th className="py-2 px-3">Order / Tx</th>
+                        <th className="py-2 px-3">Date</th>
+                        <th className="py-2 px-3">Station &amp; Settlement</th>
+                        <th className="py-2 px-3 text-right">Litres</th>
+                        <th className="py-2 px-3 text-right">Cost (TZS)</th>
+                        <th className="py-2 px-3">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-border">
+                      {vehicleFuelReqs.map((r) => {
+                        const costTzs =
+                          r.actual_amount_tzs != null && Number(r.actual_amount_tzs) > 0
+                            ? Number(r.actual_amount_tzs)
+                            : convertToTzs(Number(r.actual_amount ?? r.requested_amount ?? 0), r.currency);
+                        return (
+                          <tr key={r.id} className="hover:bg-muted/20">
+                            <td className="py-2 px-3 font-mono font-semibold text-primary whitespace-nowrap">
+                              {r.requisition_number}
+                              {r.transaction_id && (
+                                <span className="block text-[10px] text-muted-foreground">{r.transaction_id}</span>
+                              )}
+                            </td>
+                            <td className="py-2 px-3 whitespace-nowrap text-muted-foreground">
+                              {formatDate(r.issued_at || r.created_at)}
+                            </td>
+                            <td className="py-2 px-3">
+                              <span className="font-medium text-foreground">{r.filling_station}</span>
+                              <span className="block text-[10px] text-muted-foreground">
+                                {getFuelPaymentModeMeta(r.payment_mode).shortLabel}
+                                {r.receipt_number ? ` · Receipt #${r.receipt_number}` : ""}
+                              </span>
+                            </td>
+                            <td className="py-2 px-3 text-right font-mono">
+                              {formatNumber(Number(r.actual_litres ?? r.requested_litres ?? 0))} L
+                            </td>
+                            <td className="py-2 px-3 text-right font-mono font-semibold">
+                              {formatMoney(costTzs)}
+                            </td>
+                            <td className="py-2 px-3">
+                              <StatusBadge status={r.status} />
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+
+            <div className="rounded-2xl border border-border bg-card p-5 shadow-2xs space-y-3">
+              <h3 className="font-semibold text-sm text-foreground">
+                Canonical Fuel Fill-up Ledger ({vehicleFuelLogs.length})
+              </h3>
+              {vehicleFuelLogs.length === 0 ? (
+                <EmptyState
+                  icon={<Fuel className="h-5 w-5" />}
+                  title="No fuel transactions yet"
+                  description="Confirmed Fuel Requisitions and Quick Fuel entries for this vehicle appear here automatically."
+                />
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="border-b border-border bg-muted/40 text-[11px] uppercase text-muted-foreground">
+                      <tr>
+                        <th className="py-2 px-3">Date</th>
+                        <th className="py-2 px-3">Station &amp; Ref</th>
+                        <th className="py-2 px-3 text-right">Odometer</th>
+                        <th className="py-2 px-3 text-right">Litres</th>
+                        <th className="py-2 px-3 text-right">Cost (TZS)</th>
+                        <th className="py-2 px-3">Notes</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-border">
+                      {vehicleFuelLogs.map((fl) => (
+                        <tr key={fl.id} className="hover:bg-muted/20">
+                          <td className="py-2 px-3 whitespace-nowrap font-mono">{formatDate(fl.recorded_at)}</td>
+                          <td className="py-2 px-3">
+                            <span className="font-medium text-foreground">{fl.station || "Local Station"}</span>
+                            {(fl.transaction_id || fl.receipt_number) && (
+                              <span className="block text-[10px] font-mono text-muted-foreground">
+                                {[fl.transaction_id, fl.receipt_number ? `#${fl.receipt_number}` : null].filter(Boolean).join(" · ")}
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-2 px-3 text-right font-mono text-muted-foreground">
+                            {fl.odometer != null ? `${formatNumber(fl.odometer)} km` : "—"}
+                          </td>
+                          <td className="py-2 px-3 text-right font-mono font-semibold">
+                            {fl.fuel_litres != null ? `${formatNumber(fl.fuel_litres)} L` : "—"}
+                          </td>
+                          <td className="py-2 px-3 text-right font-mono font-bold text-amber-600">
+                            {formatMoney(convertToTzs(Number(fl.fuel_cost || 0), fl.currency))}
+                          </td>
+                          <td className="py-2 px-3 text-muted-foreground max-w-[260px] truncate">{fl.notes || "—"}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+
+            {vehicle && (
+              <QuickFuelDialog
+                open={quickFuelOpen}
+                onOpenChange={setQuickFuelOpen}
+                machineId={vehicle.id}
+                onSaved={load}
+              />
+            )}
+          </TabsContent>
+        )}
 
         {/* Tab 4: Maintenance & PM Schedules */}
         <TabsContent value="maintenance" className="space-y-4">

@@ -52,6 +52,8 @@ import {
 } from "@/services/complaintsService";
 import { isEnterpriseFleet } from "@/lib/fleetTiers";
 import { SAFE_MACHINE_COLUMNS, parseMachine, isWorkshopAssetCategory } from "@/lib/fleet-metadata";
+import { convertToTzs } from "@/services/crossBorderCorridors";
+import { getOrganisationFuelLedger } from "@/services/financeService";
 import { toast } from "sonner";
 import { ExecutiveReportDocument } from "./ExecutiveReportDocument";
 
@@ -79,7 +81,7 @@ export default function ExecutiveReports() {
       const [
         { data: vechs, error: vechsErr },
         { data: wos },
-        { data: fuels },
+        fuelLedger,
         spares,
         issuance,
         complaintsList,
@@ -94,15 +96,13 @@ export default function ExecutiveReports() {
           .from("work_orders")
           .select("id, wo_number, wo_year, title, description, status, priority, created_at, vendor_cost, proposed_remedy, is_outsourced, machine_id, vendor_id")
           .eq("organisation_id", orgId),
-        supabase
-          .from("fuel_logs")
-          .select("machine_id, recorded_at, fuel_cost")
-          .eq("organisation_id", orgId),
+        getOrganisationFuelLedger(orgId).catch(() => ({ logs: [], machines: [], stats: null })),
         getSmartSpares(orgId),
         getPartsIssuanceHistory(orgId),
         getDriverComplaints(orgId),
         supabase.from("vendors").select("id, name, specialization, phone, notes").eq("organisation_id", orgId),
       ]);
+      const fuels = fuelLedger.logs || [];
 
       let resolvedVehicles: any[] = vechs || [];
       if (vechsErr || !vechs) {
@@ -163,7 +163,7 @@ export default function ExecutiveReports() {
   // Aggregate Metrics (Slide 17, 21, 22) - purely dynamic from live database
   const totalFleetCost = useMemo(() => {
     const maintenance = workOrders.reduce((acc, w) => acc + (Number(w.vendor_cost) || 0), 0);
-    const fuel = fuelLogs.reduce((acc, f) => acc + (Number(f.fuel_cost) || 0), 0);
+    const fuel = fuelLogs.reduce((acc, f) => acc + convertToTzs(Number(f.fuel_cost) || 0, f.currency), 0);
     return { maintenance, fuel, total: maintenance + fuel };
   }, [workOrders, fuelLogs]);
 
@@ -286,7 +286,7 @@ export default function ExecutiveReports() {
       const vWos = workOrders.filter((w) => w.machine_id === v.id);
       const maintSpend = vWos.reduce((acc, w) => acc + (Number(w.vendor_cost) || 0), 0);
       const vFuels = fuelLogs.filter((f) => f.machine_id === v.id);
-      const fuelSpend = vFuels.reduce((acc, f) => acc + (Number(f.fuel_cost) || 0), 0);
+      const fuelSpend = vFuels.reduce((acc, f) => acc + convertToTzs(Number(f.fuel_cost) || 0, f.currency), 0);
       const totalSpend = maintSpend + fuelSpend;
       const cpkValue = odo > 0 ? Math.round(totalSpend / odo) : 0;
 

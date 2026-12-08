@@ -40,6 +40,9 @@ import {
   Calendar,
 } from "lucide-react";
 import { createAccountantReceipt, type ReceiptType } from "@/services/accountantService";
+import { getOrganisationFuelLedger } from "@/services/financeService";
+import { convertToTzs } from "@/services/crossBorderCorridors";
+import { getFuelPaymentModeMeta, parseFuelOrderMetaFromNotes } from "@/services/fuelRequisitionService";
 
 export default function FinanceExpenses() {
   const { organisation, user, profile } = useAuth();
@@ -108,30 +111,17 @@ export default function FinanceExpenses() {
         .eq("organisation_id", organisation.id)
         .order("occurred_at", { ascending: false });
 
-      // 3. Load fuel logs as fuel expenses
-      const { data: fuelLogs } = await (supabase as any)
-        .from("fuel_logs")
-        .select(`
-          id,
-          recorded_at,
-          fuel_cost,
-          fuel_litres,
-          station,
-          notes,
-          machine_id,
-          machines:machines(id, name, plate_number)
-        `)
-        .eq("organisation_id", organisation.id)
-        .order("recorded_at", { ascending: false });
+      // 3. Load canonical fuel logs via organisation machines (fuel_logs scopes by machine_id, not organisation_id)
+      const fuelLedger = await getOrganisationFuelLedger(organisation.id);
+      const fuelLogs = fuelLedger.logs || [];
 
-      // 4. Load machines list for dropdown
-      const { data: machs } = await (supabase as any)
-        .from("machines")
-        .select("id, name, plate_number")
-        .eq("organisation_id", organisation.id)
-        .order("name");
-
-      setMachines(machs || []);
+      setMachines(
+        (fuelLedger.machines || []).map((m) => ({
+          id: m.id,
+          name: m.name,
+          plate_number: m.plate_number ?? null,
+        }))
+      );
 
       // Unify into a single expense timeline
       const unified: any[] = [];
@@ -179,21 +169,29 @@ export default function FinanceExpenses() {
       });
 
       (fuelLogs || []).forEach((f: any) => {
+        const orderMeta = parseFuelOrderMetaFromNotes(f.notes);
+        const voucherRef =
+          f.transaction_id ||
+          orderMeta.transactionId ||
+          orderMeta.requisitionNumber ||
+          `FUEL-${String(f.id || "").slice(0, 6).toUpperCase()}`;
+        const receiptTag = f.receipt_number || orderMeta.receiptNumber;
+        const payMeta = getFuelPaymentModeMeta(f.payment_mode);
         unified.push({
           id: `fuel-${f.id}`,
           rawId: f.id,
-          voucherNumber: `FUEL-${f.id.slice(0, 6).toUpperCase()}`,
-          title: `Fuel Purchase: ${Number(f.fuel_litres || 0).toLocaleString()}L`,
+          voucherNumber: receiptTag ? `${voucherRef} · #${receiptTag}` : voucherRef,
+          title: `Fuel Purchase: ${Number(f.fuel_litres || 0).toLocaleString()}L ${f.fuel_type || "Diesel"}${orderMeta.requisitionNumber ? ` (${orderMeta.requisitionNumber})` : ""}`,
           category: "fuel",
           payee: f.station || "Fuel Station",
           amount: Number(f.fuel_cost || 0),
-          currency: "TZS",
-          paymentMethod: "station_account",
+          currency: (f.currency || "TZS").toUpperCase(),
+          paymentMethod: payMeta.shortLabel,
           date: f.recorded_at || new Date().toISOString(),
           machineId: f.machine_id,
           machineName: f.machines?.plate_number || f.machines?.name || "Fleet Vehicle",
           source: "fuel_logs",
-          status: "paid",
+          status: f.supplier_bill_id ? "ap_billed" : "paid",
         });
       });
 
@@ -210,20 +208,36 @@ export default function FinanceExpenses() {
 
   useEffect(() => {
     loadData();
+    const handleSync = () => void loadData();
+    window.addEventListener("mc_fuel_updated", handleSync);
+    let channel: any = null;
+    if (organisation?.id) {
+      try {
+        channel = supabase
+          .channel(`finance-expenses-live-${organisation.id}`)
+          .on("postgres_changes", { event: "*", schema: "public", table: "fuel_logs" }, handleSync)
+          .on("postgres_changes", { event: "*", schema: "public", table: "accountant_receipts", filter: `organisation_id=eq.${organisation.id}` }, handleSync)
+          .subscribe();
+      } catch {
+        // non-fatal
+      }
+    }
+    return () => {
+      window.removeEventListener("mc_fuel_updated", handleSync);
+      if (channel) supabase.removeChannel(channel);
+    };
   }, [organisation?.id]);
 
-  // KPI Calculations
+  // KPI Calculations (canonical multi-currency TZS conversion)
   const metrics = useMemo(() => {
     let total = 0;
     let fuelTotal = 0;
     let maintenanceTotal = 0;
     let tripTotal = 0;
     let otherTotal = 0;
-    const rate = 2600;
 
     expenses.forEach((e) => {
-      const isUsd = (e.currency || "").toUpperCase() === "USD";
-      const amtTzs = isUsd ? e.amount * rate : e.amount;
+      const amtTzs = convertToTzs(Number(e.amount || 0), e.currency);
       total += amtTzs;
       if (e.category === "fuel") fuelTotal += amtTzs;
       else if (

@@ -65,6 +65,7 @@ import {
 import { RegisterCustomerModal } from "@/components/fleet/RegisterCustomerModal";
 import { CreateCrossBorderRouteModal } from "@/components/fleet/CreateCrossBorderRouteModal";
 import { createFinanceInvoice } from "@/services/financeService";
+import { syncTripFuelAccount } from "@/services/fuelRequisitionService";
 import {
   CROSS_BORDER_CORRIDORS,
   getAllCorridors,
@@ -3125,10 +3126,11 @@ function CloseTripDialog({
 
     let fuelLogId: string | null = null;
     if (addedFuelUsed > 0) {
-      const { data: fl, error: flErr } = await supabase
+      const { data: fl, error: flErr } = await (supabase as any)
         .from("fuel_logs")
         .insert({
           machine_id: trip.machine_id,
+          trip_id: trip.id,
           recorded_at: new Date().toISOString().slice(0, 10),
           odometer: endOdo,
           fuel_litres: addedFuelUsed,
@@ -3147,17 +3149,10 @@ function CloseTripDialog({
       window.dispatchEvent(new Event("mc_fuel_updated"));
     }
 
-    const existingFuel = Number(trip.fuel_used_l || 0);
-    const existingCost = Number(trip.cost || 0);
-    const finalFuelUsed = existingFuel + addedFuelUsed > 0 ? existingFuel + addedFuelUsed : null;
-    const finalCost = existingCost + addedCost > 0 ? existingCost + addedCost : null;
-
     const tripUpdate: Record<string, any> = {
       status: "completed",
       end_at: new Date().toISOString(),
       end_odo: endOdo,
-      fuel_used_l: finalFuelUsed,
-      cost: finalCost,
     };
     if (fuelLogId) tripUpdate.fuel_log_id = fuelLogId;
 
@@ -3169,6 +3164,13 @@ function CloseTripDialog({
     if (error) {
       setSubmitting(false);
       return toast.error(error.message);
+    }
+
+    // Recalculate canonical trip fuel_used_l and cost from all linked fuel_logs (zero drift / zero duplicates)
+    if (addedFuelUsed > 0) {
+      await syncTripFuelAccount(trip.id).catch((err) => {
+        console.warn("Trip close fuel sync notice:", err);
+      });
     }
 
     await supabase

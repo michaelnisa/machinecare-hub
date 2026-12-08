@@ -7,7 +7,7 @@ import { useI18n } from "@/i18n/I18nProvider";
 import { toast } from "sonner";
 import { Fuel, Truck } from "lucide-react";
 import { FuelStationSelect } from "@/components/fleet/FuelStationSelect";
-import { convertToTzs } from "@/services/crossBorderCorridors";
+import { syncTripFuelAccount } from "@/services/fuelRequisitionService";
 
 interface Props {
   open: boolean;
@@ -51,7 +51,8 @@ const T = {
 };
 
 export function QuickFuelDialog({ open, onOpenChange, machineId, initialTripId, onSaved }: Props) {
-  const { user } = useAuth();
+  const { user, organisation, profile } = useAuth();
+  const activeOrgId = organisation?.id || profile?.organisation_id || "";
   const { lang } = useI18n();
   const t = T[lang] || T.en;
   const [form, setForm] = useState<any>({});
@@ -171,39 +172,45 @@ export function QuickFuelDialog({ open, onOpenChange, machineId, initialTripId, 
       created_by: user?.id ?? null,
     };
 
-    const { data: insertedLog, error } = await supabase
+    const { error } = await supabase
       .from("fuel_logs")
       .insert(payload)
       .select("id")
       .single();
 
-    if (!error && payload.odometer != null) {
-      await supabase
-        .from("machines")
-        .update({ current_hours: payload.odometer, current_odometer_km: payload.odometer })
-        .eq("id", machineId);
+    if (!error && payload.odometer != null && payload.odometer > 0) {
+      try {
+        const { data: mach } = await (supabase as any)
+          .from("machines")
+          .select("current_odometer_km, current_hours")
+          .eq("id", machineId)
+          .maybeSingle();
+        const existingOdo = Number(mach?.current_odometer_km ?? mach?.current_hours ?? 0);
+        if (payload.odometer >= existingOdo) {
+          await supabase
+            .from("machines")
+            .update({ current_hours: payload.odometer, current_odometer_km: payload.odometer })
+            .eq("id", machineId);
+        }
+        if (activeOrgId) {
+          await (supabase as any).from("meter_readings").insert({
+            organisation_id: activeOrgId,
+            machine_id: machineId,
+            reading: payload.odometer,
+            reading_date: payload.recorded_at,
+            notes: `Quick Fuel${payload.station ? ` @ ${payload.station}` : ""}`,
+            recorded_by: user?.id ?? null,
+          });
+        }
+      } catch {
+        // non-blocking
+      }
     }
 
-    // Keep linked trip's fuel_used_l and cost (in TZS) synchronized with Fleet Ops & Finance
+    // Keep linked trip's fuel_used_l and cost (in TZS) canonically recalculated from all linked fuel_logs
     if (!error && selectedTripId !== "none") {
       try {
-        const { data: tripRow } = await supabase
-          .from("trips")
-          .select("fuel_used_l, cost")
-          .eq("id", selectedTripId)
-          .maybeSingle();
-        const addedLitres = Number(payload.fuel_litres) || 0;
-        const addedCostTzs = convertToTzs(payload.fuel_cost, payload.currency);
-        const nextFuelL = Number(tripRow?.fuel_used_l || 0) + addedLitres;
-        const nextCostTzs = Number(tripRow?.cost || 0) + addedCostTzs;
-        await supabase
-          .from("trips")
-          .update({
-            fuel_used_l: nextFuelL > 0 ? nextFuelL : null,
-            cost: nextCostTzs > 0 ? nextCostTzs : null,
-            fuel_log_id: insertedLog?.id ?? null,
-          })
-          .eq("id", selectedTripId);
+        await syncTripFuelAccount(selectedTripId);
       } catch (syncErr) {
         console.warn("Trip fuel sync notice:", syncErr);
       }

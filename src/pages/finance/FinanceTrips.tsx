@@ -51,6 +51,7 @@ import {
   Pencil,
   Coins,
   CreditCard,
+  Fuel,
 } from "lucide-react";
 import { toast } from "sonner";
 import {
@@ -60,6 +61,13 @@ import {
   type Trip,
 } from "@/pages/fleet/Trips";
 import { TripExpensesListDialog } from "@/components/TripExpensesListDialog";
+import { getOrganisationFuelLedger } from "@/services/financeService";
+import {
+  listFuelRequisitions,
+  computeFuelRequisitionFinanceSummary,
+  parseFuelOrderMetaFromNotes,
+} from "@/services/fuelRequisitionService";
+import { isEnterpriseFleet } from "@/lib/fleetTiers";
 
 interface TripFinancialRecord {
   id: string;
@@ -106,6 +114,12 @@ export default function FinanceTrips() {
   const [drivers, setDrivers] = useState<FleetDriver[]>([]);
   const [editingTrip, setEditingTrip] = useState<Trip | null>(null);
   const [expensesTrip, setExpensesTrip] = useState<Trip | null>(null);
+  const [pendingFuelAlloc, setPendingFuelAlloc] = useState<{ count: number; totalTzs: number }>({
+    count: 0,
+    totalTzs: 0,
+  });
+
+  const isEnterprise = isEnterpriseFleet(organisation);
 
   const loadData = async () => {
     if (!organisation?.id) return;
@@ -117,6 +131,8 @@ export default function FinanceTrips() {
         { data: invoices },
         { data: machRows },
         { data: drvRows },
+        fuelLedger,
+        fuelReqs,
       ] = await Promise.all([
         (supabase as any)
           .from("trips")
@@ -163,10 +179,49 @@ export default function FinanceTrips() {
           .eq("organisation_id", organisation.id)
           .eq("status", "active")
           .order("full_name"),
+
+        getOrganisationFuelLedger(organisation.id).catch(() => ({ logs: [], machines: [], stats: null })),
+        isEnterprise ? listFuelRequisitions(organisation.id).catch(() => []) : Promise.resolve([]),
       ]);
 
       setMachines((machRows ?? []).map(parseMachine));
       setDrivers((drvRows ?? []).map(parseDriver));
+
+      const reqFinSummary = computeFuelRequisitionFinanceSummary(fuelReqs || []);
+      setPendingFuelAlloc({
+        count: reqFinSummary.pendingAllocationCount,
+        totalTzs: reqFinSummary.pendingAllocationTzs,
+      });
+
+      // Aggregate canonical fuel_logs cost (TZS) per trip so FinanceTrips matches FuelAccounts & FinanceFuel 1:1
+      const tripByShortId = new Map<string, string>();
+      (trips || []).forEach((t: any) => {
+        if (t?.id) tripByShortId.set(String(t.id).slice(0, 8).toLowerCase(), t.id);
+      });
+      const reqByLogId = new Map<string, any>();
+      (fuelReqs || []).forEach((r) => {
+        if (r.fuel_log_id) reqByLogId.set(r.fuel_log_id, r);
+      });
+      const canonicalTripFuelCostMap = new Map<string, number>();
+      const seenFuelLogIds = new Set<string>();
+      (fuelLedger.logs || []).forEach((log: any) => {
+        if (!log?.id || seenFuelLogIds.has(log.id)) return;
+        seenFuelLogIds.add(log.id);
+        const linkedReq = reqByLogId.get(log.id);
+        const parsedNotes = parseFuelOrderMetaFromNotes(log.notes);
+        const resolvedTripId =
+          linkedReq?.allocated_trip_id ||
+          log.trip_id ||
+          (parsedNotes.tripTagId ? tripByShortId.get(parsedNotes.tripTagId) : null) ||
+          null;
+        if (resolvedTripId) {
+          const tzs = convertToTzs(Number(log.fuel_cost || 0), log.currency);
+          canonicalTripFuelCostMap.set(
+            resolvedTripId,
+            (canonicalTripFuelCostMap.get(resolvedTripId) || 0) + tzs
+          );
+        }
+      });
 
       // Map trip expenses with multi-currency conversion (-> TZS)
       const expenseMap = new Map<string, number>();
@@ -234,10 +289,13 @@ export default function FinanceTrips() {
           }
         }
 
-        // Fuel cost calculation (synced from QuickFuelDialog / FuelLogs / Trip Close)
+        // Fuel cost calculation: prefer canonical fuel_logs linked to this trip (1:1 with FuelAccounts & FinanceFuel)
         const fuelL = Number(t.fuel_used_l || 0);
+        const canonicalFuelCost = canonicalTripFuelCostMap.get(t.id) || 0;
         let fuelCost = 0;
-        if (Number(t.cost || 0) > 0) {
+        if (canonicalFuelCost > 0) {
+          fuelCost = canonicalFuelCost;
+        } else if (Number(t.cost || 0) > 0) {
           fuelCost = Number(t.cost);
         } else if (fuelL > 0) {
           fuelCost = fuelL * 3100;
@@ -314,7 +372,10 @@ export default function FinanceTrips() {
 
   useEffect(() => {
     loadData();
-  }, [organisation?.id]);
+    const handleSync = () => void loadData();
+    window.addEventListener("mc_fuel_updated", handleSync);
+    return () => window.removeEventListener("mc_fuel_updated", handleSync);
+  }, [organisation?.id, isEnterprise]);
 
   const metrics = useMemo(() => {
     let totalRevenue = 0;
@@ -428,6 +489,25 @@ export default function FinanceTrips() {
           </>
         }
       />
+
+      {/* Pending Fuel Allocation Alert (prevents artificially inflated trip margins) */}
+      {isEnterprise && pendingFuelAlloc.count > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-sky-500/30 bg-sky-500/5 px-4 py-3 text-xs shadow-sm">
+          <div className="flex items-center gap-2.5 text-foreground">
+            <Fuel className="h-4 w-4 text-sky-600 shrink-0" />
+            <span>
+              <strong>{pendingFuelAlloc.count} confirmed fuel transaction(s)</strong> totalling{" "}
+              <strong className="font-mono text-sky-700 dark:text-sky-400">
+                {formatMoney(pendingFuelAlloc.totalTzs)}
+              </strong>{" "}
+              are posted to Truck Accounts but still awaiting Trip Allocation — allocate them so Trip P&amp;L margins reflect actual fuel burn.
+            </span>
+          </div>
+          <Button size="sm" variant="outline" asChild className="h-7 text-xs border-sky-500/40 text-sky-700">
+            <Link to="/fleet/fuel-requisition?tab=pending-allocation">Allocate Pending Fuel →</Link>
+          </Button>
+        </div>
+      )}
 
       {/* KPI Cards */}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">

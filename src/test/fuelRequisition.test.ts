@@ -15,6 +15,10 @@ import {
   canConfirmFuelIssued,
   canAllocateToTrip,
   canCloseRequisition,
+  canAdjustConfirmedRequisition,
+  canReallocateRequisitionTrip,
+  evaluateOdometerVariance,
+  computeFuelRequisitionFinanceSummary,
   isTripEligibleForAllocation,
   generateNextSequentialCode,
   recomputeTripFuelTotals,
@@ -22,6 +26,11 @@ import {
   buildUnifiedFuelAccountViews,
   type FuelRequisitionRecord,
 } from "@/services/fuelRequisitionService";
+import {
+  isFuelBillLinkedToFuelLogs,
+  isImmediateCashFuelLog,
+  computeActualVehicleKmMap,
+} from "@/services/financeService";
 
 describe("Enterprise vs Standard Fleet Gating for Fuel Requisition Department", () => {
   it("enables Fuel Requisition department for Enterprise Fleet & Logistixware accounts", () => {
@@ -257,5 +266,165 @@ describe("Fuel Requisition Workflow Controls & Math", () => {
     expect(tripAccounts[0].total_cost_tzs).toBe(1417500);
     expect(tripAccounts[0].transactions[0].fuel_log_id).toBe("log-100");
     expect(tripAccounts[0].transactions[0].transaction_id).toBe("FTX-2026-0001");
+  });
+});
+
+describe("Fuel Requisition <-> Finance & Accounts Integration (P0/P1/P2)", () => {
+  it("computes Finance pipeline summary, variance, and case-normalized Station Credit AP groups cleanly", () => {
+    const reqs: Partial<FuelRequisitionRecord>[] = [
+      // 1. Approved PDF awaiting fill-up (Committed spend)
+      {
+        id: "r-app",
+        status: "approved",
+        filling_station: "Puma Energy",
+        requested_litres: 300,
+        requested_amount: 900000,
+        currency: "TZS",
+        payment_mode: "station_credit",
+        fuel_log_id: null,
+      },
+      // 2. Confirmed Station Credit (unbilled, over-approved variance, pending allocation)
+      {
+        id: "r-cred-1",
+        status: "pending_allocation",
+        filling_station: "  PUMA   energy ",
+        requested_litres: 400,
+        requested_amount: 1200000,
+        actual_litres: 420,
+        actual_amount: 1260000,
+        actual_amount_tzs: 1260000,
+        currency: "TZS",
+        payment_mode: "station_credit",
+        fuel_log_id: "log-1",
+        supplier_bill_id: null,
+        daily_budget_entry_id: null,
+      },
+      // 3. Second confirmed Station Credit at same station (USD converted cleanly)
+      {
+        id: "r-cred-2",
+        status: "closed",
+        filling_station: "Puma Energy",
+        requested_litres: 200,
+        requested_amount: 250,
+        actual_litres: 200,
+        actual_amount: 250,
+        actual_amount_tzs: 650000,
+        currency: "USD",
+        payment_mode: "station_credit",
+        fuel_log_id: "log-2",
+        supplier_bill_id: null,
+        daily_budget_entry_id: null,
+      },
+      // 4. Already AP-billed Station Credit (must NOT show in unbilled AP group)
+      {
+        id: "r-cred-billed",
+        status: "closed",
+        filling_station: "Puma Energy",
+        requested_litres: 100,
+        requested_amount: 300000,
+        actual_litres: 100,
+        actual_amount: 300000,
+        actual_amount_tzs: 300000,
+        currency: "TZS",
+        payment_mode: "station_credit",
+        fuel_log_id: "log-3",
+        supplier_bill_id: "bill-99",
+        daily_budget_entry_id: null,
+      },
+      // 5. Cash fill-up synced to Finance Daily Budget (must NOT show in Station Credit AP)
+      {
+        id: "r-cash",
+        status: "allocated",
+        filling_station: "TotalEnergies",
+        requested_litres: 150,
+        requested_amount: 450000,
+        actual_litres: 145,
+        actual_amount: 435000,
+        actual_amount_tzs: 435000,
+        currency: "TZS",
+        payment_mode: "cash",
+        fuel_log_id: "log-4",
+        supplier_bill_id: null,
+        daily_budget_entry_id: "db-1",
+      },
+    ];
+
+    const summary = computeFuelRequisitionFinanceSummary(reqs as FuelRequisitionRecord[]);
+
+    expect(summary.committedApprovedCount).toBe(1);
+    expect(summary.committedApprovedTzs).toBe(900000);
+    expect(summary.pendingAllocationCount).toBe(1);
+    expect(summary.pendingAllocationTzs).toBe(1260000);
+    expect(summary.confirmedCount).toBe(4);
+    expect(summary.overBudgetCount).toBe(1); // r-cred-1 (+5%)
+    expect(summary.totalLitresVariance).toBe(15); // +20 - 5
+    expect(summary.totalCostVarianceTzs).toBe(45000); // +60000 - 15000
+    expect(summary.unbilledStationCreditCount).toBe(2);
+    expect(summary.unbilledStationCreditTzs).toBe(1910000);
+    expect(summary.unbilledByStation).toHaveLength(1); // normalized case & spaces!
+    expect(summary.unbilledByStation[0].fuelLogIds).toEqual(["log-1", "log-2"]);
+    expect(summary.cashImmediateCount).toBe(1);
+    expect(summary.cashImmediateTzs).toBe(435000);
+    expect(summary.postedToDailyBudgetCount).toBe(1);
+  });
+
+  it("prevents OpEx & Cash Flow double-counting between fuel_logs and Station AP bills", () => {
+    expect(
+      isFuelBillLinkedToFuelLogs({
+        category: "fuel",
+        source_fuel_log_ids: ["log-1"],
+        source_requisition_ids: ["req-1"],
+      })
+    ).toBe(true);
+    expect(
+      isFuelBillLinkedToFuelLogs({
+        category: "spare_parts",
+        source_fuel_log_ids: [],
+        source_requisition_ids: [],
+      })
+    ).toBe(false);
+
+    // Station credit or AP-billed fuel logs must NOT trigger immediate Cash Flow outflow
+    expect(isImmediateCashFuelLog({ payment_mode: "station_credit", supplier_bill_id: null })).toBe(false);
+    expect(isImmediateCashFuelLog({ payment_mode: "cash", supplier_bill_id: "bill-1" })).toBe(false);
+    // Direct cash / fuel card / mobile money fills ARE immediate cash outflows
+    expect(isImmediateCashFuelLog({ payment_mode: "cash", supplier_bill_id: null })).toBe(true);
+    expect(isImmediateCashFuelLog({ payment_mode: "fuel_card", supplier_bill_id: null })).toBe(true);
+    expect(isImmediateCashFuelLog({ payment_mode: "mobile_money", supplier_bill_id: null })).toBe(true);
+  });
+
+  it("computes actual KM driven from trip deltas with fuel-log odometer span fallback (never lifetime odometer)", () => {
+    const kmMap = computeActualVehicleKmMap({
+      trips: [
+        { machine_id: "m-1", start_odo: 120000, end_odo: 121850 },
+        { machine_id: "m-1", start_odo: 121850, end_odo: 123000 },
+      ],
+      fuelLogs: [
+        { machine_id: "m-1", odometer: 120000 },
+        { machine_id: "m-1", odometer: 123000 },
+        // m-2 has no closed trips yet, only 2 fuel odometer readings
+        { machine_id: "m-2", odometer: 85000 },
+        { machine_id: "m-2", odometer: 86200 },
+      ],
+    });
+    expect(kmMap.get("m-1")).toBe(3000);
+    expect(kmMap.get("m-2")).toBe(1200);
+  });
+
+  it("evaluates odometer rollback and GPS discrepancy warnings accurately", () => {
+    expect(evaluateOdometerVariance(99000, 100000, 100020).severity).toBe("high");
+    expect(evaluateOdometerVariance(102000, 100000, 100500).severity).toBe("high");
+    expect(evaluateOdometerVariance(105500, 100000, null).severity).toBe("warn");
+    expect(evaluateOdometerVariance(100450, 100000, 100500).severity).toBe("ok");
+  });
+
+  it("enforces workflow guards for audited adjustment and trip reallocation", () => {
+    expect(canAdjustConfirmedRequisition({ status: "approved", fuel_log_id: null })).toBe(false);
+    expect(canAdjustConfirmedRequisition({ status: "pending_allocation", fuel_log_id: "log-1" })).toBe(true);
+    expect(canAdjustConfirmedRequisition({ status: "closed", fuel_log_id: "log-1" })).toBe(true);
+
+    expect(canReallocateRequisitionTrip({ status: "pending_allocation", fuel_log_id: "log-1", allocated_trip_id: null })).toBe(false);
+    expect(canReallocateRequisitionTrip({ status: "allocated", fuel_log_id: "log-1", allocated_trip_id: "trip-1" })).toBe(true);
+    expect(canReallocateRequisitionTrip({ status: "closed", fuel_log_id: "log-1", allocated_trip_id: "trip-1" })).toBe(true);
   });
 });

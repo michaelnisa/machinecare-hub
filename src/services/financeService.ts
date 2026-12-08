@@ -71,8 +71,40 @@ export interface FinanceSupplierBill {
   attachment_url?: string | null;
   notes?: string | null;
   approved_by?: string | null;
+  source_fuel_log_ids?: string[] | null;
+  source_requisition_ids?: string[] | null;
   created_at?: string;
   machine?: { id: string; name: string; plate_number: string | null } | null;
+}
+
+/**
+ * Identifies whether a Supplier AP bill settles already-posted `fuel_logs`
+ * (e.g. generated from Station Credit Fuel Requisitions) so OpEx / P&L never
+ * double-counts fuel spend across both `fuel_logs` and `finance_supplier_bills`.
+ */
+export function isFuelBillLinkedToFuelLogs(
+  bill?: Pick<FinanceSupplierBill, "category" | "source_fuel_log_ids" | "source_requisition_ids"> | null
+): boolean {
+  if (!bill) return false;
+  return (
+    (Array.isArray(bill.source_fuel_log_ids) && bill.source_fuel_log_ids.length > 0) ||
+    (Array.isArray(bill.source_requisition_ids) && bill.source_requisition_ids.length > 0)
+  );
+}
+
+/**
+ * Determines whether a `fuel_logs` row represents an immediate cash/card/mobile outflow
+ * (counted in Cash Flow immediately) versus a Station Credit Account fill (settled via
+ * Supplier AP Bill payments in Cash Flow so the outflow is counted once when paid).
+ */
+export function isImmediateCashFuelLog(log: {
+  payment_mode?: string | null;
+  supplier_bill_id?: string | null;
+}): boolean {
+  if (log.supplier_bill_id) return false;
+  const mode = String(log.payment_mode || "").toLowerCase();
+  if (mode === "station_credit") return false;
+  return true;
 }
 
 export interface FinancialOverviewMetrics {
@@ -88,6 +120,12 @@ export interface FinancialOverviewMetrics {
   tripExpensesTotal: number;
   uninvoicedTripsCount?: number;
   uninvoicedFreightAmount?: number;
+  committedFuelOrdersCount?: number;
+  committedFuelOrdersTzs?: number;
+  unallocatedFuelCount?: number;
+  unallocatedFuelTzs?: number;
+  unbilledStationCreditCount?: number;
+  unbilledStationCreditTzs?: number;
   monthlyTrend: {
     month: string;
     revenue: number;
@@ -200,13 +238,20 @@ export async function getFinancialOverview(organisationId: string): Promise<Fina
     { data: receipts },
     { data: tripExps },
     { data: trips },
+    { data: fuelReqs },
   ] = await Promise.all([
     (supabase as any).from("finance_invoices").select("*").eq("organisation_id", organisationId),
     (supabase as any).from("finance_supplier_bills").select("*").eq("organisation_id", organisationId),
     fuelPromise,
-    (supabase as any).from("accountant_receipts").select("amount, category, receipt_type, payment_date").eq("organisation_id", organisationId),
+    (supabase as any).from("accountant_receipts").select("amount, currency, category, receipt_type, payment_date").eq("organisation_id", organisationId),
     (supabase as any).from("trip_expenses").select("amount, expense_type, currency, occurred_at").eq("organisation_id", organisationId),
     (supabase as any).from("trips").select("id, cost, cargo_description, start_at, status").eq("organisation_id", organisationId),
+    (supabase as any)
+      .from("fuel_requisitions")
+      .select("id, status, requested_amount, actual_amount, actual_amount_tzs, currency, payment_mode, fuel_log_id, supplier_bill_id")
+      .eq("organisation_id", organisationId)
+      .then((res: any) => (res?.error ? { data: [] } : res))
+      .catch(() => ({ data: [] })),
   ]);
 
   // 1. Revenue: Collected Invoices + Accrued Uninvoiced Freight
@@ -263,7 +308,7 @@ export async function getFinancialOverview(organisationId: string): Promise<Fina
 
   let maintenanceTotalCost = 0;
   (receipts || []).forEach((r: any) => {
-    maintenanceTotalCost += Number(r.amount || 0);
+    maintenanceTotalCost += convertToTzs(Number(r.amount || 0), r.currency);
   });
 
   let tripExpensesTotal = 0;
@@ -275,13 +320,55 @@ export async function getFinancialOverview(organisationId: string): Promise<Fina
   let apOutstanding = 0;
   const allBills: FinanceSupplierBill[] = bills || [];
   for (const b of allBills) {
+    const billAmtTzs = convertToTzs(Number(b.amount || 0), b.currency);
+    const billPaidTzs = convertToTzs(Number(b.paid_amount || 0), b.currency);
+    // Bills linked to canonical fuel_logs are ALREADY recognized in fuelTotalCost —
+    // include their unpaid balance in AP Outstanding, but do NOT double-count in OpEx!
+    const linkedToFuelLogs = isFuelBillLinkedToFuelLogs(b);
+
     if (b.status === "paid") {
-      supplierBillsPaid += Number(b.amount || 0);
+      if (!linkedToFuelLogs) {
+        supplierBillsPaid += billAmtTzs;
+      }
     } else if (b.status !== "rejected") {
-      supplierBillsPaid += Number(b.paid_amount || 0);
-      apOutstanding += Math.max(Number(b.amount || 0) - Number(b.paid_amount || 0), 0);
+      if (!linkedToFuelLogs) {
+        supplierBillsPaid += billPaidTzs;
+      }
+      apOutstanding += Math.max(billAmtTzs - billPaidTzs, 0);
     }
   }
+
+  // Fuel Requisition pipeline visibility for Finance (Commitments, Pending Allocation, Unbilled Station Credit)
+  let committedFuelOrdersCount = 0;
+  let committedFuelOrdersTzs = 0;
+  let unallocatedFuelCount = 0;
+  let unallocatedFuelTzs = 0;
+  let unbilledStationCreditCount = 0;
+  let unbilledStationCreditTzs = 0;
+
+  (fuelReqs || []).forEach((fr: any) => {
+    const reqTzs = convertToTzs(Number(fr.requested_amount || 0), fr.currency);
+    const actTzs =
+      fr.actual_amount_tzs != null && Number(fr.actual_amount_tzs) > 0
+        ? Number(fr.actual_amount_tzs)
+        : convertToTzs(Number(fr.actual_amount || 0), fr.currency);
+
+    if (fr.status === "approved") {
+      committedFuelOrdersCount++;
+      committedFuelOrdersTzs += reqTzs;
+    } else if (fr.status === "pending_allocation") {
+      unallocatedFuelCount++;
+      unallocatedFuelTzs += actTzs || reqTzs;
+    }
+    if (
+      fr.fuel_log_id &&
+      !fr.supplier_bill_id &&
+      String(fr.payment_mode || "station_credit").toLowerCase() === "station_credit"
+    ) {
+      unbilledStationCreditCount++;
+      unbilledStationCreditTzs += actTzs;
+    }
+  });
 
   const totalExpenses = fuelTotalCost + maintenanceTotalCost + tripExpensesTotal + supplierBillsPaid;
   const netProfit = totalRevenue - totalExpenses;
@@ -346,7 +433,25 @@ export async function getFinancialOverview(organisationId: string): Promise<Fina
       const d = new Date(r.payment_date);
       const mKey = d.toLocaleString("default", { month: "short", year: "2-digit" });
       if (monthMap.has(mKey)) {
-        monthMap.get(mKey)!.expenses += Number(r.amount || 0);
+        monthMap.get(mKey)!.expenses += convertToTzs(Number(r.amount || 0), r.currency);
+      }
+    }
+  });
+
+  // Aggregate non-fuel-linked paid supplier bills into months so chart matches Total OpEx KPI
+  allBills.forEach((b) => {
+    if (b.status === "rejected" || isFuelBillLinkedToFuelLogs(b)) return;
+    const paidTzs =
+      b.status === "paid"
+        ? convertToTzs(Number(b.amount || 0), b.currency)
+        : convertToTzs(Number(b.paid_amount || 0), b.currency);
+    if (paidTzs <= 0) return;
+    const dateStr = b.bill_date || b.created_at;
+    if (dateStr) {
+      const d = new Date(dateStr);
+      const mKey = d.toLocaleString("default", { month: "short", year: "2-digit" });
+      if (monthMap.has(mKey)) {
+        monthMap.get(mKey)!.expenses += paidTzs;
       }
     }
   });
@@ -369,6 +474,14 @@ export async function getFinancialOverview(organisationId: string): Promise<Fina
     fuelTotalCost,
     maintenanceTotalCost,
     tripExpensesTotal,
+    uninvoicedTripsCount,
+    uninvoicedFreightAmount: Math.round(uninvoicedFreightAmount),
+    committedFuelOrdersCount,
+    committedFuelOrdersTzs: Math.round(committedFuelOrdersTzs),
+    unallocatedFuelCount,
+    unallocatedFuelTzs: Math.round(unallocatedFuelTzs),
+    unbilledStationCreditCount,
+    unbilledStationCreditTzs: Math.round(unbilledStationCreditTzs),
     monthlyTrend,
     expenseCategoryBreakdown,
   };
@@ -885,7 +998,9 @@ export async function getApArAging(organisationId: string): Promise<ApArAging> {
   });
 
   ap.bills.forEach((b) => {
-    const balance = Math.max(Number(b.amount || 0) - Number(b.paid_amount || 0), 0);
+    const amtTzs = convertToTzs(Number(b.amount || 0), b.currency);
+    const paidTzs = convertToTzs(Number(b.paid_amount || 0), b.currency);
+    const balance = Math.max(amtTzs - paidTzs, 0);
     const dueDate = new Date(b.due_date).getTime();
     const overdueDays = Math.floor((now - dueDate) / 86400000);
 
@@ -906,15 +1021,66 @@ export interface OrganisationFuelLedger {
 }
 
 /**
- * Single canonical fuel ledger loader shared by Fleet Operations (/fuel) and Finance (/finance/fuel)
- * so both views display identical fill-ups, litres, and multi-currency TZS totals.
+ * Computes consistent actual KM driven per vehicle from Trip odometer deltas
+ * (matching Chassis P&L), falling back to fuel-log odometer span (max - min)
+ * rather than lifetime odometer readings so Fuel Cost / KM (CPK) is accurate.
+ */
+export function computeActualVehicleKmMap(params: {
+  trips: Array<{ machine_id?: string | null; start_odo?: number | null; end_odo?: number | null }>;
+  fuelLogs: Array<{ machine_id?: string | null; odometer?: number | null }>;
+}): Map<string, number> {
+  const tripKmMap = new Map<string, number>();
+  for (const t of params.trips || []) {
+    if (t?.machine_id && t.end_odo != null && t.start_odo != null) {
+      const diff = Number(t.end_odo) - Number(t.start_odo);
+      if (diff > 0) {
+        tripKmMap.set(t.machine_id, (tripKmMap.get(t.machine_id) || 0) + diff);
+      }
+    }
+  }
+
+  // Fallback for trucks with fuel odometer readings but no closed trips yet: max(odo) - min(odo)
+  const odoBounds = new Map<string, { min: number; max: number }>();
+  for (const f of params.fuelLogs || []) {
+    const odo = Number(f?.odometer || 0);
+    if (!f?.machine_id || odo <= 0) continue;
+    const prev = odoBounds.get(f.machine_id);
+    if (!prev) {
+      odoBounds.set(f.machine_id, { min: odo, max: odo });
+    } else {
+      if (odo < prev.min) prev.min = odo;
+      if (odo > prev.max) prev.max = odo;
+    }
+  }
+
+  odoBounds.forEach((bounds, machineId) => {
+    if (!tripKmMap.has(machineId) || (tripKmMap.get(machineId) || 0) === 0) {
+      const span = bounds.max - bounds.min;
+      if (span > 0) tripKmMap.set(machineId, span);
+    }
+  });
+
+  return tripKmMap;
+}
+
+/**
+ * Single canonical fuel ledger loader shared by Fleet Operations (/fuel),
+ * Truck & Trip Fuel Accounts (/fleet/fuel-accounts), Expense Vouchers, and Finance (/finance/fuel)
+ * so all views display identical fill-ups, litres, stations, CPK, and multi-currency TZS totals.
  */
 export async function getOrganisationFuelLedger(organisationId: string): Promise<OrganisationFuelLedger> {
-  const { data: machinesData } = await (supabase as any)
-    .from("machines")
-    .select("id, name, plate_number, current_odometer_km")
-    .eq("organisation_id", organisationId)
-    .order("name");
+  const [{ data: machinesData }, { data: tripOdoRows }] = await Promise.all([
+    (supabase as any)
+      .from("machines")
+      .select("id, name, plate_number, current_odometer_km")
+      .eq("organisation_id", organisationId)
+      .order("name"),
+    (supabase as any)
+      .from("trips")
+      .select("machine_id, start_odo, end_odo")
+      .eq("organisation_id", organisationId)
+      .not("end_odo", "is", null),
+  ]);
 
   const machines: { id: string; name: string; plate_number?: string | null; current_odometer_km?: number | null }[] =
     machinesData || [];
@@ -925,7 +1091,7 @@ export async function getOrganisationFuelLedger(organisationId: string): Promise
   if (machineIds.length > 0) {
     const { data } = await (supabase as any)
       .from("fuel_logs")
-      .select("id, machine_id, fuel_cost, fuel_litres, currency, station, odometer, recorded_at, notes, created_at, created_by, trip_id, requisition_id, transaction_id, receipt_number, fuel_type")
+      .select("id, machine_id, fuel_cost, fuel_litres, currency, station, odometer, recorded_at, notes, created_at, created_by, trip_id, requisition_id, transaction_id, receipt_number, fuel_type, payment_mode, supplier_bill_id")
       .in("machine_id", machineIds)
       .order("recorded_at", { ascending: false })
       .order("created_at", { ascending: false })
@@ -939,35 +1105,42 @@ export async function getOrganisationFuelLedger(organisationId: string): Promise
     });
   }
 
+  const actualKmMap = computeActualVehicleKmMap({
+    trips: tripOdoRows || [],
+    fuelLogs,
+  });
+
   let totalSpend = 0;
   let totalLitres = 0;
   let totalKm = 0;
 
-  const stationMap = new Map<string, { spend: number; litres: number }>();
+  const stationMap = new Map<string, { label: string; spend: number; litres: number }>();
   const vehicleMap = new Map<string, { plate: string; machineName: string; spend: number; litres: number; km: number; cpk: number }>();
 
   machines.forEach((m) => {
+    const kmDriven = actualKmMap.get(m.id) || 0;
     vehicleMap.set(m.id, {
       plate: m.plate_number || m.name,
       machineName: m.name,
       spend: 0,
       litres: 0,
-      km: Number(m.current_odometer_km || 0),
+      km: kmDriven,
       cpk: 0,
     });
-    totalKm += Number(m.current_odometer_km || 0);
+    totalKm += kmDriven;
   });
 
   fuelLogs.forEach((f: any) => {
     const cost = convertToTzs(Number(f.fuel_cost || 0), f.currency);
     const litres = Number(f.fuel_litres || 0);
-    const station = f.station?.trim() || "Local Station";
+    const stationLabel = String(f.station || "").replace(/\s+/g, " ").trim() || "Local Station";
+    const stationKey = stationLabel.toLowerCase();
 
     totalSpend += cost;
     totalLitres += litres;
 
-    if (!stationMap.has(station)) stationMap.set(station, { spend: 0, litres: 0 });
-    const s = stationMap.get(station)!;
+    if (!stationMap.has(stationKey)) stationMap.set(stationKey, { label: stationLabel, spend: 0, litres: 0 });
+    const s = stationMap.get(stationKey)!;
     s.spend += cost;
     s.litres += litres;
 
@@ -985,8 +1158,8 @@ export async function getOrganisationFuelLedger(organisationId: string): Promise
   const avgCostPerLitre = totalLitres > 0 ? Math.round(totalSpend / totalLitres) : 0;
   const avgCostPerKm = totalKm > 0 ? Math.round(totalSpend / totalKm) : 0;
 
-  const byStation = Array.from(stationMap.entries())
-    .map(([station, s]) => ({ station, spend: s.spend, litres: s.litres }))
+  const byStation = Array.from(stationMap.values())
+    .map((s) => ({ station: s.label, spend: s.spend, litres: s.litres }))
     .sort((a, b) => b.spend - a.spend);
 
   const byVehicle = Array.from(vehicleMap.values())

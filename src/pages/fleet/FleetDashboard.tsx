@@ -86,7 +86,7 @@ type TripRow = {
   cargo_description?: string | null;
   safari_float?: any | null;
 };
-type FuelLogRow = { machine_id: string; recorded_at: string; fuel_cost: number | null };
+type FuelLogRow = { machine_id: string; recorded_at: string; fuel_cost: number | null; currency?: string | null };
 type TyreRow = { id: string; machine_id: string; position: string; brand: string | null; target_replace_km: number | null; fitted_odo: number | null; removed_at: string | null };
 type ScheduleRow = { machine_id: string; next_due_date: string | null };
 type DriverRow = { id: string; full_name: string; licence_expiry: string | null; medical_expiry: string | null };
@@ -191,7 +191,7 @@ export default function FleetDashboard() {
       supabase.from("machines").select(SAFE_MACHINE_COLUMNS).in("category", ["Vehicle", "Trailer"]).order("name"),
       supabase.from("drivers").select("id, full_name, licence_expiry, medical_expiry").eq("status", "active"),
       supabase.from("trips").select("id, machine_id, driver_id, status, start_at, end_at, start_odo, end_odo, fuel_used_l, cargo_description"),
-      supabase.from("fuel_logs").select("machine_id, recorded_at, fuel_cost"),
+      supabase.from("fuel_logs").select("machine_id, recorded_at, fuel_cost, currency"),
       supabase.from("tyres").select("id, machine_id, position, brand, target_replace_km, fitted_odo, removed_at").is("removed_at", null),
       supabase.from("service_schedules").select("machine_id, next_due_date, interval_hours, last_service_hours, next_due_hours, name, status"),
       supabase.from("work_orders").select("id, machine_id, status, title, wo_number, wo_year, priority, proposed_remedy, description, is_outsourced, vendor_cost, work_type"),
@@ -384,10 +384,12 @@ export default function FleetDashboard() {
 
   const weekAgo = Date.now() - 7 * 86400000;
   const twoWeeksAgo = Date.now() - 14 * 86400000;
-  const fuelCostThisWeek = fuelLogs.filter((f) => new Date(f.recorded_at).getTime() >= weekAgo).reduce((sum, f) => sum + Number(f.fuel_cost ?? 0), 0);
+  const fuelCostThisWeek = fuelLogs
+    .filter((f) => new Date(f.recorded_at).getTime() >= weekAgo)
+    .reduce((sum, f) => sum + convertToTzs(Number(f.fuel_cost ?? 0), f.currency), 0);
   const fuelCostLastWeek = fuelLogs
     .filter((f) => new Date(f.recorded_at).getTime() >= twoWeeksAgo && new Date(f.recorded_at).getTime() < weekAgo)
-    .reduce((sum, f) => sum + Number(f.fuel_cost ?? 0), 0);
+    .reduce((sum, f) => sum + convertToTzs(Number(f.fuel_cost ?? 0), f.currency), 0);
   const fuelDeltaLabel = fuelCostLastWeek > 0
     ? `${fuelCostThisWeek >= fuelCostLastWeek ? "+" : ""}${Math.round(((fuelCostThisWeek - fuelCostLastWeek) / fuelCostLastWeek) * 100)}% vs. last week`
     : "vs. last week";
@@ -594,9 +596,9 @@ export default function FleetDashboard() {
     }, 0);
   }, [trips]);
 
-  // Estimated Fleet Operating Cost per Kilometer (CPK)
+  // Estimated Fleet Operating Cost per Kilometer (CPK) — normalized to TZS across currencies
   const totalOperatingFuelCost = useMemo(() => {
-    return fuelLogs.reduce((acc, f) => acc + (f.fuel_cost || 0), 0);
+    return fuelLogs.reduce((acc, f) => acc + convertToTzs(Number(f.fuel_cost || 0), f.currency), 0);
   }, [fuelLogs]);
 
   const costPerKm = useMemo(() => {

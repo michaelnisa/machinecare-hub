@@ -1,10 +1,20 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { useAuth } from "@/contexts/AuthContext";
 import { supabase } from "@/integrations/supabase/client";
 import { PageLoader } from "@/components/PageLoader";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { formatDate, formatMoney, formatNumber } from "@/lib/format";
 import { FinanceNavHeader } from "./FinanceNavHeader";
 import { FuelCostReportDialog } from "@/components/fleet/FuelCostReportDialog";
@@ -14,6 +24,15 @@ import {
   getOrganisationFuelLedger,
   type FuelFinanceStats,
 } from "@/services/financeService";
+import {
+  listFuelRequisitions,
+  computeFuelRequisitionFinanceSummary,
+  createStationApBillFromRequisitions,
+  getFuelPaymentModeMeta,
+  parseFuelOrderMetaFromNotes,
+  type FuelRequisitionRecord,
+  type UnbilledStationCreditGroup,
+} from "@/services/fuelRequisitionService";
 import {
   Fuel,
   Gauge,
@@ -28,26 +47,44 @@ import {
   Receipt,
   Calendar,
   ShieldCheck,
+  AlertTriangle,
+  Clock,
+  CheckCircle2,
+  Wallet,
 } from "lucide-react";
 import { toast } from "sonner";
 
 export default function FinanceFuel() {
-  const { organisation, profile } = useAuth();
+  const { organisation, profile, user } = useAuth();
   const activeOrgId = organisation?.id || profile?.organisation_id || "";
+  const isEnterprise = isEnterpriseFleet(organisation);
   const [loading, setLoading] = useState(true);
   const [stats, setStats] = useState<FuelFinanceStats | null>(null);
   const [rawLogs, setRawLogs] = useState<any[]>([]);
+  const [requisitions, setRequisitions] = useState<FuelRequisitionRecord[]>([]);
   const [machines, setMachines] = useState<{ id: string; name: string; plate_number?: string | null }[]>([]);
   const [reportOpen, setReportOpen] = useState(false);
+
+  // 1-click Station Credit AP Bill modal
+  const [apGroup, setApGroup] = useState<UnbilledStationCreditGroup | null>(null);
+  const [apBillNumber, setApBillNumber] = useState("");
+  const [apBillDate, setApBillDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [apDueDate, setApDueDate] = useState(() => new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10));
+  const [apNotes, setApNotes] = useState("");
+  const [creatingAp, setCreatingAp] = useState(false);
 
   const loadData = async () => {
     if (!activeOrgId) return;
     setLoading(true);
     try {
-      const ledger = await getOrganisationFuelLedger(activeOrgId);
+      const [ledger, reqs] = await Promise.all([
+        getOrganisationFuelLedger(activeOrgId),
+        isEnterprise ? listFuelRequisitions(activeOrgId).catch(() => []) : Promise.resolve([]),
+      ]);
       setStats(ledger.stats);
       setMachines(ledger.machines);
       setRawLogs(ledger.logs);
+      setRequisitions(reqs);
     } catch (err) {
       console.error("Failed to load fuel finance:", err);
       toast.error("Failed to load fuel finance statistics");
@@ -71,6 +108,9 @@ export default function FinanceFuel() {
         .on("postgres_changes", { event: "*", schema: "public", table: "fuel_logs" }, () => {
           void loadData();
         })
+        .on("postgres_changes", { event: "*", schema: "public", table: "fuel_requisitions", filter: `organisation_id=eq.${activeOrgId}` }, () => {
+          void loadData();
+        })
         .subscribe();
     } catch {
       // non-fatal if realtime unavailable
@@ -81,7 +121,62 @@ export default function FinanceFuel() {
       window.removeEventListener("focus", handleSync);
       if (channel) supabase.removeChannel(channel);
     };
-  }, [activeOrgId]);
+  }, [activeOrgId, isEnterprise]);
+
+  const reqSummary = useMemo(
+    () => computeFuelRequisitionFinanceSummary(requisitions),
+    [requisitions]
+  );
+
+  const reqByLogId = useMemo(() => {
+    const map = new Map<string, FuelRequisitionRecord>();
+    requisitions.forEach((r) => {
+      if (r.fuel_log_id) map.set(r.fuel_log_id, r);
+    });
+    return map;
+  }, [requisitions]);
+
+  const openGenerateApModal = (grp: UnbilledStationCreditGroup) => {
+    setApGroup(grp);
+    const slug = grp.station.replace(/[^A-Za-z0-9]/g, "").slice(0, 6).toUpperCase() || "FUEL";
+    setApBillNumber(`AP-${slug}-${new Date().toISOString().slice(2, 10).replace(/-/g, "")}`);
+    setApBillDate(new Date().toISOString().slice(0, 10));
+    setApDueDate(new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10));
+    setApNotes("");
+  };
+
+  const handleGenerateApBill = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!apGroup || !activeOrgId || !apBillNumber.trim()) return;
+    setCreatingAp(true);
+    try {
+      const res = await createStationApBillFromRequisitions(
+        activeOrgId,
+        {
+          stationName: apGroup.station,
+          requisitions: apGroup.requisitions,
+          billNumber: apBillNumber.trim(),
+          billDate: apBillDate,
+          dueDate: apDueDate,
+          notes: apNotes,
+        },
+        {
+          userId: user?.id ?? null,
+          name: profile?.full_name || user?.email || "Finance Officer",
+          role: "accountant",
+        }
+      );
+      toast.success(
+        `Supplier AP Bill #${apBillNumber.trim()} created for ${apGroup.station} (${res.count} fill-ups · ${formatMoney(res.totalAmountTzs)}) with zero double-counting!`
+      );
+      setApGroup(null);
+      await loadData();
+    } catch (err: any) {
+      toast.error(err?.message || "Failed to generate Station AP Bill");
+    } finally {
+      setCreatingAp(false);
+    }
+  };
 
   const handleExportCSV = () => {
     if (!rawLogs.length) {
@@ -219,10 +314,146 @@ export default function FinanceFuel() {
             {formatMoney(s.avgCostPerKm)} <span className="text-xs font-normal text-muted-foreground">/ KM</span>
           </p>
           <p className="text-xs text-muted-foreground mt-1">
-            Fleet fuel burn efficiency metric
+            Based on {formatNumber(s.totalKm)} actual km driven (matched to Chassis P&amp;L)
           </p>
         </div>
       </div>
+
+      {/* Fuel Requisition & Finance Control Strip (Commitments, Pending Allocation, Variance, Station Credit AP) */}
+      {isEnterprise && requisitions.length > 0 && (
+        <div className="rounded-xl border border-primary/25 bg-card p-5 shadow-sm space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <ShieldCheck className="h-4 w-4 text-primary" />
+              <h3 className="font-semibold text-sm text-foreground">
+                Fuel Requisition Controls &amp; Accounts Payable Reconciliation
+              </h3>
+            </div>
+            <div className="flex items-center gap-2">
+              <Link
+                to="/fleet/fuel-requisition"
+                className="text-xs text-primary font-semibold hover:underline inline-flex items-center gap-1"
+              >
+                Open Requisitions <ArrowRight className="h-3 w-3" />
+              </Link>
+              <Link
+                to="/finance/suppliers"
+                className="text-xs text-primary font-semibold hover:underline inline-flex items-center gap-1"
+              >
+                Supplier AP Bills <ArrowRight className="h-3 w-3" />
+              </Link>
+            </div>
+          </div>
+
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="rounded-lg border border-border bg-muted/20 p-3">
+              <div className="flex items-center justify-between text-[11px] font-medium uppercase text-muted-foreground">
+                <span>Committed Orders (Approved)</span>
+                <Clock className="h-3.5 w-3.5 text-amber-600" />
+              </div>
+              <p className="mt-1.5 text-lg font-bold font-mono text-amber-700 dark:text-amber-400">
+                {formatMoney(reqSummary.committedApprovedTzs)}
+              </p>
+              <p className="text-[11px] text-muted-foreground mt-0.5">
+                {reqSummary.committedApprovedCount} PDF order(s) · {formatNumber(reqSummary.committedApprovedLitres)} L awaiting fill-up
+              </p>
+            </div>
+
+            <div className="rounded-lg border border-border bg-muted/20 p-3">
+              <div className="flex items-center justify-between text-[11px] font-medium uppercase text-muted-foreground">
+                <span>Pending Trip Allocation</span>
+                <AlertTriangle className="h-3.5 w-3.5 text-sky-600" />
+              </div>
+              <p className="mt-1.5 text-lg font-bold font-mono text-sky-700 dark:text-sky-400">
+                {formatMoney(reqSummary.pendingAllocationTzs)}
+              </p>
+              <p className="text-[11px] text-muted-foreground mt-0.5">
+                {reqSummary.pendingAllocationCount > 0 ? (
+                  <Link to="/fleet/fuel-requisition?tab=pending-allocation" className="text-sky-600 font-semibold hover:underline">
+                    {reqSummary.pendingAllocationCount} fill-up(s) missing from Trip P&amp;L →
+                  </Link>
+                ) : (
+                  "All confirmed fuel allocated to trips"
+                )}
+              </p>
+            </div>
+
+            <div className="rounded-lg border border-border bg-muted/20 p-3">
+              <div className="flex items-center justify-between text-[11px] font-medium uppercase text-muted-foreground">
+                <span>Approved vs Actual Variance</span>
+                <TrendingDown className="h-3.5 w-3.5 text-indigo-600" />
+              </div>
+              <p
+                className={`mt-1.5 text-lg font-bold font-mono ${
+                  reqSummary.totalCostVarianceTzs > 0
+                    ? "text-rose-600"
+                    : "text-emerald-600"
+                }`}
+              >
+                {reqSummary.totalCostVarianceTzs > 0 ? "+" : ""}
+                {formatMoney(reqSummary.totalCostVarianceTzs)}
+              </p>
+              <p className="text-[11px] text-muted-foreground mt-0.5">
+                {reqSummary.totalLitresVariance > 0 ? "+" : ""}
+                {formatNumber(reqSummary.totalLitresVariance)} L · {reqSummary.overBudgetCount} over-approved fill(s)
+              </p>
+            </div>
+
+            <div className="rounded-lg border border-border bg-muted/20 p-3">
+              <div className="flex items-center justify-between text-[11px] font-medium uppercase text-muted-foreground">
+                <span>Unbilled Station Credit AP</span>
+                <Wallet className="h-3.5 w-3.5 text-rose-600" />
+              </div>
+              <p className="mt-1.5 text-lg font-bold font-mono text-rose-700 dark:text-rose-400">
+                {formatMoney(reqSummary.unbilledStationCreditTzs)}
+              </p>
+              <p className="text-[11px] text-muted-foreground mt-0.5">
+                {reqSummary.unbilledStationCreditCount} credit refill(s) · {reqSummary.postedToDailyBudgetCount} cash synced to Budget
+              </p>
+            </div>
+          </div>
+
+          {reqSummary.unbilledByStation.length > 0 && (
+            <div className="rounded-lg border border-amber-500/30 bg-amber-500/5 p-3.5 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="font-semibold text-foreground flex items-center gap-1.5">
+                  <Building2 className="h-3.5 w-3.5 text-amber-600" />
+                  Station Credit Statements Ready to Post to Supplier AP (Zero Double-Counting)
+                </span>
+                <span className="text-[11px] text-muted-foreground">
+                  Creates a linked payable in Supplier AP &amp; settles Cash Flow when paid
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {reqSummary.unbilledByStation.map((grp) => (
+                  <div
+                    key={grp.stationKey}
+                    className="flex items-center gap-2.5 rounded-lg border border-border bg-background px-3 py-1.5 text-xs shadow-2xs"
+                  >
+                    <div>
+                      <span className="font-semibold text-foreground">{grp.station}</span>
+                      <span className="text-muted-foreground ml-1.5 font-mono">
+                        {grp.count} tx · {formatNumber(grp.totalLitres)} L ·{" "}
+                        <strong className="text-amber-700 dark:text-amber-400">
+                          {formatMoney(grp.totalCostTzs)}
+                        </strong>
+                      </span>
+                    </div>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => openGenerateApModal(grp)}
+                      className="h-7 px-2.5 text-[11px] font-semibold border-primary/40 text-primary hover:bg-primary/5"
+                    >
+                      Generate AP Bill
+                    </Button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Two Column Layout: Station Vendor Distribution & Vehicle Efficiency Table */}
       <div className="grid gap-6 lg:grid-cols-3">
@@ -354,8 +585,10 @@ export default function FinanceFuel() {
               <thead className="border-b border-border bg-muted/40 text-[11px] uppercase tracking-wider text-muted-foreground">
                 <tr>
                   <th className="py-2.5 px-3 font-semibold">Date</th>
+                  <th className="py-2.5 px-3 font-semibold">Tx / Order / Receipt</th>
                   <th className="py-2.5 px-3 font-semibold">Vehicle</th>
                   <th className="py-2.5 px-3 font-semibold">Fuel Station</th>
+                  <th className="py-2.5 px-3 font-semibold">Settlement</th>
                   <th className="py-2.5 px-3 font-semibold text-right">Litres</th>
                   <th className="py-2.5 px-3 font-semibold text-right">Cost (TZS)</th>
                   <th className="py-2.5 px-3 font-semibold text-right">Odometer</th>
@@ -366,6 +599,12 @@ export default function FinanceFuel() {
                 {rawLogs.map((l) => {
                   const costTzs = convertToTzs(Number(l.fuel_cost || 0), l.currency);
                   const cur = String(l.currency || "TZS").toUpperCase();
+                  const linkedReq = reqByLogId.get(l.id);
+                  const parsed = parseFuelOrderMetaFromNotes(l.notes);
+                  const txCode = linkedReq?.transaction_id || l.transaction_id || parsed.transactionId;
+                  const reqCode = linkedReq?.requisition_number || parsed.requisitionNumber;
+                  const receiptNo = linkedReq?.receipt_number || l.receipt_number || parsed.receiptNumber;
+                  const payMeta = getFuelPaymentModeMeta(linkedReq?.payment_mode || l.payment_mode);
                   return (
                     <tr key={l.id} className="hover:bg-muted/20 transition-colors">
                       <td className="py-2.5 px-3 whitespace-nowrap font-mono">
@@ -374,6 +613,21 @@ export default function FinanceFuel() {
                           {formatDate(l.recorded_at)}
                         </span>
                       </td>
+                      <td className="py-2.5 px-3 whitespace-nowrap font-mono text-[11px]">
+                        {txCode || reqCode ? (
+                          <div>
+                            <span className="font-bold text-primary">{txCode || reqCode}</span>
+                            {reqCode && txCode && (
+                              <span className="text-[10px] text-muted-foreground ml-1">({reqCode})</span>
+                            )}
+                            {receiptNo && (
+                              <span className="block text-[10px] text-muted-foreground">Receipt #{receiptNo}</span>
+                            )}
+                          </div>
+                        ) : (
+                          <span className="text-muted-foreground">Direct Log</span>
+                        )}
+                      </td>
                       <td className="py-2.5 px-3 font-semibold text-foreground whitespace-nowrap">
                         {l.machines?.plate_number
                           ? `${l.machines.plate_number} (${l.machines.name})`
@@ -381,6 +635,23 @@ export default function FinanceFuel() {
                       </td>
                       <td className="py-2.5 px-3 font-medium">
                         {l.station || "Local Station"}
+                      </td>
+                      <td className="py-2.5 px-3 whitespace-nowrap">
+                        <div className="flex flex-col gap-0.5">
+                          <Badge variant="outline" className="text-[10px] w-fit">
+                            {payMeta.shortLabel}
+                          </Badge>
+                          {(l.supplier_bill_id || linkedReq?.supplier_bill_id) && (
+                            <span className="text-[10px] text-emerald-600 font-semibold inline-flex items-center gap-0.5">
+                              <CheckCircle2 className="h-2.5 w-2.5" /> AP Billed
+                            </span>
+                          )}
+                          {linkedReq?.daily_budget_entry_id && (
+                            <span className="text-[10px] text-indigo-600 font-semibold inline-flex items-center gap-0.5">
+                              <CheckCircle2 className="h-2.5 w-2.5" /> In Daily Budget
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td className="py-2.5 px-3 text-right font-mono font-semibold">
                         {l.fuel_litres != null ? `${formatNumber(l.fuel_litres)} L` : "—"}
@@ -408,12 +679,87 @@ export default function FinanceFuel() {
         )}
       </div>
 
+      {/* Generate Station Credit AP Bill Dialog */}
+      <Dialog open={!!apGroup} onOpenChange={(v) => !v && setApGroup(null)}>
+        <DialogContent className="sm:max-w-md">
+          <form onSubmit={handleGenerateApBill} className="space-y-4">
+            <DialogHeader>
+              <DialogTitle className="flex items-center gap-2">
+                <Building2 className="h-5 w-5 text-primary" />
+                Generate Station AP Bill
+              </DialogTitle>
+              <DialogDescription className="text-xs">
+                Creates a linked Supplier Accounts Payable invoice for confirmed credit fuel transactions. Fuel expense is already posted in P&amp;L — this tracks AP settlement with zero double-counting.
+              </DialogDescription>
+            </DialogHeader>
+
+            {apGroup && (
+              <div className="space-y-3">
+                <div className="rounded-lg border border-border bg-muted/30 p-3 text-xs space-y-1">
+                  <div className="flex justify-between">
+                    <span className="text-muted-foreground">Filling Station:</span>
+                    <strong>{apGroup.station}</strong>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-muted-foreground">Confirmed Credit Fill-ups:</span>
+                    <strong className="font-mono">{apGroup.count} tx · {formatNumber(apGroup.totalLitres)} L</strong>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-muted-foreground">Total Payable (TZS):</span>
+                    <strong className="font-mono text-primary">{formatMoney(apGroup.totalCostTzs)}</strong>
+                  </div>
+                </div>
+
+                <div className="space-y-1">
+                  <Label className="text-xs font-semibold">Supplier Statement / Invoice # *</Label>
+                  <Input
+                    required
+                    value={apBillNumber}
+                    onChange={(e) => setApBillNumber(e.target.value)}
+                    className="h-9 text-xs font-mono"
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <Label className="text-xs font-semibold">Bill Date</Label>
+                    <Input type="date" value={apBillDate} onChange={(e) => setApBillDate(e.target.value)} className="h-9 text-xs" />
+                  </div>
+                  <div className="space-y-1">
+                    <Label className="text-xs font-semibold">Due Date</Label>
+                    <Input type="date" value={apDueDate} onChange={(e) => setApDueDate(e.target.value)} className="h-9 text-xs" />
+                  </div>
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-xs">Notes (Optional)</Label>
+                  <Input
+                    value={apNotes}
+                    onChange={(e) => setApNotes(e.target.value)}
+                    placeholder="e.g. Monthly fuel account statement verified against EFD receipts"
+                    className="h-9 text-xs"
+                  />
+                </div>
+              </div>
+            )}
+
+            <DialogFooter className="gap-2">
+              <Button type="button" variant="outline" onClick={() => setApGroup(null)} disabled={creatingAp}>
+                Cancel
+              </Button>
+              <Button type="submit" disabled={creatingAp} className="font-semibold">
+                {creatingAp ? "Creating AP Bill..." : "Create Linked AP Bill"}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
       <FuelCostReportDialog
         open={reportOpen}
         onOpenChange={setReportOpen}
         logs={rawLogs}
         machines={machines}
         organisationName={organisation?.name}
+        extraStations={requisitions.map((r) => r.filling_station).filter(Boolean)}
       />
     </div>
   );

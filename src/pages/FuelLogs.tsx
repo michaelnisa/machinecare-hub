@@ -18,7 +18,7 @@ import { FuelStationSelect } from "@/components/fleet/FuelStationSelect";
 import { FuelCostReportDialog } from "@/components/fleet/FuelCostReportDialog";
 import { convertToTzs } from "@/services/crossBorderCorridors";
 import { getOrganisationFuelLedger } from "@/services/financeService";
-import { parseFuelOrderMetaFromNotes } from "@/services/fuelRequisitionService";
+import { parseFuelOrderMetaFromNotes, syncTripFuelAccount } from "@/services/fuelRequisitionService";
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from "recharts";
 import { format, parseISO } from "date-fns";
 
@@ -125,9 +125,29 @@ export default function FuelLogs() {
 
   const handleDelete = async () => {
     if (!confirm) return;
+    const targetLog = logs.find((l) => l.id === confirm);
+    if (targetLog?.requisition_id) {
+      toast.error(
+        "This fuel transaction came from a Fuel Requisition and cannot be deleted directly. Use Adjust Actuals or Reallocate Trip in Fuel Requisition."
+      );
+      setConfirm(null);
+      return;
+    }
+
     const { error } = await supabase.from("fuel_logs").delete().eq("id", confirm);
     if (error) return toast.error(error.message);
-    toast.success("Deleted");
+
+    // Recalculate linked Trip Fuel Account if this direct fill-up was attached to a trip
+    const linkedTripId = targetLog?.trip_id || null;
+    if (linkedTripId) {
+      try {
+        await syncTripFuelAccount(linkedTripId);
+      } catch (syncErr) {
+        console.warn("Trip fuel resync after delete notice:", syncErr);
+      }
+    }
+
+    toast.success("Fuel log deleted and linked accounts updated");
     setConfirm(null);
     window.dispatchEvent(new Event("mc_fuel_updated"));
     load();
@@ -291,7 +311,7 @@ export default function FuelLogs() {
                         {!l.station && !cleanNotes && "—"}
                       </td>
                       <td className="px-4 py-3 text-right">
-                        {isManager && (
+                        {isManager && !l.requisition_id && (
                           <Button variant="ghost" size="icon" className="h-7 w-7 text-destructive hover:bg-destructive/10" onClick={() => setConfirm(l.id)}>
                             <Trash2 className="h-3.5 w-3.5" />
                           </Button>
@@ -312,6 +332,7 @@ export default function FuelLogs() {
         machines={machines}
         trips={trips}
         userId={user?.id}
+        orgId={activeOrgId}
         onSaved={load}
       />
 
@@ -345,7 +366,7 @@ function Stat({ label, value }: { label: string; value: string }) {
   );
 }
 
-function FuelDialog({ open, onOpenChange, machines, trips = [], userId, onSaved }: any) {
+function FuelDialog({ open, onOpenChange, machines, trips = [], userId, orgId, onSaved }: any) {
   const [submitting, setSubmitting] = useState(false);
   const [selectedTripId, setSelectedTripId] = useState<string>("none");
   const [form, setForm] = useState<any>({
@@ -449,40 +470,46 @@ function FuelDialog({ open, onOpenChange, machines, trips = [], userId, onSaved 
       created_by: userId,
     };
 
-    const { data: insertedLog, error } = await supabase
+    const { error } = await supabase
       .from("fuel_logs")
       .insert(payload)
       .select("id")
       .single();
 
-    // Update machine current odometer / hours if provided
-    if (!error && payload.odometer != null) {
-      await supabase
-        .from("machines")
-        .update({ current_hours: payload.odometer, current_odometer_km: payload.odometer })
-        .eq("id", payload.machine_id);
+    // Update machine current odometer / hours ONLY if entered reading >= existing, and log meter_readings
+    if (!error && payload.odometer != null && payload.odometer > 0) {
+      try {
+        const { data: mach } = await (supabase as any)
+          .from("machines")
+          .select("current_odometer_km, current_hours")
+          .eq("id", payload.machine_id)
+          .maybeSingle();
+        const existingOdo = Number(mach?.current_odometer_km ?? mach?.current_hours ?? 0);
+        if (payload.odometer >= existingOdo) {
+          await supabase
+            .from("machines")
+            .update({ current_hours: payload.odometer, current_odometer_km: payload.odometer })
+            .eq("id", payload.machine_id);
+        }
+        if (orgId) {
+          await (supabase as any).from("meter_readings").insert({
+            organisation_id: orgId,
+            machine_id: payload.machine_id,
+            reading: payload.odometer,
+            reading_date: payload.recorded_at,
+            notes: `Fuel Log${payload.station ? ` @ ${payload.station}` : ""}`,
+            recorded_by: userId ?? null,
+          });
+        }
+      } catch {
+        // non-blocking
+      }
     }
 
-    // Keep linked trip's fuel_used_l and cost (in TZS) synchronized across Fleet Ops & Finance
+    // Keep linked trip's fuel_used_l and cost (in TZS) canonically recalculated from all linked fuel_logs
     if (!error && selectedTripId !== "none") {
       try {
-        const { data: tripRow } = await supabase
-          .from("trips")
-          .select("fuel_used_l, cost")
-          .eq("id", selectedTripId)
-          .maybeSingle();
-        const addedLitres = Number(payload.fuel_litres) || 0;
-        const addedCostTzs = convertToTzs(payload.fuel_cost, payload.currency);
-        const nextFuelL = Number(tripRow?.fuel_used_l || 0) + addedLitres;
-        const nextCostTzs = Number(tripRow?.cost || 0) + addedCostTzs;
-        await supabase
-          .from("trips")
-          .update({
-            fuel_used_l: nextFuelL > 0 ? nextFuelL : null,
-            cost: nextCostTzs > 0 ? nextCostTzs : null,
-            fuel_log_id: insertedLog?.id ?? null,
-          })
-          .eq("id", selectedTripId);
+        await syncTripFuelAccount(selectedTripId);
       } catch (syncErr) {
         console.warn("Trip fuel sync notice:", syncErr);
       }

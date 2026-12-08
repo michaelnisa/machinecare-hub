@@ -22,15 +22,25 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { formatMoney, formatDate } from "@/lib/format";
+import { formatMoney, formatDate, formatNumber } from "@/lib/format";
 import { FinanceNavHeader } from "./FinanceNavHeader";
+import { convertToTzs } from "@/services/crossBorderCorridors";
+import { isEnterpriseFleet } from "@/lib/fleetTiers";
 import {
   getSupplierBills,
   createSupplierBill,
+  isFuelBillLinkedToFuelLogs,
   type FinanceSupplierBill,
   type BillCategory,
   type BillStatus,
 } from "@/services/financeService";
+import {
+  listFuelRequisitions,
+  computeFuelRequisitionFinanceSummary,
+  createStationApBillFromRequisitions,
+  type FuelRequisitionRecord,
+  type UnbilledStationCreditGroup,
+} from "@/services/fuelRequisitionService";
 import {
   Building2,
   Search,
@@ -50,10 +60,13 @@ import {
 import { toast } from "sonner";
 
 export default function FinanceSuppliers() {
-  const { organisation } = useAuth();
+  const { organisation, profile, user } = useAuth();
+  const isEnterprise = isEnterpriseFleet(organisation);
   const [loading, setLoading] = useState(true);
   const [bills, setBills] = useState<FinanceSupplierBill[]>([]);
+  const [fuelReqs, setFuelReqs] = useState<FuelRequisitionRecord[]>([]);
   const [machines, setMachines] = useState<{ id: string; name: string; plate_number: string | null }[]>([]);
+  const [creatingFuelApKey, setCreatingFuelApKey] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [categoryFilter, setCategoryFilter] = useState("all");
   const [statusFilter, setStatusFilter] = useState("all");
@@ -84,16 +97,18 @@ export default function FinanceSuppliers() {
     if (!organisation?.id) return;
     setLoading(true);
     try {
-      const [data, { data: machs }] = await Promise.all([
+      const [data, { data: machs }, reqs] = await Promise.all([
         getSupplierBills(organisation.id),
         (supabase as any)
           .from("machines")
           .select("id, name, plate_number")
           .eq("organisation_id", organisation.id)
           .order("name"),
+        isEnterprise ? listFuelRequisitions(organisation.id).catch(() => []) : Promise.resolve([]),
       ]);
       setBills(data);
       setMachines(machs || []);
+      setFuelReqs(reqs);
     } catch (err) {
       console.error("Failed to load supplier bills:", err);
       toast.error("Failed to load supplier bills");
@@ -104,9 +119,47 @@ export default function FinanceSuppliers() {
 
   useEffect(() => {
     loadData();
-  }, [organisation?.id]);
+    const handleSync = () => void loadData();
+    window.addEventListener("mc_fuel_updated", handleSync);
+    return () => window.removeEventListener("mc_fuel_updated", handleSync);
+  }, [organisation?.id, isEnterprise]);
 
-  // Overall KPIs
+  const unbilledFuelGroups = useMemo(
+    () => computeFuelRequisitionFinanceSummary(fuelReqs).unbilledByStation,
+    [fuelReqs]
+  );
+
+  const handleQuickBillFuelStation = async (grp: UnbilledStationCreditGroup) => {
+    if (!organisation?.id) return;
+    setCreatingFuelApKey(grp.stationKey);
+    try {
+      const slug = grp.station.replace(/[^A-Za-z0-9]/g, "").slice(0, 6).toUpperCase() || "FUEL";
+      const billNo = `AP-${slug}-${new Date().toISOString().slice(2, 10).replace(/-/g, "")}`;
+      const res = await createStationApBillFromRequisitions(
+        organisation.id,
+        {
+          stationName: grp.station,
+          requisitions: grp.requisitions,
+          billNumber: billNo,
+        },
+        {
+          userId: user?.id ?? null,
+          name: profile?.full_name || user?.email || "Finance Officer",
+          role: "accountant",
+        }
+      );
+      toast.success(
+        `Created linked AP Bill #${billNo} for ${grp.station} (${res.count} fuel fills · ${formatMoney(res.totalAmountTzs)}).`
+      );
+      await loadData();
+    } catch (err: any) {
+      toast.error(err?.message || "Failed to generate fuel station AP bill");
+    } finally {
+      setCreatingFuelApKey(null);
+    }
+  };
+
+  // Overall KPIs (multi-currency normalized to TZS)
   const metrics = useMemo(() => {
     let totalBilled = 0;
     let totalPaid = 0;
@@ -115,8 +168,8 @@ export default function FinanceSuppliers() {
     const now = Date.now();
 
     bills.forEach((b) => {
-      const amt = Number(b.amount || 0);
-      const paid = Number(b.paid_amount || 0);
+      const amt = convertToTzs(Number(b.amount || 0), b.currency);
+      const paid = convertToTzs(Number(b.paid_amount || 0), b.currency);
       const balance = Math.max(amt - paid, 0);
 
       totalBilled += amt;
@@ -336,6 +389,50 @@ export default function FinanceSuppliers() {
         </div>
       </div>
 
+      {/* Unbilled Fuel Requisition Station Credits ready for AP */}
+      {isEnterprise && unbilledFuelGroups.length > 0 && (
+        <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-4 space-y-2.5 shadow-sm">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
+              <Fuel className="h-4 w-4 text-amber-600" />
+              <span>
+                Unbilled Fuel Station Credit Transactions ({unbilledFuelGroups.reduce((s, g) => s + g.count, 0)} confirmed fill-ups)
+              </span>
+            </div>
+            <span className="text-[11px] text-muted-foreground">
+              Bills generated here link directly to canonical Fuel Logs — zero double-counting in P&amp;L or Cash Flow
+            </span>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {unbilledFuelGroups.map((grp) => (
+              <div
+                key={grp.stationKey}
+                className="flex items-center gap-2.5 rounded-lg border border-border bg-card px-3 py-1.5 text-xs"
+              >
+                <div>
+                  <span className="font-semibold text-foreground">{grp.station}</span>
+                  <span className="text-muted-foreground ml-1.5 font-mono">
+                    {grp.count} tx · {formatNumber(grp.totalLitres)} L ·{" "}
+                    <strong className="text-amber-700 dark:text-amber-400">
+                      {formatMoney(grp.totalCostTzs)}
+                    </strong>
+                  </span>
+                </div>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={creatingFuelApKey === grp.stationKey}
+                  onClick={() => void handleQuickBillFuelStation(grp)}
+                  className="h-7 px-2.5 text-[11px] font-semibold border-primary/40 text-primary hover:bg-primary/5"
+                >
+                  {creatingFuelApKey === grp.stationKey ? "Creating..." : "Create Linked AP Bill"}
+                </Button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Filter Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card p-4 shadow-sm">
         <div className="flex flex-1 flex-wrap items-center gap-3 min-w-[280px]">
@@ -431,7 +528,12 @@ export default function FinanceSuppliers() {
                         {formatDate(b.bill_date)}
                       </td>
                       <td className="py-3.5 px-4 font-mono font-bold text-primary whitespace-nowrap">
-                        {b.bill_number}
+                        <div>{b.bill_number}</div>
+                        {isFuelBillLinkedToFuelLogs(b) && (
+                          <span className="inline-flex items-center gap-1 mt-0.5 px-1.5 py-0.5 rounded text-[10px] font-sans font-semibold bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25">
+                            Fuel Req Linked ({(b.source_requisition_ids?.length || b.source_fuel_log_ids?.length || 1)})
+                          </span>
+                        )}
                       </td>
                       <td className="py-3.5 px-4 font-semibold text-foreground">
                         {b.supplier_name}

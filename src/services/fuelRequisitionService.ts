@@ -17,6 +17,79 @@ export type FuelTypeOption = (typeof FUEL_TYPES)[number];
 
 export const FUEL_CURRENCIES = ["TZS", "USD", "ZMW", "KES", "ZAR", "MWK", "RWF", "UGX"] as const;
 
+export type FuelPaymentMode =
+  | "station_credit"
+  | "cash"
+  | "fuel_card"
+  | "mobile_money"
+  | "bank_transfer";
+
+export const FUEL_PAYMENT_MODES: Array<{
+  value: FuelPaymentMode;
+  label: string;
+  shortLabel: string;
+  isCreditAccount: boolean;
+  defaultPostToDailyBudget: boolean;
+}> = [
+  {
+    value: "station_credit",
+    label: "Station Credit Account (Monthly AP Bill)",
+    shortLabel: "Station Credit",
+    isCreditAccount: true,
+    defaultPostToDailyBudget: false,
+  },
+  {
+    value: "cash",
+    label: "Cash / Petty Cash",
+    shortLabel: "Cash",
+    isCreditAccount: false,
+    defaultPostToDailyBudget: true,
+  },
+  {
+    value: "fuel_card",
+    label: "Corporate Fuel Card / Visa",
+    shortLabel: "Fuel Card",
+    isCreditAccount: false,
+    defaultPostToDailyBudget: true,
+  },
+  {
+    value: "mobile_money",
+    label: "Mobile Money (M-Pesa / Tigo / Airtel)",
+    shortLabel: "Mobile Money",
+    isCreditAccount: false,
+    defaultPostToDailyBudget: true,
+  },
+  {
+    value: "bank_transfer",
+    label: "Direct Bank Transfer / EFT",
+    shortLabel: "Bank Transfer",
+    isCreditAccount: false,
+    defaultPostToDailyBudget: true,
+  },
+];
+
+export function getFuelPaymentModeMeta(mode?: string | null) {
+  const normalized = String(mode || "station_credit").toLowerCase();
+  return (
+    FUEL_PAYMENT_MODES.find((m) => m.value === normalized) || FUEL_PAYMENT_MODES[0]
+  );
+}
+
+export function isStationCreditFuelPayment(mode?: string | null): boolean {
+  return getFuelPaymentModeMeta(mode).isCreditAccount;
+}
+
+export function normalizeStationName(station?: string | null): string {
+  const cleaned = String(station || "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return cleaned || "Filling Station";
+}
+
+export function normalizeStationKey(station?: string | null): string {
+  return normalizeStationName(station).toLowerCase();
+}
+
 export interface FuelRequisitionAuditEntry {
   id: string;
   action: string;
@@ -80,6 +153,12 @@ export interface FuelRequisitionRecord {
   receipt_number: string | null;
   actual_odometer_km: number | null;
 
+  payment_mode: FuelPaymentMode;
+  supplier_bill_id: string | null;
+  daily_budget_entry_id: string | null;
+  exchange_rate_to_tzs: number | null;
+  gps_odometer_km: number | null;
+
   fuel_log_id: string | null;
   truck_account_posted_at: string | null;
 
@@ -120,6 +199,7 @@ export interface FuelRequisitionInput {
   remarks?: string | null;
   requested_trip_id?: string | null;
   requested_trip_ref?: string | null;
+  payment_mode?: FuelPaymentMode;
   submitForApproval?: boolean;
 }
 
@@ -129,10 +209,57 @@ export interface ConfirmFuelIssueInput {
   actual_amount: number;
   receipt_number: string;
   actual_odometer_km?: number | null;
+  gps_odometer_km?: number | null;
+  payment_mode?: FuelPaymentMode;
+  post_to_daily_budget?: boolean;
   issued_at?: string;
   trip_id?: string | null;
   close_immediately?: boolean;
   note?: string;
+}
+
+export interface AdjustFuelRequisitionInput {
+  actual_litres: number;
+  actual_pump_price: number;
+  actual_amount: number;
+  receipt_number: string;
+  actual_odometer_km?: number | null;
+  payment_mode?: FuelPaymentMode;
+  reason: string;
+}
+
+export interface UnbilledStationCreditGroup {
+  station: string;
+  stationKey: string;
+  count: number;
+  totalLitres: number;
+  totalCostTzs: number;
+  requisitionIds: string[];
+  fuelLogIds: string[];
+  requisitions: FuelRequisitionRecord[];
+}
+
+export interface FuelRequisitionFinanceSummary {
+  pendingApprovalCount: number;
+  pendingApprovalTzs: number;
+  committedApprovedCount: number;
+  committedApprovedLitres: number;
+  committedApprovedTzs: number;
+  pendingAllocationCount: number;
+  pendingAllocationLitres: number;
+  pendingAllocationTzs: number;
+  confirmedCount: number;
+  confirmedLitres: number;
+  confirmedCostTzs: number;
+  totalLitresVariance: number;
+  totalCostVarianceTzs: number;
+  overBudgetCount: number;
+  unbilledStationCreditCount: number;
+  unbilledStationCreditTzs: number;
+  unbilledByStation: UnbilledStationCreditGroup[];
+  cashImmediateCount: number;
+  cashImmediateTzs: number;
+  postedToDailyBudgetCount: number;
 }
 
 export interface TruckFuelAccountSummary {
@@ -240,6 +367,206 @@ export function canCloseRequisition(
   req: Pick<FuelRequisitionRecord, "status" | "fuel_log_id" | "allocated_trip_id">
 ): boolean {
   return req.status === "allocated" && Boolean(req.fuel_log_id) && Boolean(req.allocated_trip_id);
+}
+
+export function canAdjustConfirmedRequisition(
+  req: Pick<FuelRequisitionRecord, "status" | "fuel_log_id">
+): boolean {
+  return (
+    Boolean(req.fuel_log_id) &&
+    (req.status === "pending_allocation" || req.status === "allocated" || req.status === "closed")
+  );
+}
+
+export function canReallocateRequisitionTrip(
+  req: Pick<FuelRequisitionRecord, "status" | "fuel_log_id" | "allocated_trip_id">
+): boolean {
+  return (
+    Boolean(req.fuel_log_id) &&
+    Boolean(req.allocated_trip_id) &&
+    (req.status === "allocated" || req.status === "closed")
+  );
+}
+
+export function evaluateOdometerVariance(
+  enteredKm?: number | null,
+  vehicleOdoKm?: number | null,
+  gpsOdoKm?: number | null
+): {
+  severity: "ok" | "warn" | "high";
+  warning: string | null;
+  diffFromVehicleKm: number | null;
+  diffFromGpsKm: number | null;
+} {
+  if (enteredKm == null || !Number.isFinite(enteredKm) || enteredKm <= 0) {
+    return { severity: "ok", warning: null, diffFromVehicleKm: null, diffFromGpsKm: null };
+  }
+
+  const diffFromVehicleKm =
+    vehicleOdoKm != null && Number.isFinite(vehicleOdoKm) && vehicleOdoKm > 0
+      ? Math.round(enteredKm - vehicleOdoKm)
+      : null;
+  const diffFromGpsKm =
+    gpsOdoKm != null && Number.isFinite(gpsOdoKm) && gpsOdoKm > 0
+      ? Math.round(enteredKm - gpsOdoKm)
+      : null;
+
+  if (diffFromVehicleKm != null && diffFromVehicleKm < -5) {
+    return {
+      severity: "high",
+      warning: `Entered odometer (${enteredKm.toLocaleString()} km) is ${Math.abs(diffFromVehicleKm).toLocaleString()} km LOWER than the truck's recorded odometer (${vehicleOdoKm?.toLocaleString()} km).`,
+      diffFromVehicleKm,
+      diffFromGpsKm,
+    };
+  }
+
+  if (diffFromGpsKm != null && Math.abs(diffFromGpsKm) > 500) {
+    return {
+      severity: "high",
+      warning: `Entered odometer differs from live GPS odometer (${gpsOdoKm?.toLocaleString()} km) by ${Math.abs(diffFromGpsKm).toLocaleString()} km — verify dash reading.`,
+      diffFromVehicleKm,
+      diffFromGpsKm,
+    };
+  }
+
+  if (diffFromVehicleKm != null && diffFromVehicleKm > 4000) {
+    return {
+      severity: "warn",
+      warning: `Odometer jumped by +${diffFromVehicleKm.toLocaleString()} km since last recorded reading (${vehicleOdoKm?.toLocaleString()} km). Double-check for typos.`,
+      diffFromVehicleKm,
+      diffFromGpsKm,
+    };
+  }
+
+  return { severity: "ok", warning: null, diffFromVehicleKm, diffFromGpsKm };
+}
+
+/**
+ * Pure finance & control summary over fuel_requisitions:
+ * exposes pending approvals, approved PDF commitments, unallocated fuel,
+ * requested-vs-actual variance, and unbilled station credit AP batches.
+ */
+export function computeFuelRequisitionFinanceSummary(
+  requisitions: FuelRequisitionRecord[]
+): FuelRequisitionFinanceSummary {
+  let pendingApprovalCount = 0;
+  let pendingApprovalTzs = 0;
+  let committedApprovedCount = 0;
+  let committedApprovedLitres = 0;
+  let committedApprovedTzs = 0;
+  let pendingAllocationCount = 0;
+  let pendingAllocationLitres = 0;
+  let pendingAllocationTzs = 0;
+  let confirmedCount = 0;
+  let confirmedLitres = 0;
+  let confirmedCostTzs = 0;
+  let totalLitresVariance = 0;
+  let totalCostVarianceTzs = 0;
+  let overBudgetCount = 0;
+  let unbilledStationCreditCount = 0;
+  let unbilledStationCreditTzs = 0;
+  let cashImmediateCount = 0;
+  let cashImmediateTzs = 0;
+  let postedToDailyBudgetCount = 0;
+
+  const unbilledMap = new Map<string, UnbilledStationCreditGroup>();
+
+  for (const r of requisitions || []) {
+    const reqTzs = convertToTzs(Number(r.requested_amount || 0), r.currency);
+    const actualTzs =
+      r.actual_amount_tzs != null && Number(r.actual_amount_tzs) > 0
+        ? Number(r.actual_amount_tzs)
+        : convertToTzs(Number(r.actual_amount || 0), r.currency);
+
+    if (r.status === "pending_approval") {
+      pendingApprovalCount++;
+      pendingApprovalTzs += reqTzs;
+    } else if (r.status === "approved") {
+      committedApprovedCount++;
+      committedApprovedLitres += Number(r.requested_litres || 0);
+      committedApprovedTzs += reqTzs;
+    } else if (r.status === "pending_allocation") {
+      pendingAllocationCount++;
+      pendingAllocationLitres += Number(r.actual_litres ?? r.requested_litres ?? 0);
+      pendingAllocationTzs += actualTzs || reqTzs;
+    }
+
+    if (r.fuel_log_id) {
+      confirmedCount++;
+      const aLitres = Number(r.actual_litres || 0);
+      const rLitres = Number(r.requested_litres || 0);
+      confirmedLitres += aLitres;
+      confirmedCostTzs += actualTzs;
+
+      const lVar = aLitres - rLitres;
+      const cVar = actualTzs - reqTzs;
+      totalLitresVariance += lVar;
+      totalCostVarianceTzs += cVar;
+      if (reqTzs > 0 && actualTzs > reqTzs * 1.01) {
+        overBudgetCount++;
+      }
+
+      if (r.daily_budget_entry_id) {
+        postedToDailyBudgetCount++;
+      }
+
+      if (isStationCreditFuelPayment(r.payment_mode)) {
+        if (!r.supplier_bill_id) {
+          unbilledStationCreditCount++;
+          unbilledStationCreditTzs += actualTzs;
+          const stName = normalizeStationName(r.filling_station);
+          const stKey = normalizeStationKey(stName);
+          if (!unbilledMap.has(stKey)) {
+            unbilledMap.set(stKey, {
+              station: stName,
+              stationKey: stKey,
+              count: 0,
+              totalLitres: 0,
+              totalCostTzs: 0,
+              requisitionIds: [],
+              fuelLogIds: [],
+              requisitions: [],
+            });
+          }
+          const grp = unbilledMap.get(stKey)!;
+          grp.count += 1;
+          grp.totalLitres = Math.round((grp.totalLitres + aLitres) * 100) / 100;
+          grp.totalCostTzs = Math.round(grp.totalCostTzs + actualTzs);
+          grp.requisitionIds.push(r.id);
+          grp.fuelLogIds.push(r.fuel_log_id);
+          grp.requisitions.push(r);
+        }
+      } else {
+        cashImmediateCount++;
+        cashImmediateTzs += actualTzs;
+      }
+    }
+  }
+
+  return {
+    pendingApprovalCount,
+    pendingApprovalTzs: Math.round(pendingApprovalTzs),
+    committedApprovedCount,
+    committedApprovedLitres: Math.round(committedApprovedLitres * 100) / 100,
+    committedApprovedTzs: Math.round(committedApprovedTzs),
+    pendingAllocationCount,
+    pendingAllocationLitres: Math.round(pendingAllocationLitres * 100) / 100,
+    pendingAllocationTzs: Math.round(pendingAllocationTzs),
+    confirmedCount,
+    confirmedLitres: Math.round(confirmedLitres * 100) / 100,
+    confirmedCostTzs: Math.round(confirmedCostTzs),
+    totalLitresVariance: Math.round(totalLitresVariance * 100) / 100,
+    totalCostVarianceTzs: Math.round(totalCostVarianceTzs),
+    overBudgetCount,
+    unbilledStationCreditCount,
+    unbilledStationCreditTzs: Math.round(unbilledStationCreditTzs),
+    unbilledByStation: Array.from(unbilledMap.values()).sort(
+      (a, b) => b.totalCostTzs - a.totalCostTzs
+    ),
+    cashImmediateCount,
+    cashImmediateTzs: Math.round(cashImmediateTzs),
+    postedToDailyBudgetCount,
+  };
 }
 
 export function isTripEligibleForAllocation(
@@ -367,8 +694,75 @@ function normalizeRequisitionRow(row: any): FuelRequisitionRecord {
     actual_amount: row.actual_amount != null ? Number(row.actual_amount) : null,
     actual_amount_tzs: row.actual_amount_tzs != null ? Number(row.actual_amount_tzs) : null,
     actual_odometer_km: row.actual_odometer_km != null ? Number(row.actual_odometer_km) : null,
+    payment_mode: (row.payment_mode || "station_credit") as FuelPaymentMode,
+    supplier_bill_id: row.supplier_bill_id || null,
+    daily_budget_entry_id: row.daily_budget_entry_id || null,
+    exchange_rate_to_tzs: row.exchange_rate_to_tzs != null ? Number(row.exchange_rate_to_tzs) : null,
+    gps_odometer_km: row.gps_odometer_km != null ? Number(row.gps_odometer_km) : null,
     audit_trail: Array.isArray(row.audit_trail) ? row.audit_trail : [],
   };
+}
+
+/**
+ * Allocates an atomic sequential FR-YYYY-XXXX or FTX-YYYY-XXXX code via Postgres RPC,
+ * falling back cleanly to client-side scan if the RPC is unavailable.
+ */
+async function allocateSequentialFuelCode(
+  organisationId: string,
+  prefix: "FR" | "FTX"
+): Promise<string> {
+  const year = new Date().getFullYear();
+  try {
+    const { data, error } = await (supabase as any).rpc("next_fuel_requisition_code", {
+      _org_id: organisationId,
+      _prefix: prefix,
+      _year: year,
+    });
+    if (!error && typeof data === "string" && data.trim()) {
+      return data.trim();
+    }
+  } catch {
+    // Fallback below if RPC unavailable
+  }
+
+  const col = prefix === "FR" ? "requisition_number" : "transaction_id";
+  const query = (supabase as any)
+    .from("fuel_requisitions")
+    .select(col)
+    .eq("organisation_id", organisationId)
+    .order("created_at", { ascending: false })
+    .limit(500);
+  const { data: existingRows } =
+    prefix === "FTX" ? await query.not("transaction_id", "is", null) : await query;
+
+  return generateNextSequentialCode(
+    prefix,
+    (existingRows || []).map((r: any) => r[col]),
+    year
+  );
+}
+
+/**
+ * Reads the vehicle's latest GPS odometer reading (if GPS tracking is active) so
+ * Fuel Confirmation can alert operators on large dash vs GPS odometer discrepancies.
+ */
+export async function fetchLatestGpsOdometerForMachine(
+  machineId: string
+): Promise<{ odometer_km: number | null; recorded_at: string | null }> {
+  if (!machineId) return { odometer_km: null, recorded_at: null };
+  try {
+    const { data } = await (supabase as any)
+      .from("latest_vehicle_positions")
+      .select("odometer_km, recorded_at")
+      .eq("machine_id", machineId)
+      .maybeSingle();
+    if (data && data.odometer_km != null && Number(data.odometer_km) > 0) {
+      return { odometer_km: Number(data.odometer_km), recorded_at: data.recorded_at || null };
+    }
+  } catch {
+    // GPS table may not have a row for this truck
+  }
+  return { odometer_km: null, recorded_at: null };
 }
 
 // ============================================================================
@@ -394,17 +788,9 @@ export async function createFuelRequisition(
   input: FuelRequisitionInput,
   actor: FuelRequisitionActor
 ): Promise<FuelRequisitionRecord> {
-  const { data: existingNums } = await (supabase as any)
-    .from("fuel_requisitions")
-    .select("requisition_number")
-    .eq("organisation_id", organisationId)
-    .order("created_at", { ascending: false })
-    .limit(500);
-
-  const reqNumber = generateNextSequentialCode(
-    "FR",
-    (existingNums || []).map((r: any) => r.requisition_number)
-  );
+  const reqNumber = await allocateSequentialFuelCode(organisationId, "FR");
+  const paymentMode: FuelPaymentMode = input.payment_mode || "station_credit";
+  const cleanStation = normalizeStationName(input.filling_station);
 
   const requestedAmount = calculateRequisitionTotal(
     input.requested_litres,
@@ -423,7 +809,7 @@ export async function createFuelRequisition(
       from: null,
       to: "draft",
       actor,
-      note: `${input.requested_litres} L ${input.fuel_type} @ ${input.filling_station} (${input.currency} ${requestedAmount.toLocaleString()})`,
+      note: `${input.requested_litres} L ${input.fuel_type} @ ${cleanStation} (${input.currency} ${requestedAmount.toLocaleString()} · ${getFuelPaymentModeMeta(paymentMode).shortLabel})`,
     }),
   ];
 
@@ -451,11 +837,12 @@ export async function createFuelRequisition(
     driver_name: input.driver_name.trim(),
     driver_phone: input.driver_phone?.trim() || null,
     fuel_type: input.fuel_type || "Diesel",
-    filling_station: input.filling_station.trim(),
+    filling_station: cleanStation,
     requested_litres: Number(input.requested_litres),
     pump_price: Number(input.pump_price),
     currency: (input.currency || "TZS").toUpperCase(),
     requested_amount: requestedAmount,
+    payment_mode: paymentMode,
     odometer_km: input.odometer_km != null && Number.isFinite(input.odometer_km) ? Number(input.odometer_km) : null,
     remarks: input.remarks?.trim() || null,
     requested_trip_id: input.requested_trip_id || null,
@@ -534,11 +921,12 @@ export async function updateFuelRequisition(
       driver_name: input.driver_name.trim(),
       driver_phone: input.driver_phone?.trim() || null,
       fuel_type: input.fuel_type || "Diesel",
-      filling_station: input.filling_station.trim(),
+      filling_station: normalizeStationName(input.filling_station),
       requested_litres: Number(input.requested_litres),
       pump_price: Number(input.pump_price),
       currency: (input.currency || "TZS").toUpperCase(),
       requested_amount: requestedAmount,
+      payment_mode: input.payment_mode || req.payment_mode || "station_credit",
       odometer_km: input.odometer_km != null && Number.isFinite(input.odometer_km) ? Number(input.odometer_km) : null,
       remarks: input.remarks?.trim() || null,
       requested_trip_id: input.requested_trip_id || null,
@@ -752,8 +1140,9 @@ export async function syncTripFuelAccount(tripId: string): Promise<{
     throw new Error("Target trip not found for fuel account update.");
   }
 
-  const meta = parseCargoMeta(tripRow.cargo_description);
-  const rate = Number(meta?.exchange_rate) || DEFAULT_USD_TO_TZS_RATE;
+  // Always use the platform's canonical TZS conversion rate so Truck Fuel Account,
+  // Trip Fuel Account, Fuel Reconciliation, and Financial Overview match 1:1.
+  const rate = DEFAULT_USD_TO_TZS_RATE;
   const shortId = String(tripId).slice(0, 8).toLowerCase();
 
   // Pull all fuel logs directly referencing trip_id AND any legacy machine fuel logs tagged with #shortId in notes
@@ -821,19 +1210,10 @@ export async function confirmFuelIssued(
     throw new Error("Actual dispensed litres must be greater than zero.");
   }
 
-  // Generate unique Transaction ID
-  const { data: existingTxRows } = await (supabase as any)
-    .from("fuel_requisitions")
-    .select("transaction_id")
-    .eq("organisation_id", req.organisation_id)
-    .not("transaction_id", "is", null)
-    .order("created_at", { ascending: false })
-    .limit(500);
-
-  const transactionId = generateNextSequentialCode(
-    "FTX",
-    (existingTxRows || []).map((r: any) => r.transaction_id)
-  );
+  // Generate unique Transaction ID atomically via DB RPC (fallback to scan)
+  const transactionId = await allocateSequentialFuelCode(req.organisation_id, "FTX");
+  const paymentMode: FuelPaymentMode = input.payment_mode || req.payment_mode || "station_credit";
+  const cleanStation = normalizeStationName(req.filling_station);
 
   // Check if a valid non-cancelled trip reference is available
   const candidateTripId = input.trip_id !== undefined ? input.trip_id : req.requested_trip_id;
@@ -863,6 +1243,13 @@ export async function confirmFuelIssued(
   const now = new Date().toISOString();
   const recordedDate = (input.issued_at || now).slice(0, 10);
 
+  // Resolve live GPS odometer if not passed in
+  let gpsOdoKm = input.gps_odometer_km ?? null;
+  if (gpsOdoKm == null) {
+    const gpsInfo = await fetchLatestGpsOdometerForMachine(req.machine_id);
+    gpsOdoKm = gpsInfo.odometer_km;
+  }
+
   const tripHeader = validTrip
     ? `[Trip: ${validTrip.origin || "Origin"} to ${validTrip.destination || "Destination"} #${String(validTrip.id).slice(0, 8)}]`
     : "[Pending Trip Allocation]";
@@ -879,7 +1266,7 @@ export async function confirmFuelIssued(
       fuel_cost: actualAmount,
       currency: req.currency || "TZS",
       odometer: input.actual_odometer_km ?? req.odometer_km ?? null,
-      station: req.filling_station,
+      station: cleanStation,
       notes: fuelLogNotes,
       created_by: actor.userId ?? null,
       trip_id: validTrip?.id ?? null,
@@ -888,6 +1275,7 @@ export async function confirmFuelIssued(
       receipt_number: input.receipt_number.trim(),
       fuel_type: req.fuel_type || "Diesel",
       driver_id: req.driver_id || null,
+      payment_mode: paymentMode,
     })
     .select("id")
     .single();
@@ -896,7 +1284,7 @@ export async function confirmFuelIssued(
     throw new Error(logErr?.message || "Failed to post fuel transaction to Truck Fuel Account.");
   }
 
-  // Update vehicle odometer if provided & higher
+  // Update vehicle odometer if provided & higher + record canonical meter_readings entry
   const finalOdo = input.actual_odometer_km ?? req.odometer_km;
   if (finalOdo != null && finalOdo > 0) {
     const { data: mach } = await (supabase as any)
@@ -910,6 +1298,73 @@ export async function confirmFuelIssued(
         .from("machines")
         .update({ current_odometer_km: finalOdo, current_hours: finalOdo })
         .eq("id", req.machine_id);
+    }
+    try {
+      await (supabase as any).from("meter_readings").insert({
+        organisation_id: req.organisation_id,
+        machine_id: req.machine_id,
+        reading: finalOdo,
+        reading_date: recordedDate,
+        notes: `Fuel Requisition ${req.requisition_number} (${transactionId} · Receipt #${input.receipt_number.trim()})`,
+        recorded_by: actor.userId ?? null,
+      });
+    } catch {
+      // Non-blocking if meter_readings table/RLS not active
+    }
+  }
+
+  // 1b. Optionally post cash / card / mobile disbursements ONCE into Finance Daily Budget Ledger
+  let dailyBudgetEntryId: string | null = null;
+  const shouldPostDailyBudget =
+    input.post_to_daily_budget !== undefined
+      ? Boolean(input.post_to_daily_budget)
+      : getFuelPaymentModeMeta(paymentMode).defaultPostToDailyBudget;
+
+  if (shouldPostDailyBudget) {
+    try {
+      const isUsd = String(req.currency || "TZS").toUpperCase() === "USD";
+      const budgetPaymentMethod =
+        paymentMode === "mobile_money"
+          ? "mpesa"
+          : paymentMode === "bank_transfer"
+          ? "bank_transfer"
+          : paymentMode === "fuel_card"
+          ? "card"
+          : "cash";
+      const { data: budgetRow, error: budgetErr } = await (supabase as any)
+        .from("finance_daily_budget_entries")
+        .insert({
+          organisation_id: req.organisation_id,
+          budget_date: recordedDate,
+          description: `Fuel ${req.fuel_type || "Diesel"} ${actualLitres}L — ${cleanStation} (${req.requisition_number} · Receipt #${input.receipt_number.trim()})`,
+          expenses_code: "FUE",
+          requested_by: req.created_by_name || actor.name,
+          category: "Fuel & Lubricants",
+          truck_no: req.truck_registration,
+          vehicle_id: req.machine_id,
+          trip_id: validTrip?.id ?? null,
+          amount_usd: isUsd ? actualAmount : 0,
+          paid_usd: isUsd ? actualAmount : 0,
+          balance_usd: 0,
+          amount_tzs: isUsd ? 0 : actualAmountTzs,
+          paid_tzs: isUsd ? 0 : actualAmountTzs,
+          balance_tzs: 0,
+          received_by: req.driver_name,
+          payment_method: budgetPaymentMethod,
+          voucher_no: transactionId,
+          fuel_requisition_id: req.id,
+          fuel_log_id: insertedLog.id,
+          notes: fuelLogNotes,
+          created_by: actor.userId ?? null,
+        })
+        .select("id")
+        .maybeSingle();
+
+      if (!budgetErr && budgetRow?.id) {
+        dailyBudgetEntryId = budgetRow.id;
+      }
+    } catch {
+      // Non-fatal if user lacks Finance Daily Budget write permission
     }
   }
 
@@ -998,6 +1453,19 @@ export async function confirmFuelIssued(
     );
   }
 
+  if (dailyBudgetEntryId) {
+    nextAudit.push(
+      makeAuditEntry({
+        action: "DAILY_BUDGET_POSTED",
+        label: "Synced to Finance Daily Budget Ledger",
+        from: nextStatus,
+        to: nextStatus,
+        actor,
+        note: `Posted ${getFuelPaymentModeMeta(paymentMode).shortLabel} disbursement (TZS ${actualAmountTzs.toLocaleString()}) under Fuel & Lubricants`,
+      })
+    );
+  }
+
   const { data: updatedReq, error: updErr } = await (supabase as any)
     .from("fuel_requisitions")
     .update({
@@ -1012,6 +1480,10 @@ export async function confirmFuelIssued(
       actual_amount_tzs: actualAmountTzs,
       receipt_number: input.receipt_number.trim(),
       actual_odometer_km: finalOdo ?? null,
+      payment_mode: paymentMode,
+      exchange_rate_to_tzs: DEFAULT_USD_TO_TZS_RATE,
+      gps_odometer_km: gpsOdoKm,
+      daily_budget_entry_id: dailyBudgetEntryId,
       fuel_log_id: insertedLog.id,
       truck_account_posted_at: now,
       allocated_trip_id: allocatedTripId,
@@ -1033,6 +1505,9 @@ export async function confirmFuelIssued(
   }
 
   window.dispatchEvent(new Event("mc_fuel_updated"));
+  if (dailyBudgetEntryId) {
+    window.dispatchEvent(new CustomEvent("mc_org_data_synced", { detail: { orgId: req.organisation_id } }));
+  }
   return normalizeRequisitionRow(updatedReq);
 }
 
@@ -1094,6 +1569,18 @@ export async function allocateRequisitionToTrip(
 
   // Accumulate Trip Fuel Account (all fuel issues for this trip, zero duplicate posting)
   const tripTotals = await syncTripFuelAccount(tripRow.id);
+
+  // Keep linked Finance Daily Budget entry's trip_id synced too
+  if (req.daily_budget_entry_id) {
+    try {
+      await (supabase as any)
+        .from("finance_daily_budget_entries")
+        .update({ trip_id: tripRow.id })
+        .eq("id", req.daily_budget_entry_id);
+    } catch {
+      // non-fatal
+    }
+  }
   const now = new Date().toISOString();
   const closeNow = Boolean(options?.closeImmediately);
   const nextStatus: FuelRequisitionStatus = closeNow ? "closed" : "allocated";
@@ -1209,6 +1696,358 @@ export async function deleteFuelRequisition(req: FuelRequisitionRecord): Promise
     .eq("id", req.id);
   if (error) throw new Error(error.message || "Failed to delete requisition");
   window.dispatchEvent(new Event("mc_fuel_updated"));
+}
+
+/**
+ * Audited post-confirmation adjustment: updates actual litres, cost, receipt #,
+ * odometer, or payment mode atomically across fuel_requisitions, fuel_logs,
+ * linked Trip Fuel Account, and linked Daily Budget entry (never creates a second row).
+ */
+export async function adjustConfirmedFuelRequisition(
+  req: FuelRequisitionRecord,
+  input: AdjustFuelRequisitionInput,
+  actor: FuelRequisitionActor
+): Promise<FuelRequisitionRecord> {
+  if (!canAdjustConfirmedRequisition(req) || !req.fuel_log_id) {
+    throw new Error("Only confirmed fuel requisitions can be adjusted.");
+  }
+  const cleanReason = input.reason.trim();
+  if (!cleanReason) {
+    throw new Error("An audit reason is required to adjust a confirmed fuel transaction.");
+  }
+  if (!input.receipt_number.trim()) {
+    throw new Error("Station receipt number is required.");
+  }
+  if (!(Number(input.actual_litres) > 0)) {
+    throw new Error("Actual litres must be greater than zero.");
+  }
+
+  const nextLitres = Number(input.actual_litres);
+  const nextAmount = Number(input.actual_amount);
+  const nextPumpPrice =
+    Number(input.actual_pump_price) > 0
+      ? Number(input.actual_pump_price)
+      : nextLitres > 0
+      ? Math.round((nextAmount / nextLitres) * 100) / 100
+      : req.actual_pump_price ?? req.pump_price;
+  const nextAmountTzs = convertToTzs(nextAmount, req.currency);
+  const nextPaymentMode: FuelPaymentMode = input.payment_mode || req.payment_mode || "station_credit";
+  const nextReceipt = input.receipt_number.trim();
+  const nextOdo = input.actual_odometer_km ?? req.actual_odometer_km ?? null;
+
+  // Update canonical fuel_logs row in-place
+  const { data: existingLog } = await (supabase as any)
+    .from("fuel_logs")
+    .select("id, notes")
+    .eq("id", req.fuel_log_id)
+    .maybeSingle();
+
+  const updatedNotes = String(existingLog?.notes || "").replace(
+    /Receipt:\s*[^|\]]+/i,
+    `Receipt: ${nextReceipt}`
+  );
+
+  const { error: logUpdErr } = await (supabase as any)
+    .from("fuel_logs")
+    .update({
+      fuel_litres: nextLitres,
+      fuel_cost: nextAmount,
+      odometer: nextOdo,
+      receipt_number: nextReceipt,
+      payment_mode: nextPaymentMode,
+      notes: updatedNotes || existingLog?.notes || null,
+    })
+    .eq("id", req.fuel_log_id);
+
+  if (logUpdErr) {
+    throw new Error(logUpdErr.message || "Failed to update canonical fuel log.");
+  }
+
+  // Recalculate allocated Trip Fuel Account if linked
+  if (req.allocated_trip_id) {
+    await syncTripFuelAccount(req.allocated_trip_id);
+  }
+
+  // Keep linked Finance Daily Budget entry synchronized if present
+  if (req.daily_budget_entry_id) {
+    try {
+      const isUsd = String(req.currency || "TZS").toUpperCase() === "USD";
+      await (supabase as any)
+        .from("finance_daily_budget_entries")
+        .update({
+          description: `Fuel ${req.fuel_type || "Diesel"} ${nextLitres}L — ${req.filling_station} (${req.requisition_number} · Receipt #${nextReceipt})`,
+          amount_usd: isUsd ? nextAmount : 0,
+          paid_usd: isUsd ? nextAmount : 0,
+          balance_usd: 0,
+          amount_tzs: isUsd ? 0 : nextAmountTzs,
+          paid_tzs: isUsd ? 0 : nextAmountTzs,
+          balance_tzs: 0,
+        })
+        .eq("id", req.daily_budget_entry_id);
+    } catch {
+      // non-fatal
+    }
+  }
+
+  const nextAudit = [
+    ...req.audit_trail,
+    makeAuditEntry({
+      action: "FUEL_ACTUALS_ADJUSTED",
+      label: "Confirmed Fuel Transaction Adjusted (Audited)",
+      from: req.status,
+      to: req.status,
+      actor,
+      note: `${req.actual_litres ?? 0}L→${nextLitres}L · ${req.currency} ${(req.actual_amount ?? 0).toLocaleString()}→${nextAmount.toLocaleString()} · Receipt #${req.receipt_number || "—"}→#${nextReceipt} · Mode: ${getFuelPaymentModeMeta(nextPaymentMode).shortLabel} · Reason: ${cleanReason}`,
+    }),
+  ];
+
+  const { data: updatedReq, error: reqErr } = await (supabase as any)
+    .from("fuel_requisitions")
+    .update({
+      actual_litres: nextLitres,
+      actual_pump_price: nextPumpPrice,
+      actual_amount: nextAmount,
+      actual_amount_tzs: nextAmountTzs,
+      receipt_number: nextReceipt,
+      actual_odometer_km: nextOdo,
+      payment_mode: nextPaymentMode,
+      audit_trail: nextAudit,
+    })
+    .eq("id", req.id)
+    .select("*")
+    .single();
+
+  if (reqErr) {
+    throw new Error(reqErr.message || "Failed to save fuel adjustment.");
+  }
+
+  window.dispatchEvent(new Event("mc_fuel_updated"));
+  window.dispatchEvent(new CustomEvent("mc_org_data_synced", { detail: { orgId: req.organisation_id } }));
+  return normalizeRequisitionRow(updatedReq);
+}
+
+/**
+ * Audited Trip Reallocation: moves a confirmed fuel transaction from its current trip
+ * to a new valid trip and recalculates BOTH old & new Trip Fuel Accounts cleanly.
+ */
+export async function reallocateRequisitionTrip(
+  req: FuelRequisitionRecord,
+  newTripId: string,
+  actor: FuelRequisitionActor,
+  reason: string
+): Promise<FuelRequisitionRecord> {
+  if (!canReallocateRequisitionTrip(req) || !req.fuel_log_id) {
+    throw new Error("Only confirmed and allocated requisitions can be reallocated to another trip.");
+  }
+  const cleanReason = reason.trim();
+  if (!cleanReason) {
+    throw new Error("An audit reason is required when reallocating fuel to a different trip.");
+  }
+  if (!newTripId || newTripId === req.allocated_trip_id) {
+    throw new Error("Please select a different confirmed trip for reallocation.");
+  }
+
+  const { data: newTrip, error: tripErr } = await (supabase as any)
+    .from("trips")
+    .select("id, origin, destination, status, client_order_no, cargo_description")
+    .eq("id", newTripId)
+    .eq("organisation_id", req.organisation_id)
+    .maybeSingle();
+
+  if (tripErr || !isTripEligibleForAllocation(newTrip)) {
+    throw new Error("Target trip is invalid or has been cancelled.");
+  }
+
+  const oldTripId = req.allocated_trip_id;
+  const { data: existingLog } = await (supabase as any)
+    .from("fuel_logs")
+    .select("id, notes")
+    .eq("id", req.fuel_log_id)
+    .maybeSingle();
+
+  const newTripHeader = `[Trip: ${newTrip.origin || "Origin"} to ${newTrip.destination || "Destination"} #${String(newTrip.id).slice(0, 8)}]`;
+  const cleanedNotes = String(existingLog?.notes || "")
+    .replace(/\[Trip:[^\]]+\]/gi, "")
+    .replace(/\[Pending Trip Allocation\]/gi, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  const finalNotes = `${cleanedNotes} ${newTripHeader}`.trim();
+
+  const { error: logErr } = await (supabase as any)
+    .from("fuel_logs")
+    .update({ trip_id: newTrip.id, notes: finalNotes })
+    .eq("id", req.fuel_log_id);
+
+  if (logErr) {
+    throw new Error(logErr.message || "Failed to update fuel transaction trip link.");
+  }
+
+  // Recalculate BOTH old and new trips so neither holds stale fuel costs
+  if (oldTripId) {
+    await syncTripFuelAccount(oldTripId).catch(() => undefined);
+  }
+  const newTripTotals = await syncTripFuelAccount(newTrip.id);
+
+  if (req.daily_budget_entry_id) {
+    try {
+      await (supabase as any)
+        .from("finance_daily_budget_entries")
+        .update({ trip_id: newTrip.id })
+        .eq("id", req.daily_budget_entry_id);
+    } catch {
+      // non-fatal
+    }
+  }
+
+  const now = new Date().toISOString();
+  const nextAudit = [
+    ...req.audit_trail,
+    makeAuditEntry({
+      action: "TRIP_REALLOCATED",
+      label: "Reallocated Fuel Transaction to Different Trip",
+      from: req.status,
+      to: req.status,
+      actor,
+      note: `Moved ${req.transaction_id} to ${formatTripDisplayRef(newTrip)} (New trip total: ${newTripTotals.totalLitres} L · TZS ${newTripTotals.totalCostTzs.toLocaleString()}) · Reason: ${cleanReason}`,
+    }),
+  ];
+
+  const { data: updatedReq, error: updErr } = await (supabase as any)
+    .from("fuel_requisitions")
+    .update({
+      allocated_trip_id: newTrip.id,
+      allocated_at: now,
+      allocated_by: actor.userId ?? null,
+      allocated_by_name: actor.name,
+      trip_account_updated_at: now,
+      audit_trail: nextAudit,
+    })
+    .eq("id", req.id)
+    .select("*")
+    .single();
+
+  if (updErr) {
+    throw new Error(updErr.message || "Failed to save trip reallocation.");
+  }
+
+  window.dispatchEvent(new Event("mc_fuel_updated"));
+  return normalizeRequisitionRow(updatedReq);
+}
+
+/**
+ * Generates a linked Fuel Station Supplier AP Bill (`finance_supplier_bills`) from
+ * confirmed unbilled `station_credit` Fuel Requisitions for a filling station.
+ * Stamps `supplier_bill_id` back onto fuel_requisitions & fuel_logs so OpEx and
+ * Cash Flow never double-count fuel spend.
+ */
+export async function createStationApBillFromRequisitions(
+  organisationId: string,
+  params: {
+    stationName: string;
+    requisitions: FuelRequisitionRecord[];
+    billNumber: string;
+    billDate?: string;
+    dueDate?: string;
+    notes?: string;
+  },
+  actor: FuelRequisitionActor
+): Promise<{ billId: string; totalAmountTzs: number; count: number }> {
+  const eligible = (params.requisitions || []).filter(
+    (r) =>
+      Boolean(r.fuel_log_id) &&
+      !r.supplier_bill_id &&
+      isStationCreditFuelPayment(r.payment_mode)
+  );
+  if (eligible.length === 0) {
+    throw new Error("No unbilled station-credit fuel requisitions found for this station.");
+  }
+
+  const totalAmountTzs = Math.round(
+    eligible.reduce(
+      (sum, r) =>
+        sum +
+        (r.actual_amount_tzs != null && Number(r.actual_amount_tzs) > 0
+          ? Number(r.actual_amount_tzs)
+          : convertToTzs(Number(r.actual_amount || 0), r.currency)),
+      0
+    )
+  );
+  const totalLitres = Math.round(
+    eligible.reduce((sum, r) => sum + Number(r.actual_litres || 0), 0) * 100
+  ) / 100;
+  const reqIds = eligible.map((r) => r.id);
+  const logIds = eligible.map((r) => r.fuel_log_id!).filter(Boolean);
+  const txList = eligible.map((r) => r.transaction_id || r.requisition_number).join(", ");
+  const cleanStation = normalizeStationName(params.stationName);
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const defaultDueIso = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
+
+  const billNotes = [
+    `Consolidated Station Credit Fuel Statement (${eligible.length} transactions · ${totalLitres.toLocaleString()} L)`,
+    `Ref: ${txList}`,
+    params.notes?.trim() || "",
+  ]
+    .filter(Boolean)
+    .join(" | ");
+
+  const { data: bill, error: billErr } = await (supabase as any)
+    .from("finance_supplier_bills")
+    .insert({
+      organisation_id: organisationId,
+      bill_number: params.billNumber.trim(),
+      supplier_name: cleanStation,
+      category: "fuel",
+      amount: totalAmountTzs,
+      currency: "TZS",
+      bill_date: params.billDate || todayIso,
+      due_date: params.dueDate || defaultDueIso,
+      paid_amount: 0,
+      status: "pending",
+      machine_id: eligible.length === 1 ? eligible[0].machine_id : null,
+      trip_id: eligible.length === 1 ? eligible[0].allocated_trip_id : null,
+      notes: billNotes,
+      source_fuel_log_ids: logIds,
+      source_requisition_ids: reqIds,
+      created_by: actor.userId ?? null,
+    })
+    .select("id")
+    .single();
+
+  if (billErr || !bill?.id) {
+    throw new Error(billErr?.message || "Failed to create Fuel Station AP bill.");
+  }
+
+  // Stamp supplier_bill_id onto canonical fuel_logs rows
+  if (logIds.length > 0) {
+    await (supabase as any)
+      .from("fuel_logs")
+      .update({ supplier_bill_id: bill.id })
+      .in("id", logIds);
+  }
+
+  // Stamp supplier_bill_id & append audit trail on each linked requisition
+  await Promise.all(
+    eligible.map(async (r) => {
+      const nextAudit = [
+        ...r.audit_trail,
+        makeAuditEntry({
+          action: "LINKED_TO_SUPPLIER_AP_BILL",
+          label: "Billed to Station Accounts Payable (AP)",
+          from: r.status,
+          to: r.status,
+          actor,
+          note: `Linked to Supplier Bill #${params.billNumber.trim()} (${cleanStation} · TZS ${totalAmountTzs.toLocaleString()})`,
+        }),
+      ];
+      await (supabase as any)
+        .from("fuel_requisitions")
+        .update({ supplier_bill_id: bill.id, audit_trail: nextAudit })
+        .eq("id", r.id);
+    })
+  );
+
+  window.dispatchEvent(new Event("mc_fuel_updated"));
+  return { billId: bill.id, totalAmountTzs, count: eligible.length };
 }
 
 /**

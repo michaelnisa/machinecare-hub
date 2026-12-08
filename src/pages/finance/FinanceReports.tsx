@@ -55,6 +55,9 @@ export default function FinanceReports() {
 
   useEffect(() => {
     loadData();
+    const handleSync = () => void loadData();
+    window.addEventListener("mc_fuel_updated", handleSync);
+    return () => window.removeEventListener("mc_fuel_updated", handleSync);
   }, [organisation?.id]);
 
   const handlePrint = () => {

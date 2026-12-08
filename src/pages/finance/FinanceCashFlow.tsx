@@ -6,6 +6,9 @@ import { PageLoader, EmptyState } from "@/components/PageLoader";
 import { Button } from "@/components/ui/button";
 import { formatMoney, formatDate } from "@/lib/format";
 import { FinanceNavHeader } from "./FinanceNavHeader";
+import { convertToTzs } from "@/services/crossBorderCorridors";
+import { isImmediateCashFuelLog } from "@/services/financeService";
+import { getFuelPaymentModeMeta } from "@/services/fuelRequisitionService";
 import {
   Wallet,
   ArrowUpRight,
@@ -55,7 +58,7 @@ export default function FinanceCashFlow() {
         ? Promise.resolve({ data: [] })
         : (supabase as any)
             .from("fuel_logs")
-            .select("id, fuel_cost, station, recorded_at, machine_id")
+            .select("id, fuel_cost, currency, station, recorded_at, machine_id, payment_mode, supplier_bill_id, transaction_id, receipt_number")
             .in("machine_id", machineIds)
             .gt("fuel_cost", 0);
 
@@ -68,13 +71,13 @@ export default function FinanceCashFlow() {
       ] = await Promise.all([
         (supabase as any)
           .from("finance_invoices")
-          .select("id, invoice_number, client_name, paid_amount, payment_method, paid_at, issued_at")
+          .select("id, invoice_number, client_name, paid_amount, currency, payment_method, paid_at, issued_at")
           .eq("organisation_id", organisation.id)
           .gt("paid_amount", 0),
 
         (supabase as any)
           .from("accountant_receipts")
-          .select("id, receipt_number, title, category, payee_name, amount, payment_method, payment_date")
+          .select("id, receipt_number, title, category, payee_name, amount, currency, payment_method, payment_date")
           .eq("organisation_id", organisation.id),
 
         fuelPromise,
@@ -87,7 +90,7 @@ export default function FinanceCashFlow() {
 
         (supabase as any)
           .from("finance_supplier_bills")
-          .select("id, bill_number, supplier_name, category, paid_amount, payment_method, updated_at, bill_date")
+          .select("id, bill_number, supplier_name, category, paid_amount, currency, payment_method, updated_at, bill_date")
           .eq("organisation_id", organisation.id)
           .gt("paid_amount", 0),
       ]);
@@ -103,7 +106,7 @@ export default function FinanceCashFlow() {
           category: "Freight Revenue",
           description: `Customer Invoice Payment #${inv.invoice_number}`,
           counterparty: inv.client_name,
-          amount: Number(inv.paid_amount || 0),
+          amount: convertToTzs(Number(inv.paid_amount || 0), inv.currency),
           paymentMethod: inv.payment_method || "bank_transfer",
         });
       });
@@ -117,51 +120,64 @@ export default function FinanceCashFlow() {
           category: r.category || "Maintenance",
           description: r.title || `Voucher #${r.receipt_number}`,
           counterparty: r.payee_name || "Vendor",
-          amount: Number(r.amount || 0),
+          amount: convertToTzs(Number(r.amount || 0), r.currency),
           paymentMethod: r.payment_method || "cash",
         });
       });
 
-      // 3. Outflows: Fuel purchases
+      // 3. Outflows: Immediate cash / card / mobile fuel purchases (converted cleanly to TZS).
+      //    Station Credit fuel fills settle in Cash Flow ONLY when their Supplier AP Bill is paid
+      //    (section 5 below), guaranteeing zero double-counting of fuel cash outflows.
       (fuelLogs || []).forEach((f: any) => {
+        if (!isImmediateCashFuelLog(f)) return;
+        const amtTzs = convertToTzs(Number(f.fuel_cost || 0), f.currency);
+        const cur = String(f.currency || "TZS").toUpperCase();
+        const payMeta = getFuelPaymentModeMeta(f.payment_mode || "cash");
+        const refPart = f.transaction_id ? ` [${f.transaction_id}]` : "";
         list.push({
           id: `out-fuel-${f.id}`,
           date: f.recorded_at || new Date().toISOString(),
           type: "outflow",
           category: "Fuel & Lubricants",
-          description: `Fuel purchase at ${f.station || "Station"}`,
+          description:
+            cur !== "TZS"
+              ? `Fuel purchase${refPart} at ${f.station || "Station"} (${Number(f.fuel_cost).toLocaleString()} ${cur})`
+              : `Fuel purchase${refPart} at ${f.station || "Station"}`,
           counterparty: f.station || "Fuel Supplier",
-          amount: Number(f.fuel_cost || 0),
-          paymentMethod: "station_account",
+          amount: amtTzs,
+          paymentMethod: payMeta.shortLabel,
         });
       });
 
-      // 4. Outflows: Trip & driver expenses
+      // 4. Outflows: Trip & driver expenses (full multi-currency regional conversion)
       (tripExps || []).forEach((t: any) => {
-        const isUsd = (t.currency || "").toUpperCase() === "USD";
-        const amtTzs = isUsd ? Number(t.amount || 0) * 2600 : Number(t.amount || 0);
+        const cur = String(t.currency || "TZS").toUpperCase();
+        const amtTzs = convertToTzs(Number(t.amount || 0), cur);
         list.push({
           id: `out-trip-${t.id}`,
           date: t.occurred_at || new Date().toISOString(),
           type: "outflow",
           category: "Trip & Transit",
-          description: isUsd ? `Trip disbursement: ${t.expense_type} ($${t.amount} USD)` : `Trip disbursement: ${t.expense_type}`,
+          description:
+            cur !== "TZS"
+              ? `Trip disbursement: ${t.expense_type} (${Number(t.amount).toLocaleString()} ${cur})`
+              : `Trip disbursement: ${t.expense_type}`,
           counterparty: "Driver / Transit Toll",
           amount: amtTzs,
-          paymentMethod: isUsd ? "wire_transfer" : "cash",
+          paymentMethod: cur === "USD" ? "wire_transfer" : "cash",
         });
       });
 
-      // 5. Outflows: Paid supplier bills
+      // 5. Outflows: Paid supplier bills (including settled Station Credit Fuel AP bills)
       (bills || []).forEach((b: any) => {
         list.push({
           id: `out-bill-${b.id}`,
           date: b.updated_at || b.bill_date || new Date().toISOString(),
           type: "outflow",
-          category: b.category || "Supplier Bill",
+          category: b.category === "fuel" ? "Fuel Station AP Settlement" : b.category || "Supplier Bill",
           description: `Bill settlement #${b.bill_number}`,
           counterparty: b.supplier_name,
-          amount: Number(b.paid_amount || 0),
+          amount: convertToTzs(Number(b.paid_amount || 0), b.currency),
           paymentMethod: b.payment_method || "bank_transfer",
         });
       });
@@ -179,6 +195,25 @@ export default function FinanceCashFlow() {
 
   useEffect(() => {
     loadData();
+    const handleSync = () => void loadData();
+    window.addEventListener("mc_fuel_updated", handleSync);
+    let channel: any = null;
+    if (organisation?.id) {
+      try {
+        channel = supabase
+          .channel(`finance-cashflow-live-${organisation.id}`)
+          .on("postgres_changes", { event: "*", schema: "public", table: "fuel_logs" }, handleSync)
+          .on("postgres_changes", { event: "*", schema: "public", table: "finance_supplier_bills", filter: `organisation_id=eq.${organisation.id}` }, handleSync)
+          .on("postgres_changes", { event: "*", schema: "public", table: "finance_invoices", filter: `organisation_id=eq.${organisation.id}` }, handleSync)
+          .subscribe();
+      } catch {
+        // non-fatal
+      }
+    }
+    return () => {
+      window.removeEventListener("mc_fuel_updated", handleSync);
+      if (channel) supabase.removeChannel(channel);
+    };
   }, [organisation?.id]);
 
   const metrics = useMemo(() => {

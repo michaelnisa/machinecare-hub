@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
+import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
 import { PageLoader } from "@/components/PageLoader";
 import { Button } from "@/components/ui/button";
@@ -51,6 +52,25 @@ export default function FinanceOverview() {
 
   useEffect(() => {
     loadData();
+    const handleSync = () => void loadData();
+    window.addEventListener("mc_fuel_updated", handleSync);
+    let channel: any = null;
+    if (organisation?.id) {
+      try {
+        channel = supabase
+          .channel(`finance-overview-live-${organisation.id}`)
+          .on("postgres_changes", { event: "*", schema: "public", table: "fuel_logs" }, handleSync)
+          .on("postgres_changes", { event: "*", schema: "public", table: "fuel_requisitions", filter: `organisation_id=eq.${organisation.id}` }, handleSync)
+          .on("postgres_changes", { event: "*", schema: "public", table: "finance_supplier_bills", filter: `organisation_id=eq.${organisation.id}` }, handleSync)
+          .subscribe();
+      } catch {
+        // non-fatal
+      }
+    }
+    return () => {
+      window.removeEventListener("mc_fuel_updated", handleSync);
+      if (channel) supabase.removeChannel(channel);
+    };
   }, [organisation?.id]);
 
   if (loading) return <PageLoader />;
@@ -139,6 +159,60 @@ export default function FinanceOverview() {
           </Button>
         </div>
       ) : null}
+
+      {/* Fuel Requisition Commitments, Unallocated Fuel & Unbilled Station Credit AP Strip */}
+      {(Number(m.committedFuelOrdersCount || 0) > 0 ||
+        Number(m.unallocatedFuelCount || 0) > 0 ||
+        Number(m.unbilledStationCreditCount || 0) > 0) && (
+        <div className="flex flex-wrap items-center justify-between gap-3 p-4 rounded-xl border border-sky-500/30 bg-sky-500/5 shadow-sm">
+          <div className="flex items-center gap-3">
+            <div className="p-2 rounded-lg bg-sky-500/10 text-sky-600 dark:text-sky-400">
+              <Fuel className="h-5 w-5" />
+            </div>
+            <div className="space-y-0.5">
+              <div className="font-semibold text-sm text-foreground">
+                Live Fuel Requisition Controls
+              </div>
+              <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
+                {Number(m.committedFuelOrdersCount || 0) > 0 && (
+                  <span>
+                    <strong className="text-amber-700 dark:text-amber-400">
+                      {m.committedFuelOrdersCount} Approved Order(s)
+                    </strong>{" "}
+                    ({formatMoney(m.committedFuelOrdersTzs || 0)}) awaiting dispense
+                  </span>
+                )}
+                {Number(m.unallocatedFuelCount || 0) > 0 && (
+                  <span>
+                    <strong className="text-sky-700 dark:text-sky-400">
+                      {m.unallocatedFuelCount} Pending Trip Allocation
+                    </strong>{" "}
+                    ({formatMoney(m.unallocatedFuelTzs || 0)})
+                  </span>
+                )}
+                {Number(m.unbilledStationCreditCount || 0) > 0 && (
+                  <span>
+                    <strong className="text-rose-700 dark:text-rose-400">
+                      {m.unbilledStationCreditCount} Unbilled Station Credit(s)
+                    </strong>{" "}
+                    ({formatMoney(m.unbilledStationCreditTzs || 0)}) ready for AP
+                  </span>
+                )}
+              </div>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <Button size="sm" variant="outline" asChild>
+              <Link to="/finance/fuel">Reconcile Fuel &amp; AP</Link>
+            </Button>
+            {Number(m.unallocatedFuelCount || 0) > 0 && (
+              <Button size="sm" asChild>
+                <Link to="/fleet/fuel-requisition?tab=pending-allocation">Allocate Trips</Link>
+              </Button>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Primary KPI Grid */}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">

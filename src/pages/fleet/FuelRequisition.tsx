@@ -44,6 +44,8 @@ import { convertToTzs } from "@/services/crossBorderCorridors";
 import {
   FUEL_TYPES,
   FUEL_CURRENCIES,
+  FUEL_PAYMENT_MODES,
+  getFuelPaymentModeMeta,
   listFuelRequisitions,
   createFuelRequisition,
   updateFuelRequisition,
@@ -53,6 +55,8 @@ import {
   markAuthorizedPdfDistribution,
   confirmFuelIssued,
   allocateRequisitionToTrip,
+  adjustConfirmedFuelRequisition,
+  reallocateRequisitionTrip,
   closeFuelRequisition,
   deleteFuelRequisition,
   calculateRequisitionTotal,
@@ -63,11 +67,16 @@ import {
   canConfirmFuelIssued,
   canAllocateToTrip,
   canCloseRequisition,
+  canAdjustConfirmedRequisition,
+  canReallocateRequisitionTrip,
+  evaluateOdometerVariance,
+  fetchLatestGpsOdometerForMachine,
   isTripEligibleForAllocation,
   formatTripDisplayRef,
   type FuelRequisitionRecord,
   type FuelRequisitionStatus,
   type FuelRequisitionActor,
+  type FuelPaymentMode,
 } from "@/services/fuelRequisitionService";
 import { formatDate, formatMoney, formatNumber } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -99,6 +108,8 @@ import {
   AlertTriangle,
   CheckCheck,
   Sparkles,
+  Wallet,
+  ArrowLeftRight,
 } from "lucide-react";
 
 const STATUS_META: Record<
@@ -168,6 +179,7 @@ type ReqFormState = {
   requested_litres: string;
   pump_price: string;
   currency: string;
+  payment_mode: FuelPaymentMode;
   requested_trip_id: string;
   requested_trip_ref: string;
   odometer_km: string;
@@ -185,6 +197,7 @@ const EMPTY_FORM: ReqFormState = {
   requested_litres: "",
   pump_price: "",
   currency: "TZS",
+  payment_mode: "station_credit",
   requested_trip_id: "none",
   requested_trip_ref: "",
   odometer_km: "",
@@ -275,18 +288,40 @@ export default function FuelRequisition() {
   const [pdfReq, setPdfReq] = useState<FuelRequisitionRecord | null>(null);
 
   const [issueReq, setIssueReq] = useState<FuelRequisitionRecord | null>(null);
+  const [issueGpsOdoKm, setIssueGpsOdoKm] = useState<number | null>(null);
   const [issueForm, setIssueForm] = useState({
     actual_litres: "",
     actual_pump_price: "",
     actual_amount: "",
     receipt_number: "",
     actual_odometer_km: "",
+    payment_mode: "station_credit" as FuelPaymentMode,
+    post_to_daily_budget: false,
     issued_at: new Date().toISOString().slice(0, 10),
     trip_id: "none",
     close_immediately: false,
     note: "",
   });
   const [issueBusy, setIssueBusy] = useState(false);
+
+  // Audited Adjustment & Trip Reallocation modal states
+  const [adjustReq, setAdjustReq] = useState<FuelRequisitionRecord | null>(null);
+  const [adjustForm, setAdjustForm] = useState({
+    actual_litres: "",
+    actual_pump_price: "",
+    actual_amount: "",
+    receipt_number: "",
+    actual_odometer_km: "",
+    payment_mode: "station_credit" as FuelPaymentMode,
+    reason: "",
+  });
+  const [adjustBusy, setAdjustBusy] = useState(false);
+
+  const [reallocateReq, setReallocateReq] = useState<FuelRequisitionRecord | null>(null);
+  const [reallocateTripId, setReallocateTripId] = useState("");
+  const [reallocateReason, setReallocateReason] = useState("");
+  const [reallocateShowAll, setReallocateShowAll] = useState(false);
+  const [reallocateBusy, setReallocateBusy] = useState(false);
 
   const [allocateReq, setAllocateReq] = useState<FuelRequisitionRecord | null>(null);
   const [allocateTripId, setAllocateTripId] = useState<string>("");
@@ -585,6 +620,7 @@ export default function FuelRequisition() {
       requested_litres: String(req.requested_litres || ""),
       pump_price: String(req.pump_price || ""),
       currency: req.currency || "TZS",
+      payment_mode: (req.payment_mode || "station_credit") as FuelPaymentMode,
       requested_trip_id: req.requested_trip_id || "none",
       requested_trip_ref: req.requested_trip_ref || "",
       odometer_km: req.odometer_km != null ? String(req.odometer_km) : "",
@@ -666,6 +702,7 @@ export default function FuelRequisition() {
         requested_litres: Number(form.requested_litres),
         pump_price: Number(form.pump_price),
         currency: form.currency,
+        payment_mode: form.payment_mode,
         odometer_km: form.odometer_km !== "" ? Number(form.odometer_km) : null,
         remarks: form.remarks || null,
         requested_trip_id: form.requested_trip_id !== "none" ? form.requested_trip_id : null,
@@ -741,20 +778,35 @@ export default function FuelRequisition() {
 
   const openIssueModal = (req: FuelRequisitionRecord) => {
     setIssueReq(req);
+    setIssueGpsOdoKm(null);
     const hasValidReqTrip =
       req.requested_trip_id && isTripEligibleForAllocation(tripById.get(req.requested_trip_id));
+    const initialMode = (req.payment_mode || "station_credit") as FuelPaymentMode;
     setIssueForm({
       actual_litres: String(req.requested_litres),
       actual_pump_price: String(req.pump_price),
       actual_amount: String(req.requested_amount),
       receipt_number: "",
       actual_odometer_km: req.odometer_km != null ? String(req.odometer_km) : "",
+      payment_mode: initialMode,
+      post_to_daily_budget: getFuelPaymentModeMeta(initialMode).defaultPostToDailyBudget,
       issued_at: new Date().toISOString().slice(0, 10),
       trip_id: hasValidReqTrip ? req.requested_trip_id! : "none",
       close_immediately: false,
       note: "",
     });
+    void fetchLatestGpsOdometerForMachine(req.machine_id).then((res) => {
+      setIssueGpsOdoKm(res.odometer_km);
+    });
   };
+
+  const issueOdometerAudit = useMemo(() => {
+    if (!issueReq) return null;
+    const veh = machines.find((m) => m.id === issueReq.machine_id);
+    const vehOdo = veh?.current_odometer_km ?? veh?.current_hours ?? null;
+    const entered = issueForm.actual_odometer_km !== "" ? Number(issueForm.actual_odometer_km) : null;
+    return evaluateOdometerVariance(entered, vehOdo, issueGpsOdoKm);
+  }, [issueReq, issueForm.actual_odometer_km, issueGpsOdoKm, machines]);
 
   const handleConfirmIssueSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -769,6 +821,9 @@ export default function FuelRequisition() {
           actual_amount: Number(issueForm.actual_amount),
           receipt_number: issueForm.receipt_number.trim(),
           actual_odometer_km: issueForm.actual_odometer_km !== "" ? Number(issueForm.actual_odometer_km) : null,
+          gps_odometer_km: issueGpsOdoKm,
+          payment_mode: issueForm.payment_mode,
+          post_to_daily_budget: issueForm.post_to_daily_budget,
           issued_at: issueForm.issued_at,
           trip_id: issueForm.trip_id !== "none" ? issueForm.trip_id : null,
           close_immediately: issueForm.close_immediately,
@@ -791,6 +846,90 @@ export default function FuelRequisition() {
       toast.error(err?.message || "Failed to confirm fuel issuance");
     } finally {
       setIssueBusy(false);
+    }
+  };
+
+  const openAdjustModal = (req: FuelRequisitionRecord) => {
+    setAdjustReq(req);
+    setAdjustForm({
+      actual_litres: String(req.actual_litres ?? req.requested_litres),
+      actual_pump_price: String(req.actual_pump_price ?? req.pump_price),
+      actual_amount: String(req.actual_amount ?? req.requested_amount),
+      receipt_number: req.receipt_number || "",
+      actual_odometer_km: req.actual_odometer_km != null ? String(req.actual_odometer_km) : "",
+      payment_mode: (req.payment_mode || "station_credit") as FuelPaymentMode,
+      reason: "",
+    });
+  };
+
+  const handleConfirmAdjustSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!adjustReq) return;
+    setAdjustBusy(true);
+    try {
+      const updated = await adjustConfirmedFuelRequisition(
+        adjustReq,
+        {
+          actual_litres: Number(adjustForm.actual_litres),
+          actual_pump_price: Number(adjustForm.actual_pump_price),
+          actual_amount: Number(adjustForm.actual_amount),
+          receipt_number: adjustForm.receipt_number.trim(),
+          actual_odometer_km: adjustForm.actual_odometer_km !== "" ? Number(adjustForm.actual_odometer_km) : null,
+          payment_mode: adjustForm.payment_mode,
+          reason: adjustForm.reason,
+        },
+        actor
+      );
+      toast.success(`Audited adjustment saved for ${updated.transaction_id} across Fuel Logs, Trip Account & Finance.`);
+      setAdjustReq(null);
+      setDetailReq(updated);
+      await loadData(true);
+    } catch (err: any) {
+      toast.error(err?.message || "Adjustment failed");
+    } finally {
+      setAdjustBusy(false);
+    }
+  };
+
+  const openReallocateModal = (req: FuelRequisitionRecord) => {
+    setReallocateReq(req);
+    setReallocateShowAll(false);
+    setReallocateReason("");
+    const otherTrips = trips.filter(
+      (t) => t.machine_id === req.machine_id && t.id !== req.allocated_trip_id && isTripEligibleForAllocation(t)
+    );
+    setReallocateTripId(otherTrips[0]?.id || "");
+  };
+
+  const reallocateModalTrips = useMemo(() => {
+    if (!reallocateReq) return [];
+    return trips.filter(
+      (t) =>
+        t.id !== reallocateReq.allocated_trip_id &&
+        isTripEligibleForAllocation(t) &&
+        (reallocateShowAll || t.machine_id === reallocateReq.machine_id)
+    );
+  }, [trips, reallocateReq, reallocateShowAll]);
+
+  const handleConfirmReallocateSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!reallocateReq || !reallocateTripId) return;
+    setReallocateBusy(true);
+    try {
+      const updated = await reallocateRequisitionTrip(
+        reallocateReq,
+        reallocateTripId,
+        actor,
+        reallocateReason
+      );
+      toast.success(`${updated.transaction_id} reallocated cleanly — both old & new Trip Fuel Accounts recalculated.`);
+      setReallocateReq(null);
+      setDetailReq(updated);
+      await loadData(true);
+    } catch (err: any) {
+      toast.error(err?.message || "Trip reallocation failed");
+    } finally {
+      setReallocateBusy(false);
     }
   };
 
@@ -2340,6 +2479,32 @@ export default function FuelRequisition() {
               </div>
             </div>
 
+            {/* Settlement / Payment Mode (drives Supplier AP vs Cash Flow & Daily Budget) */}
+            <div className="space-y-1">
+              <Label className="text-xs font-semibold flex items-center gap-1.5">
+                <Wallet className="h-3.5 w-3.5 text-primary" />
+                Settlement / Payment Channel *
+              </Label>
+              <Select
+                value={form.payment_mode}
+                onValueChange={(v) => setForm({ ...form, payment_mode: v as FuelPaymentMode })}
+              >
+                <SelectTrigger className="h-9 text-xs">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {FUEL_PAYMENT_MODES.map((pm) => (
+                    <SelectItem key={pm.value} value={pm.value} className="text-xs">
+                      {pm.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <p className="text-[10.5px] text-muted-foreground">
+                Station Credit links to Finance Supplier AP (no double-counting in Cash Flow); Cash/Card/Mobile can auto-sync to Finance Daily Budget.
+              </p>
+            </div>
+
             {/* Litres, Pump Price, Currency & Live Total */}
             <div className="rounded-xl border border-primary/20 bg-primary/5 p-3.5 space-y-3">
               <div className="grid gap-3 sm:grid-cols-3">
@@ -2693,7 +2858,83 @@ export default function FuelRequisition() {
                       onChange={(e) => setIssueForm({ ...issueForm, actual_odometer_km: e.target.value })}
                       className="h-9 text-xs font-mono"
                     />
+                    {issueGpsOdoKm != null && (
+                      <p className="text-[10px] text-muted-foreground font-mono">
+                        Live GPS Odometer: {formatNumber(issueGpsOdoKm)} km
+                      </p>
+                    )}
                   </div>
+                </div>
+
+                {/* Live Odometer Discrepancy & Approved vs Actual Variance Checks */}
+                {issueOdometerAudit?.warning && (
+                  <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-2.5 text-[11px] text-amber-800 dark:text-amber-300 flex items-start gap-2">
+                    <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-amber-600" />
+                    <span>{issueOdometerAudit.warning}</span>
+                  </div>
+                )}
+
+                {(() => {
+                  const lDiff = (Number(issueForm.actual_litres) || 0) - issueReq.requested_litres;
+                  const aDiff = (Number(issueForm.actual_amount) || 0) - issueReq.requested_amount;
+                  if (Math.abs(lDiff) < 0.01 && Math.abs(aDiff) < 1) return null;
+                  return (
+                    <div
+                      className={cn(
+                        "rounded-lg border p-2.5 text-[11px] flex flex-wrap items-center justify-between gap-2",
+                        aDiff > 0
+                          ? "border-rose-500/35 bg-rose-500/10 text-rose-800 dark:text-rose-300"
+                          : "border-emerald-500/35 bg-emerald-500/10 text-emerald-800 dark:text-emerald-300"
+                      )}
+                    >
+                      <span className="font-semibold">Approved vs. Actual Variance:</span>
+                      <span className="font-mono font-bold">
+                        {lDiff > 0 ? "+" : ""}{formatNumber(Math.round(lDiff * 100) / 100)} L ·{" "}
+                        {aDiff > 0 ? "+" : ""}{issueReq.currency} {formatNumber(Math.round(aDiff))}
+                      </span>
+                    </div>
+                  );
+                })()}
+
+                {/* Settlement Channel & Finance Daily Budget Sync */}
+                <div className="rounded-xl border border-border bg-muted/20 p-3 space-y-2">
+                  <Label className="text-xs font-semibold flex items-center gap-1.5">
+                    <Wallet className="h-3.5 w-3.5 text-primary" />
+                    Finance Settlement Channel
+                  </Label>
+                  <Select
+                    value={issueForm.payment_mode}
+                    onValueChange={(v) => {
+                      const pm = v as FuelPaymentMode;
+                      setIssueForm({
+                        ...issueForm,
+                        payment_mode: pm,
+                        post_to_daily_budget: getFuelPaymentModeMeta(pm).defaultPostToDailyBudget,
+                      });
+                    }}
+                  >
+                    <SelectTrigger className="h-9 text-xs bg-background">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {FUEL_PAYMENT_MODES.map((pm) => (
+                        <SelectItem key={pm.value} value={pm.value} className="text-xs">
+                          {pm.label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  <label className="flex items-center gap-2 text-xs text-foreground cursor-pointer pt-0.5">
+                    <input
+                      type="checkbox"
+                      checked={issueForm.post_to_daily_budget}
+                      onChange={(e) => setIssueForm({ ...issueForm, post_to_daily_budget: e.target.checked })}
+                      className="rounded border-input text-primary h-4 w-4"
+                    />
+                    <span>
+                      Also record in <strong>Finance Daily Budget</strong> (<em>Fuel &amp; Lubricants</em> — recommended for Cash/Card/Mobile)
+                    </span>
+                  </label>
                 </div>
 
                 {/* Valid Trip Reference Decision Branch */}
@@ -2955,11 +3196,35 @@ export default function FuelRequisition() {
                     <strong>{detailReq.filling_station} · {detailReq.fuel_type}</strong>
                   </div>
                   <div>
+                    <span className="text-muted-foreground block">Settlement &amp; Finance Sync</span>
+                    <div className="flex flex-wrap items-center gap-1 mt-0.5">
+                      <Badge variant="outline" className="text-[10px]">
+                        {getFuelPaymentModeMeta(detailReq.payment_mode).shortLabel}
+                      </Badge>
+                      {detailReq.supplier_bill_id && (
+                        <Badge variant="outline" className="text-[10px] border-emerald-500/30 bg-emerald-500/10 text-emerald-700">
+                          AP Bill Linked
+                        </Badge>
+                      )}
+                      {detailReq.daily_budget_entry_id && (
+                        <Badge variant="outline" className="text-[10px] border-indigo-500/30 bg-indigo-500/10 text-indigo-700">
+                          Synced to Daily Budget
+                        </Badge>
+                      )}
+                    </div>
+                  </div>
+                  <div>
                     <span className="text-muted-foreground block">Requested / Authorized</span>
                     <strong className="font-mono">
                       {formatNumber(detailReq.requested_litres)} L · {detailReq.currency} {formatNumber(detailReq.requested_amount)}
                     </strong>
                   </div>
+                  {detailReq.gps_odometer_km != null && (
+                    <div>
+                      <span className="text-muted-foreground block">GPS Odometer Snapshot</span>
+                      <strong className="font-mono">{formatNumber(detailReq.gps_odometer_km)} km</strong>
+                    </div>
+                  )}
                   {detailReq.actual_litres != null && (
                     <>
                       <div>
@@ -3002,7 +3267,27 @@ export default function FuelRequisition() {
                 </div>
               </div>
 
-              <DialogFooter className="gap-2">
+              <DialogFooter className="gap-2 flex-wrap">
+                {canAdjustConfirmedRequisition(detailReq) && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => openAdjustModal(detailReq)}
+                    className="gap-1.5"
+                  >
+                    <Pencil className="h-3.5 w-3.5" /> Adjust Actuals / Receipt
+                  </Button>
+                )}
+                {canReallocateRequisitionTrip(detailReq) && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => openReallocateModal(detailReq)}
+                    className="gap-1.5"
+                  >
+                    <ArrowLeftRight className="h-3.5 w-3.5" /> Reallocate Trip
+                  </Button>
+                )}
                 {canGenerateAuthorizedPdf(detailReq.status) && (
                   <Button
                     type="button"
@@ -3032,6 +3317,205 @@ export default function FuelRequisition() {
               </DialogFooter>
             </>
           )}
+        </DialogContent>
+      </Dialog>
+
+      {/* ====================================================================
+          MODAL 7: AUDITED POST-CONFIRMATION ADJUSTMENT (ACTUALS / RECEIPT)
+         ==================================================================== */}
+      <Dialog open={!!adjustReq} onOpenChange={(v) => !v && setAdjustReq(null)}>
+        <DialogContent className="sm:max-w-lg">
+          <form onSubmit={handleConfirmAdjustSubmit} className="space-y-4">
+            <DialogHeader>
+              <DialogTitle className="flex items-center gap-2">
+                <Pencil className="h-4 w-4 text-primary" />
+                Audited Fuel Adjustment · {adjustReq?.transaction_id || adjustReq?.requisition_number}
+              </DialogTitle>
+              <DialogDescription className="text-xs">
+                Updates the canonical Fuel Log, Trip Fuel Account, and linked Finance Daily Budget atomically while permanently recording the before/after values and reason in the audit trail.
+              </DialogDescription>
+            </DialogHeader>
+
+            {adjustReq && (
+              <div className="space-y-3">
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <Label className="text-xs font-semibold">Actual Litres *</Label>
+                    <Input
+                      type="number"
+                      required
+                      min={0.1}
+                      step="any"
+                      value={adjustForm.actual_litres}
+                      onChange={(e) => {
+                        const l = Number(e.target.value) || 0;
+                        const p = Number(adjustForm.actual_pump_price) || 0;
+                        const amt = calculateRequisitionTotal(l, p, adjustReq.currency);
+                        setAdjustForm({ ...adjustForm, actual_litres: e.target.value, actual_amount: String(amt) });
+                      }}
+                      className="h-9 text-xs font-mono font-bold"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label className="text-xs font-semibold">Pump Price ({adjustReq.currency})</Label>
+                    <Input
+                      type="number"
+                      min={0}
+                      step="any"
+                      value={adjustForm.actual_pump_price}
+                      onChange={(e) => {
+                        const p = Number(e.target.value) || 0;
+                        const l = Number(adjustForm.actual_litres) || 0;
+                        const amt = calculateRequisitionTotal(l, p, adjustReq.currency);
+                        setAdjustForm({ ...adjustForm, actual_pump_price: e.target.value, actual_amount: String(amt) });
+                      }}
+                      className="h-9 text-xs font-mono"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label className="text-xs font-semibold">Actual Cost ({adjustReq.currency}) *</Label>
+                    <Input
+                      type="number"
+                      required
+                      min={0}
+                      step="any"
+                      value={adjustForm.actual_amount}
+                      onChange={(e) => setAdjustForm({ ...adjustForm, actual_amount: e.target.value })}
+                      className="h-9 text-xs font-mono font-bold"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label className="text-xs font-semibold">Station Receipt # *</Label>
+                    <Input
+                      required
+                      value={adjustForm.receipt_number}
+                      onChange={(e) => setAdjustForm({ ...adjustForm, receipt_number: e.target.value })}
+                      className="h-9 text-xs font-mono"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label className="text-xs font-semibold">Odometer (km)</Label>
+                    <Input
+                      type="number"
+                      min={0}
+                      step="any"
+                      value={adjustForm.actual_odometer_km}
+                      onChange={(e) => setAdjustForm({ ...adjustForm, actual_odometer_km: e.target.value })}
+                      className="h-9 text-xs font-mono"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label className="text-xs font-semibold">Settlement Mode</Label>
+                    <Select
+                      value={adjustForm.payment_mode}
+                      onValueChange={(v) => setAdjustForm({ ...adjustForm, payment_mode: v as FuelPaymentMode })}
+                    >
+                      <SelectTrigger className="h-9 text-xs">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {FUEL_PAYMENT_MODES.map((pm) => (
+                          <SelectItem key={pm.value} value={pm.value} className="text-xs">
+                            {pm.shortLabel}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-xs font-semibold">Mandatory Audit Reason *</Label>
+                  <Textarea
+                    required
+                    rows={2}
+                    value={adjustForm.reason}
+                    onChange={(e) => setAdjustForm({ ...adjustForm, reason: e.target.value })}
+                    placeholder="e.g. Corrected EFD receipt number & actual pump litres after station statement verification"
+                    className="text-xs"
+                  />
+                </div>
+              </div>
+            )}
+
+            <DialogFooter className="gap-2">
+              <Button type="button" variant="outline" onClick={() => setAdjustReq(null)} disabled={adjustBusy}>
+                Cancel
+              </Button>
+              <Button type="submit" disabled={adjustBusy} className="font-semibold">
+                {adjustBusy ? "Saving Adjustment..." : "Save Audited Adjustment"}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* ====================================================================
+          MODAL 8: AUDITED TRIP REALLOCATION
+         ==================================================================== */}
+      <Dialog open={!!reallocateReq} onOpenChange={(v) => !v && setReallocateReq(null)}>
+        <DialogContent className="sm:max-w-lg">
+          <form onSubmit={handleConfirmReallocateSubmit} className="space-y-4">
+            <DialogHeader>
+              <DialogTitle className="flex items-center gap-2">
+                <ArrowLeftRight className="h-4 w-4 text-primary" />
+                Reallocate Fuel to Different Trip · {reallocateReq?.transaction_id}
+              </DialogTitle>
+              <DialogDescription className="text-xs">
+                Moves this confirmed fuel transaction cleanly to a different trip and automatically recalculates both the previous and target Trip Fuel Accounts.
+              </DialogDescription>
+            </DialogHeader>
+
+            {reallocateReq && (
+              <div className="space-y-3">
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <Label className="text-xs font-semibold">Target Confirmed Trip *</Label>
+                    <label className="flex items-center gap-1.5 text-[11px] text-muted-foreground cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={reallocateShowAll}
+                        onChange={(e) => setReallocateShowAll(e.target.checked)}
+                        className="rounded h-3.5 w-3.5"
+                      />
+                      Show all org trips
+                    </label>
+                  </div>
+                  <Select value={reallocateTripId} onValueChange={setReallocateTripId}>
+                    <SelectTrigger className="h-9 text-xs">
+                      <SelectValue placeholder="Choose target trip..." />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {reallocateModalTrips.map((t) => (
+                        <SelectItem key={t.id} value={t.id} className="text-xs">
+                          {formatTripDisplayRef(t)} ({t.status.replace(/_/g, " ")})
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-xs font-semibold">Mandatory Reallocation Reason *</Label>
+                  <Textarea
+                    required
+                    rows={2}
+                    value={reallocateReason}
+                    onChange={(e) => setReallocateReason(e.target.value)}
+                    placeholder="e.g. Fuel was loaded for outbound trip DO-2026-041 instead of previous completed trip"
+                    className="text-xs"
+                  />
+                </div>
+              </div>
+            )}
+
+            <DialogFooter className="gap-2">
+              <Button type="button" variant="outline" onClick={() => setReallocateReq(null)} disabled={reallocateBusy}>
+                Cancel
+              </Button>
+              <Button type="submit" disabled={reallocateBusy || !reallocateTripId} className="font-semibold">
+                {reallocateBusy ? "Reallocating..." : "Confirm Trip Reallocation"}
+              </Button>
+            </DialogFooter>
+          </form>
         </DialogContent>
       </Dialog>
 
