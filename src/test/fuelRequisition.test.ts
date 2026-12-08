@@ -11,6 +11,10 @@ import {
   canGenerateAuthorizedPdf,
   canEditRequisition,
   canSubmitRequisition,
+  canSubmitRequisitionWithStation,
+  hasValidFillingStation,
+  createFuelRequisition,
+  submitFuelRequisition,
   canApproveOrReject,
   canConfirmFuelIssued,
   canAllocateToTrip,
@@ -26,6 +30,12 @@ import {
   buildUnifiedFuelAccountViews,
   type FuelRequisitionRecord,
 } from "@/services/fuelRequisitionService";
+import {
+  DEFAULT_FUEL_STATIONS,
+  getSavedFuelStations,
+  saveCustomFuelStation,
+  deleteCustomFuelStation,
+} from "@/services/customerService";
 import {
   isFuelBillLinkedToFuelLogs,
   isImmediateCashFuelLog,
@@ -426,5 +436,71 @@ describe("Fuel Requisition <-> Finance & Accounts Integration (P0/P1/P2)", () =>
     expect(canReallocateRequisitionTrip({ status: "pending_allocation", fuel_log_id: "log-1", allocated_trip_id: null })).toBe(false);
     expect(canReallocateRequisitionTrip({ status: "allocated", fuel_log_id: "log-1", allocated_trip_id: "trip-1" })).toBe(true);
     expect(canReallocateRequisitionTrip({ status: "closed", fuel_log_id: "log-1", allocated_trip_id: "trip-1" })).toBe(true);
+  });
+
+  it("requires a valid Fuel Station before submitting for Management Approval and supports custom station persistence", async () => {
+    expect(hasValidFillingStation("")).toBe(false);
+    expect(hasValidFillingStation("   ")).toBe(false);
+    expect(hasValidFillingStation("--")).toBe(false);
+    expect(hasValidFillingStation("Filling Station")).toBe(false);
+    expect(hasValidFillingStation("ASAS FUEL")).toBe(true);
+    expect(hasValidFillingStation("Oryx Energy Depot")).toBe(true);
+
+    expect(canSubmitRequisitionWithStation({ status: "draft", filling_station: "" })).toBe(false);
+    expect(canSubmitRequisitionWithStation({ status: "draft", filling_station: "   " })).toBe(false);
+    expect(canSubmitRequisitionWithStation({ status: "draft", filling_station: "Oryx Energy" })).toBe(true);
+    expect(canSubmitRequisitionWithStation({ status: "returned", filling_station: "ASAS FUEL" })).toBe(true);
+
+    // Editing is allowed after creation for draft, returned, AND pending_approval
+    expect(canEditRequisition("draft")).toBe(true);
+    expect(canEditRequisition("returned")).toBe(true);
+    expect(canEditRequisition("pending_approval")).toBe(true);
+    expect(canEditRequisition("approved")).toBe(false);
+    expect(canEditRequisition("closed")).toBe(false);
+
+    // Custom fuel station save / dedupe / delete round-trip
+    deleteCustomFuelStation("Oryx Energy");
+    const added = saveCustomFuelStation("  Oryx   Energy  ");
+    expect(added).toBe("Oryx Energy");
+    expect(getSavedFuelStations()).toContain("Oryx Energy");
+    for (const def of DEFAULT_FUEL_STATIONS) {
+      expect(getSavedFuelStations()).toContain(def);
+    }
+    // Case-insensitive duplicate returns existing canonical name
+    expect(saveCustomFuelStation("oryx energy")).toBe("Oryx Energy");
+    expect(() => saveCustomFuelStation("   ")).toThrow();
+    deleteCustomFuelStation("Oryx Energy");
+
+    // Service-level guard: creating with submitForApproval=true and empty station MUST reject
+    await expect(
+      createFuelRequisition(
+        "org-test",
+        {
+          machine_id: "m-1",
+          truck_registration: "T 445 DKA",
+          driver_name: "Juma Hassan",
+          fuel_type: "Diesel",
+          filling_station: "   ",
+          requested_litres: 300,
+          pump_price: 3150,
+          currency: "TZS",
+          submitForApproval: true,
+        },
+        { name: "Ops Officer" }
+      )
+    ).rejects.toThrow(/Fuel Station is required/i);
+
+    // Service-level guard: submitting an existing draft without a station MUST reject
+    await expect(
+      submitFuelRequisition(
+        {
+          id: "req-no-station",
+          status: "draft",
+          filling_station: "",
+          audit_trail: [],
+        } as unknown as FuelRequisitionRecord,
+        { name: "Ops Officer" }
+      )
+    ).rejects.toThrow(/Fuel Station is required/i);
   });
 });

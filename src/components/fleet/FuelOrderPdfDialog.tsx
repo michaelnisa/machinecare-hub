@@ -50,6 +50,7 @@ export function FuelOrderPdfDialog({
 }: FuelOrderPdfDialogProps) {
   const sheetRef = useRef<HTMLDivElement>(null);
   const [downloading, setDownloading] = useState(false);
+  const [printing, setPrinting] = useState(false);
   const [markingTarget, setMarkingTarget] = useState<"driver" | "station" | null>(null);
 
   if (!requisition) return null;
@@ -63,19 +64,20 @@ export function FuelOrderPdfDialog({
   const companyPhone = organisation?.phone || "+255 784 000 000";
   const totalTzs = convertToTzs(requisition.requested_amount, requisition.currency);
 
-  const handleDownloadPdf = async () => {
-    if (!isAuthorized || !sheetRef.current) return;
-    setDownloading(true);
+  const buildPdfDocument = async (): Promise<jsPDF> => {
+    const element = sheetRef.current;
+    if (!element) {
+      throw new Error("Fuel Order document is not ready yet.");
+    }
+    const prevWidth = element.style.width;
+    const prevMinWidth = element.style.minWidth;
+    const prevMaxWidth = element.style.maxWidth;
+
+    element.style.width = "800px";
+    element.style.minWidth = "800px";
+    element.style.maxWidth = "800px";
+
     try {
-      const element = sheetRef.current;
-      const prevWidth = element.style.width;
-      const prevMinWidth = element.style.minWidth;
-      const prevMaxWidth = element.style.maxWidth;
-
-      element.style.width = "800px";
-      element.style.minWidth = "800px";
-      element.style.maxWidth = "800px";
-
       await new Promise((r) => setTimeout(r, 80));
 
       const canvas = await html2canvas(element, {
@@ -88,10 +90,6 @@ export function FuelOrderPdfDialog({
         width: 800,
         windowWidth: 800,
       });
-
-      element.style.width = prevWidth;
-      element.style.minWidth = prevMinWidth;
-      element.style.maxWidth = prevMaxWidth;
 
       const imgData = canvas.toDataURL("image/jpeg", 0.97);
       const pdf = new jsPDF({
@@ -118,6 +116,19 @@ export function FuelOrderPdfDialog({
       const x = margin + (maxW - imgW) / 2;
       const y = margin + (maxH - imgH) / 2;
       pdf.addImage(imgData, "JPEG", x, y, imgW, imgH, undefined, "FAST");
+      return pdf;
+    } finally {
+      element.style.width = prevWidth;
+      element.style.minWidth = prevMinWidth;
+      element.style.maxWidth = prevMaxWidth;
+    }
+  };
+
+  const handleDownloadPdf = async () => {
+    if (!isAuthorized || !sheetRef.current) return;
+    setDownloading(true);
+    try {
+      const pdf = await buildPdfDocument();
       pdf.save(`FUEL-ORDER-${requisition.requisition_number}.pdf`);
 
       if (onMarkDistribution) {
@@ -132,15 +143,145 @@ export function FuelOrderPdfDialog({
   };
 
   const handlePrint = async () => {
-    if (!isAuthorized) return;
+    if (!isAuthorized || !sheetRef.current) return;
+    setPrinting(true);
+
+    // Log PDF generation in the background without breaking the user gesture for printing
     if (onMarkDistribution && !requisition.pdf_generated_at) {
-      try {
-        await onMarkDistribution("generated");
-      } catch {
+      void onMarkDistribution("generated").catch(() => {
         // non-blocking before print dialog
-      }
+      });
     }
-    window.print();
+
+    try {
+      // Print via an isolated hidden iframe so Radix Dialog transforms and scroll containers
+      // NEVER clip, shift, or blank out the printed A4 Fuel Order sheet.
+      const iframe = document.createElement("iframe");
+      iframe.setAttribute("aria-hidden", "true");
+      iframe.style.position = "fixed";
+      iframe.style.right = "0";
+      iframe.style.bottom = "0";
+      iframe.style.width = "0";
+      iframe.style.height = "0";
+      iframe.style.border = "0";
+      iframe.style.opacity = "0";
+      iframe.style.pointerEvents = "none";
+      document.body.appendChild(iframe);
+
+      const doc = iframe.contentDocument || iframe.contentWindow?.document;
+      const win = iframe.contentWindow;
+      if (!doc || !win) {
+        iframe.remove();
+        throw new Error("Print frame unavailable");
+      }
+
+      const headStyles = Array.from(
+        document.head.querySelectorAll('link[rel="stylesheet"], style')
+      )
+        .map((node) => node.outerHTML)
+        .join("\n");
+
+      const sheetHtml = sheetRef.current.outerHTML;
+      const docTitle = `FUEL-ORDER-${requisition.requisition_number}`;
+
+      doc.open();
+      doc.write(`<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>${docTitle}</title>
+    ${headStyles}
+    <style>
+      @page { size: A4 portrait; margin: 8mm; }
+      html, body {
+        margin: 0 !important;
+        padding: 0 !important;
+        background: #ffffff !important;
+        color: #0f172a !important;
+        -webkit-print-color-adjust: exact !important;
+        print-color-adjust: exact !important;
+      }
+      #printable-fuel-order {
+        width: 100% !important;
+        max-width: 194mm !important;
+        margin: 0 auto !important;
+        padding: 4mm 6mm !important;
+        border: none !important;
+        border-radius: 0 !important;
+        box-shadow: none !important;
+        background: #ffffff !important;
+        color: #0f172a !important;
+      }
+    </style>
+  </head>
+  <body>
+    ${sheetHtml}
+  </body>
+</html>`);
+      doc.close();
+
+      // Wait briefly for stylesheets and company logo image inside the iframe to finish rendering
+      await new Promise<void>((resolve) => {
+        const imgs = Array.from(doc.querySelectorAll("img"));
+        if (imgs.length === 0) {
+          setTimeout(resolve, 180);
+          return;
+        }
+        let settled = false;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          resolve();
+        };
+        const timer = setTimeout(finish, 700);
+        let remaining = imgs.length;
+        const onOne = () => {
+          remaining -= 1;
+          if (remaining <= 0) {
+            clearTimeout(timer);
+            setTimeout(finish, 120);
+          }
+        };
+        imgs.forEach((img) => {
+          if (img.complete) onOne();
+          else {
+            img.addEventListener("load", onOne, { once: true });
+            img.addEventListener("error", onOne, { once: true });
+          }
+        });
+      });
+
+      const cleanup = () => {
+        try {
+          iframe.remove();
+        } catch {
+          // ignore
+        }
+      };
+
+      win.addEventListener("afterprint", cleanup, { once: true });
+      win.focus();
+      win.print();
+
+      // Fallback cleanup in case afterprint does not fire in some browsers
+      setTimeout(cleanup, 60000);
+    } catch {
+      // Fallback: render actual PDF blob and open in print-ready browser PDF viewer
+      try {
+        const pdf = await buildPdfDocument();
+        const blobUrl = URL.createObjectURL(pdf.output("blob"));
+        const popup = window.open(blobUrl, "_blank", "noopener,noreferrer");
+        if (!popup) {
+          pdf.save(`FUEL-ORDER-${requisition.requisition_number}.pdf`);
+          toast.info("Popup blocked — downloaded Fuel Order PDF so you can print it directly.");
+        }
+        setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
+      } catch (err: any) {
+        toast.error(err?.message || "Failed to print Fuel Order PDF");
+      }
+    } finally {
+      setPrinting(false);
+    }
   };
 
   const handleDistribute = async (target: "driver" | "station") => {
@@ -163,28 +304,6 @@ export function FuelOrderPdfDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-4xl max-h-[94vh] overflow-y-auto p-4 sm:p-6">
-        <style>{`
-          @media print {
-            body * { visibility: hidden !important; }
-            #printable-fuel-order, #printable-fuel-order * { visibility: visible !important; }
-            #printable-fuel-order {
-              position: fixed !important;
-              left: 0 !important;
-              top: 0 !important;
-              width: 100vw !important;
-              max-width: 100% !important;
-              margin: 0 !important;
-              padding: 8mm 12mm !important;
-              border: none !important;
-              box-shadow: none !important;
-              background: #ffffff !important;
-              color: #0f172a !important;
-              z-index: 9999999 !important;
-            }
-            @page { size: A4 portrait; margin: 6mm; }
-          }
-        `}</style>
-
         <DialogHeader className="print:hidden">
           <div className="flex flex-wrap items-center justify-between gap-2 pr-6">
             <DialogTitle className="flex items-center gap-2 text-base font-bold">
@@ -504,15 +623,20 @@ export function FuelOrderPdfDialog({
                 type="button"
                 variant="outline"
                 onClick={handleDownloadPdf}
-                disabled={downloading}
+                disabled={downloading || printing}
                 className="gap-1.5"
               >
                 <Download className="h-4 w-4" />
                 {downloading ? "Generating PDF..." : "Download PDF"}
               </Button>
-              <Button type="button" onClick={handlePrint} className="gap-1.5">
+              <Button
+                type="button"
+                onClick={handlePrint}
+                disabled={printing || downloading}
+                className="gap-1.5 font-semibold"
+              >
                 <Printer className="h-4 w-4" />
-                Print Fuel Order
+                {printing ? "Preparing Print..." : "Print PDF"}
               </Button>
             </>
           )}

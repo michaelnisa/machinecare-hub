@@ -1280,9 +1280,9 @@ export default function FleetApprovals() {
                           size="sm"
                           variant="outline"
                           onClick={() => setFuelPdfTarget(freq)}
-                          className="gap-1 text-xs h-8 border-primary/30 text-primary hover:bg-primary/10"
+                          className="gap-1 text-xs h-8 border-primary/40 text-primary hover:bg-primary/10 font-semibold"
                         >
-                          <Printer className="h-3.5 w-3.5" /> Authorized PDF
+                          <Printer className="h-3.5 w-3.5" /> Print PDF
                         </Button>
                       )}
                       <Button variant="ghost" size="sm" asChild className="gap-1 text-xs h-8">
@@ -2501,6 +2501,20 @@ export default function FleetApprovals() {
                 <Button variant="outline" size="sm" onClick={() => setSelectedFuelDossier(null)}>
                   Close
                 </Button>
+                {canGenerateAuthorizedPdf(selectedFuelDossier.status) && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="gap-1 border-primary/40 text-primary hover:bg-primary/10 font-semibold"
+                    onClick={() => {
+                      const target = selectedFuelDossier;
+                      setSelectedFuelDossier(null);
+                      setFuelPdfTarget(target);
+                    }}
+                  >
+                    <Printer className="h-3.5 w-3.5" /> Print PDF
+                  </Button>
+                )}
                 {selectedFuelDossier.status === "pending_approval" && canApproveFuel && (
                   <>
                     <Button

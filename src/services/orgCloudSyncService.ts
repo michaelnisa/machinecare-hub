@@ -67,6 +67,7 @@ function getStandardBindings(orgId: string): StoreBinding[] {
   return [
     { storeKey: "fleet_approvals", localKey: `mc_fleet_approvals_${orgId}` },
     { storeKey: "custom_customers", localKey: "machinecare_custom_customers_v1" },
+    { storeKey: "custom_fuel_stations", localKey: "mc_custom_fuel_stations_v1" },
     { storeKey: "smart_parts_catalog", localKey: `smart_parts_catalog_${orgId}` },
     { storeKey: "smart_parts_issuance", localKey: `smart_parts_issuance_${orgId}` },
     { storeKey: "driver_complaints", localKey: `machinecare_driver_complaints_${orgId}` },

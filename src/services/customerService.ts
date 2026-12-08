@@ -24,6 +24,118 @@ export const DEFAULT_FUEL_STATIONS = [
 
 export type DefaultFuelStation = (typeof DEFAULT_FUEL_STATIONS)[number];
 
+const CUSTOM_FUEL_STATIONS_KEY = "mc_custom_fuel_stations_v1";
+
+function normalizeFuelStationLabel(name: string): string {
+  return String(name || "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/**
+ * Retrieves custom fuel stations added by the organization from localStorage.
+ */
+export function getCustomFuelStations(): string[] {
+  try {
+    if (typeof localStorage === "undefined") return [];
+    const raw = localStorage.getItem(CUSTOM_FUEL_STATIONS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const seen = new Set<string>();
+    const list: string[] = [];
+    for (const item of parsed) {
+      const clean = normalizeFuelStationLabel(typeof item === "string" ? item : "");
+      const key = clean.toLowerCase();
+      if (!clean || seen.has(key)) continue;
+      seen.add(key);
+      list.push(clean);
+    }
+    return list;
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Returns all selectable fuel stations (defaults + org-saved custom stations),
+ * deduplicated case-insensitively.
+ */
+export function getSavedFuelStations(): string[] {
+  const seen = new Set<string>();
+  const combined: string[] = [];
+  for (const name of [...DEFAULT_FUEL_STATIONS, ...getCustomFuelStations()]) {
+    const clean = normalizeFuelStationLabel(name);
+    const key = clean.toLowerCase();
+    if (!clean || seen.has(key)) continue;
+    seen.add(key);
+    combined.push(clean);
+  }
+  return combined;
+}
+
+/**
+ * Adds and persists a custom fuel station for the organization (localStorage + org_shared_store).
+ * Returns the canonical station name, or throws if the input is blank/placeholder.
+ */
+export function saveCustomFuelStation(name: string): string {
+  const clean = normalizeFuelStationLabel(name);
+  const lowered = clean.toLowerCase();
+  if (
+    !clean ||
+    lowered === "-" ||
+    lowered === "--" ||
+    lowered === "—" ||
+    lowered === "n/a" ||
+    lowered === "none" ||
+    lowered === "filling station" ||
+    lowered === "select fuel station"
+  ) {
+    throw new Error("Please enter a valid Fuel Station name.");
+  }
+
+  // If already in defaults or custom list (case-insensitive), return canonical existing name
+  const existing = getSavedFuelStations().find((s) => s.toLowerCase() === lowered);
+  if (existing) {
+    return existing;
+  }
+
+  const nextCustom = [...getCustomFuelStations(), clean];
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(CUSTOM_FUEL_STATIONS_KEY, JSON.stringify(nextCustom));
+    }
+    pushOrgSharedStoreKey(null, "custom_fuel_stations", nextCustom);
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("mc_fuel_stations_updated", { detail: clean }));
+    }
+  } catch {
+    // ignore storage errors
+  }
+
+  return clean;
+}
+
+/**
+ * Removes a user-added custom fuel station by name.
+ */
+export function deleteCustomFuelStation(name: string): void {
+  const target = normalizeFuelStationLabel(name).toLowerCase();
+  if (!target) return;
+  const nextCustom = getCustomFuelStations().filter((s) => s.toLowerCase() !== target);
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(CUSTOM_FUEL_STATIONS_KEY, JSON.stringify(nextCustom));
+    }
+    pushOrgSharedStoreKey(null, "custom_fuel_stations", nextCustom);
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("mc_fuel_stations_updated"));
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export interface RegisteredCustomer {
   id: string;
   name: string;

@@ -80,14 +80,28 @@ export function isStationCreditFuelPayment(mode?: string | null): boolean {
 }
 
 export function normalizeStationName(station?: string | null): string {
-  const cleaned = String(station || "")
+  return String(station || "")
     .replace(/\s+/g, " ")
     .trim();
-  return cleaned || "Filling Station";
+}
+
+export function hasValidFillingStation(station?: string | null): boolean {
+  const cleaned = normalizeStationName(station);
+  if (!cleaned) return false;
+  const lowered = cleaned.toLowerCase();
+  return (
+    lowered !== "-" &&
+    lowered !== "--" &&
+    lowered !== "—" &&
+    lowered !== "n/a" &&
+    lowered !== "none" &&
+    lowered !== "filling station" &&
+    lowered !== "select fuel station"
+  );
 }
 
 export function normalizeStationKey(station?: string | null): string {
-  return normalizeStationName(station).toLowerCase();
+  return (normalizeStationName(station) || "Filling Station").toLowerCase();
 }
 
 export interface FuelRequisitionAuditEntry {
@@ -342,11 +356,17 @@ export function canGenerateAuthorizedPdf(status: FuelRequisitionStatus): boolean
 }
 
 export function canEditRequisition(status: FuelRequisitionStatus): boolean {
-  return status === "draft" || status === "returned";
+  return status === "draft" || status === "returned" || status === "pending_approval";
 }
 
 export function canSubmitRequisition(status: FuelRequisitionStatus): boolean {
   return status === "draft" || status === "returned";
+}
+
+export function canSubmitRequisitionWithStation(
+  req: Pick<FuelRequisitionRecord, "status" | "filling_station">
+): boolean {
+  return canSubmitRequisition(req.status) && hasValidFillingStation(req.filling_station);
 }
 
 export function canApproveOrReject(status: FuelRequisitionStatus): boolean {
@@ -514,7 +534,7 @@ export function computeFuelRequisitionFinanceSummary(
         if (!r.supplier_bill_id) {
           unbilledStationCreditCount++;
           unbilledStationCreditTzs += actualTzs;
-          const stName = normalizeStationName(r.filling_station);
+          const stName = normalizeStationName(r.filling_station) || "Filling Station";
           const stKey = normalizeStationKey(stName);
           if (!unbilledMap.has(stKey)) {
             unbilledMap.set(stKey, {
@@ -788,9 +808,15 @@ export async function createFuelRequisition(
   input: FuelRequisitionInput,
   actor: FuelRequisitionActor
 ): Promise<FuelRequisitionRecord> {
+  const cleanStation = normalizeStationName(input.filling_station);
+  if (input.submitForApproval && !hasValidFillingStation(cleanStation)) {
+    throw new Error(
+      "Fuel Station is required. Please pick or add a Fuel Station before submitting for Management Approval."
+    );
+  }
+
   const reqNumber = await allocateSequentialFuelCode(organisationId, "FR");
   const paymentMode: FuelPaymentMode = input.payment_mode || "station_credit";
-  const cleanStation = normalizeStationName(input.filling_station);
 
   const requestedAmount = calculateRequisitionTotal(
     input.requested_litres,
@@ -809,7 +835,7 @@ export async function createFuelRequisition(
       from: null,
       to: "draft",
       actor,
-      note: `${input.requested_litres} L ${input.fuel_type} @ ${cleanStation} (${input.currency} ${requestedAmount.toLocaleString()} · ${getFuelPaymentModeMeta(paymentMode).shortLabel})`,
+      note: `${input.requested_litres} L ${input.fuel_type} @ ${cleanStation || "Station TBD"} (${input.currency} ${requestedAmount.toLocaleString()} · ${getFuelPaymentModeMeta(paymentMode).shortLabel})`,
     }),
   ];
 
@@ -873,7 +899,18 @@ export async function updateFuelRequisition(
   actor: FuelRequisitionActor
 ): Promise<FuelRequisitionRecord> {
   if (!canEditRequisition(req.status)) {
-    throw new Error("Only Draft or Returned requisitions can be edited.");
+    throw new Error("Only Draft, Returned, or Pending Approval requisitions can be edited.");
+  }
+
+  const cleanStation = normalizeStationName(input.filling_station);
+  const nextStatus: FuelRequisitionStatus = input.submitForApproval
+    ? "pending_approval"
+    : "draft";
+
+  if (nextStatus === "pending_approval" && !hasValidFillingStation(cleanStation)) {
+    throw new Error(
+      "Fuel Station is required. Please pick or add a Fuel Station before submitting for Management Approval."
+    );
   }
 
   const requestedAmount = calculateRequisitionTotal(
@@ -882,27 +919,43 @@ export async function updateFuelRequisition(
     input.currency
   );
   const now = new Date().toISOString();
-  const nextStatus: FuelRequisitionStatus = input.submitForApproval
-    ? "pending_approval"
-    : "draft";
+
+  const isPendingEdit = req.status === "pending_approval";
+  const editAction =
+    req.status === "returned"
+      ? "CORRECT_RETURNED_REQUISITION"
+      : isPendingEdit
+      ? "EDIT_PENDING_REQUISITION"
+      : "EDIT_DRAFT";
+  const editLabel =
+    req.status === "returned"
+      ? "Returned Requisition Corrected"
+      : isPendingEdit
+      ? nextStatus === "pending_approval"
+        ? "Pending Requisition Edited"
+        : "Pending Requisition Moved to Draft"
+      : "Draft Updated";
 
   const nextAudit = [...req.audit_trail];
   nextAudit.push(
     makeAuditEntry({
-      action: req.status === "returned" ? "CORRECT_RETURNED_REQUISITION" : "EDIT_DRAFT",
-      label: req.status === "returned" ? "Returned Requisition Corrected" : "Draft Updated",
+      action: editAction,
+      label: editLabel,
       from: req.status,
       to: nextStatus,
       actor,
-      note: `${input.requested_litres} L ${input.fuel_type} @ ${input.filling_station} (${input.currency} ${requestedAmount.toLocaleString()})`,
+      note: `${input.requested_litres} L ${input.fuel_type} @ ${cleanStation || "Station TBD"} (${input.currency} ${requestedAmount.toLocaleString()})`,
     })
   );
 
-  if (input.submitForApproval) {
+  if (input.submitForApproval && req.status !== "pending_approval") {
     nextAudit.push(
       makeAuditEntry({
         action: "SUBMIT_FOR_APPROVAL",
-        label: "Resubmitted for Management Approval",
+        label:
+          req.status === "returned"
+            ? "Resubmitted for Management Approval"
+            : "Submitted for Management Approval",
         from: req.status,
         to: "pending_approval",
         actor,
@@ -921,7 +974,7 @@ export async function updateFuelRequisition(
       driver_name: input.driver_name.trim(),
       driver_phone: input.driver_phone?.trim() || null,
       fuel_type: input.fuel_type || "Diesel",
-      filling_station: normalizeStationName(input.filling_station),
+      filling_station: cleanStation,
       requested_litres: Number(input.requested_litres),
       pump_price: Number(input.pump_price),
       currency: (input.currency || "TZS").toUpperCase(),
@@ -931,7 +984,7 @@ export async function updateFuelRequisition(
       remarks: input.remarks?.trim() || null,
       requested_trip_id: input.requested_trip_id || null,
       requested_trip_ref: input.requested_trip_ref?.trim() || null,
-      submitted_at: input.submitForApproval ? now : req.submitted_at,
+      submitted_at: input.submitForApproval ? req.submitted_at || now : req.submitted_at,
       rejection_reason: input.submitForApproval ? null : req.rejection_reason,
       audit_trail: nextAudit,
     })
@@ -950,6 +1003,11 @@ export async function submitFuelRequisition(
 ): Promise<FuelRequisitionRecord> {
   if (!canSubmitRequisition(req.status)) {
     throw new Error("Requisition cannot be submitted from its current status.");
+  }
+  if (!hasValidFillingStation(req.filling_station)) {
+    throw new Error(
+      "Fuel Station is required. Please edit this requisition and pick or add a Fuel Station before submitting for Management Approval."
+    );
   }
   const now = new Date().toISOString();
   const nextAudit = [
@@ -987,6 +1045,11 @@ export async function approveFuelRequisition(
 ): Promise<FuelRequisitionRecord> {
   if (!canApproveOrReject(req.status)) {
     throw new Error("Only requisitions pending management approval can be approved.");
+  }
+  if (!hasValidFillingStation(req.filling_station)) {
+    throw new Error(
+      "Cannot approve without a Fuel Station. Please edit or return this requisition to assign a Fuel Station first."
+    );
   }
 
   const now = new Date().toISOString();
@@ -1213,7 +1276,7 @@ export async function confirmFuelIssued(
   // Generate unique Transaction ID atomically via DB RPC (fallback to scan)
   const transactionId = await allocateSequentialFuelCode(req.organisation_id, "FTX");
   const paymentMode: FuelPaymentMode = input.payment_mode || req.payment_mode || "station_credit";
-  const cleanStation = normalizeStationName(req.filling_station);
+  const cleanStation = normalizeStationName(req.filling_station) || "Filling Station";
 
   // Check if a valid non-cancelled trip reference is available
   const candidateTripId = input.trip_id !== undefined ? input.trip_id : req.requested_trip_id;
@@ -1979,7 +2042,7 @@ export async function createStationApBillFromRequisitions(
   const reqIds = eligible.map((r) => r.id);
   const logIds = eligible.map((r) => r.fuel_log_id!).filter(Boolean);
   const txList = eligible.map((r) => r.transaction_id || r.requisition_number).join(", ");
-  const cleanStation = normalizeStationName(params.stationName);
+  const cleanStation = normalizeStationName(params.stationName) || "Filling Station";
   const todayIso = new Date().toISOString().slice(0, 10);
   const defaultDueIso = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
 

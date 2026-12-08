@@ -69,6 +69,7 @@ import {
   canCloseRequisition,
   canAdjustConfirmedRequisition,
   canReallocateRequisitionTrip,
+  hasValidFillingStation,
   evaluateOdometerVariance,
   fetchLatestGpsOdometerForMachine,
   isTripEligibleForAllocation,
@@ -600,6 +601,8 @@ export default function FuelRequisition() {
     [computedFormTotal, form.currency]
   );
 
+  const formHasValidStation = hasValidFillingStation(form.filling_station);
+
   // Handlers
   const openCreateForm = () => {
     setEditingReq(null);
@@ -679,7 +682,11 @@ export default function FuelRequisition() {
     if (!activeOrgId) return;
     if (!form.machine_id) return toast.error("Please select a truck registration.");
     if (!form.driver_name.trim()) return toast.error("Please select or enter the driver name.");
-    if (!form.filling_station.trim()) return toast.error("Please select a filling station.");
+    if (submitImmediately && !hasValidFillingStation(form.filling_station)) {
+      return toast.error(
+        "Please select or add a Fuel Station before submitting for Management Approval."
+      );
+    }
     if (!(Number(form.requested_litres) > 0)) return toast.error("Please enter valid fuel litres.");
     if (Number(form.pump_price) < 0 || form.pump_price === "") {
       return toast.error("Please enter the pump price per litre.");
@@ -715,7 +722,9 @@ export default function FuelRequisition() {
         : await createFuelRequisition(activeOrgId, payload, actor);
 
       toast.success(
-        submitImmediately
+        editingReq?.status === "pending_approval" && submitImmediately
+          ? `Requisition ${saved.requisition_number} updated and remains Pending Management Approval.`
+          : submitImmediately
           ? `Requisition ${saved.requisition_number} submitted for Management Approval!`
           : `Requisition ${saved.requisition_number} saved as draft.`
       );
@@ -730,6 +739,11 @@ export default function FuelRequisition() {
   };
 
   const handleQuickSubmit = async (req: FuelRequisitionRecord) => {
+    if (!hasValidFillingStation(req.filling_station)) {
+      toast.error("Please select or add a Fuel Station before submitting for Management Approval.");
+      openEditForm(req);
+      return;
+    }
     try {
       await submitFuelRequisition(req, actor);
       toast.success(`${req.requisition_number} submitted for Management Approval`);
@@ -1360,7 +1374,16 @@ export default function FuelRequisition() {
                             </td>
 
                             <td className="py-3 px-4">
-                              <div className="font-semibold text-foreground">{r.filling_station}</div>
+                              {hasValidFillingStation(r.filling_station) ? (
+                                <div className="font-semibold text-foreground">{r.filling_station}</div>
+                              ) : (
+                                <Badge
+                                  variant="outline"
+                                  className="text-[10px] border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300 font-semibold"
+                                >
+                                  Station Required
+                                </Badge>
+                              )}
                               <div className="text-[11px] text-muted-foreground">
                                 {r.fuel_type}
                                 {r.odometer_km != null ? ` · ${formatNumber(r.odometer_km)} km` : ""}
@@ -1437,6 +1460,12 @@ export default function FuelRequisition() {
                                   <Button
                                     size="sm"
                                     className="h-7 px-2 text-[11px] gap-1"
+                                    disabled={!hasValidFillingStation(r.filling_station)}
+                                    title={
+                                      hasValidFillingStation(r.filling_station)
+                                        ? "Submit for Management Approval"
+                                        : "Add or select a Fuel Station first (click Edit)"
+                                    }
                                     onClick={() => void handleQuickSubmit(r)}
                                   >
                                     <Send className="h-3 w-3" /> Submit
@@ -1465,11 +1494,11 @@ export default function FuelRequisition() {
                                   <Button
                                     size="sm"
                                     variant="outline"
-                                    className="h-7 px-2 text-[11px] gap-1 border-primary/30 text-primary hover:bg-primary/10"
+                                    className="h-7 px-2.5 text-[11px] gap-1 border-primary/40 text-primary hover:bg-primary/10 font-semibold"
                                     onClick={() => setPdfReq(r)}
-                                    title="Generate & Print Authorized Fuel Order PDF"
+                                    title="Print or Download Authorized Fuel Order PDF"
                                   >
-                                    <Printer className="h-3 w-3" /> PDF
+                                    <Printer className="h-3 w-3" /> Print PDF
                                   </Button>
                                 )}
                                 {canConfirmFuelIssued(r) && (
@@ -1744,6 +1773,17 @@ export default function FuelRequisition() {
                         </div>
 
                         <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          {canEditRequisition(r.status) && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="gap-1 text-xs"
+                              onClick={() => openEditForm(r)}
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                              Edit
+                            </Button>
+                          )}
                           {canApprove && (
                             <>
                               <Button
@@ -1844,10 +1884,10 @@ export default function FuelRequisition() {
                                 <Button
                                   size="sm"
                                   variant="outline"
-                                  className="h-7 px-2 text-[11px] gap-1 border-primary/30 text-primary"
+                                  className="h-7 px-2.5 text-[11px] gap-1 border-primary/40 text-primary hover:bg-primary/10 font-semibold"
                                   onClick={() => setPdfReq(r)}
                                 >
-                                  <Printer className="h-3 w-3" /> PDF
+                                  <Printer className="h-3 w-3" /> Print PDF
                                 </Button>
                               )}
                               <Button
@@ -2070,7 +2110,7 @@ export default function FuelRequisition() {
                           onClick={() => setPdfReq(r)}
                         >
                           <Printer className="h-3.5 w-3.5" />
-                          Authorized Fuel Order PDF
+                          Print Fuel Order PDF
                         </Button>
                         <Button
                           size="sm"
@@ -2143,10 +2183,10 @@ export default function FuelRequisition() {
                               <Button
                                 size="sm"
                                 variant="outline"
-                                className="h-7 px-2 text-[11px] gap-1 border-primary/30 text-primary"
+                                className="h-7 px-2.5 text-[11px] gap-1 border-primary/40 text-primary hover:bg-primary/10 font-semibold"
                                 onClick={() => setPdfReq(r)}
                               >
-                                <Printer className="h-3 w-3" /> PDF
+                                <Printer className="h-3 w-3" /> Print PDF
                               </Button>
                               <Button
                                 size="sm"
@@ -2385,6 +2425,12 @@ export default function FuelRequisition() {
             </div>
           )}
 
+          {editingReq?.status === "pending_approval" && (
+            <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-800 dark:text-amber-300">
+              <strong>Editing Pending Requisition:</strong> Any edits made before Management approval are recorded in the audit trail.
+            </div>
+          )}
+
           <div className="space-y-4 py-1">
             {/* Truck & Odometer */}
             <div className="grid gap-3 sm:grid-cols-3">
@@ -2475,6 +2521,8 @@ export default function FuelRequisition() {
                 <FuelStationSelect
                   value={form.filling_station}
                   onChange={(station) => setForm({ ...form, filling_station: station })}
+                  required
+                  errorMessage="Pick or add a Fuel Station to enable Submit for Management Approval."
                 />
               </div>
             </div>
@@ -2612,16 +2660,23 @@ export default function FuelRequisition() {
               disabled={savingForm}
               onClick={() => void handleSaveRequisition(false)}
             >
-              Save Draft
+              {editingReq?.status === "pending_approval" ? "Move to Draft" : "Save Draft"}
             </Button>
             <Button
               type="button"
-              disabled={savingForm}
+              disabled={savingForm || !formHasValidStation}
+              title={
+                formHasValidStation
+                  ? undefined
+                  : "Select or add a Fuel Station before submitting for Management Approval"
+              }
               onClick={() => void handleSaveRequisition(true)}
               className="gap-1.5 font-semibold"
             >
               <Send className="h-3.5 w-3.5" />
-              Submit for Management Approval
+              {editingReq?.status === "pending_approval"
+                ? "Save Changes"
+                : "Submit for Management Approval"}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -3268,6 +3323,20 @@ export default function FuelRequisition() {
               </div>
 
               <DialogFooter className="gap-2 flex-wrap">
+                {canEditRequisition(detailReq.status) && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => {
+                      const target = detailReq;
+                      setDetailReq(null);
+                      openEditForm(target);
+                    }}
+                    className="gap-1.5"
+                  >
+                    <Pencil className="h-3.5 w-3.5" /> Edit Requisition
+                  </Button>
+                )}
                 {canAdjustConfirmedRequisition(detailReq) && (
                   <Button
                     type="button"
@@ -3297,9 +3366,9 @@ export default function FuelRequisition() {
                       setDetailReq(null);
                       setPdfReq(target);
                     }}
-                    className="gap-1.5"
+                    className="gap-1.5 border-primary/40 text-primary hover:bg-primary/10 font-semibold"
                   >
-                    <Printer className="h-4 w-4" /> Authorized Fuel Order PDF
+                    <Printer className="h-4 w-4" /> Print Authorized PDF
                   </Button>
                 )}
                 {canCloseRequisition(detailReq) && (
