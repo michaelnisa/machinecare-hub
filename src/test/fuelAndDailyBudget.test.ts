@@ -19,6 +19,16 @@ import {
   buildBudgetLedgerXlsx,
   buildBudgetImportTemplateXlsx,
 } from "@/lib/dailyBudgetUtils";
+import {
+  DEFAULT_FUEL_COMPANIES,
+  normalizeLegacyFuelStationName,
+  formatFuelStationForCompany,
+  parseFuelCompanyAndStation,
+  doesStationBelongToCompany,
+  saveCustomFuelStationForCompany,
+  getSavedFuelStationsForCompany,
+  deleteCustomFuelStation,
+} from "@/services/customerService";
 import { canManageBudgetApprovals } from "@/services/dailyBudgetApprovalService";
 import { computePaginationSlice } from "@/components/ui/data-pagination";
 import {
@@ -118,7 +128,9 @@ describe("Weekly / Monthly / Yearly Fuel Cost Report", () => {
     expect(weekly.refillCount).toBe(2);
     expect(weekly.totalLitres).toBe(500);
     expect(weekly.totalCostTzs).toBe(900000 + 650000);
-    expect(weekly.byStation[0].station).toBe("ASAS FUEL");
+    // Weekly breakdown normalizes legacy "ASAS FUEL" -> "ASAS" & "OLYMPIC FUEL" -> "OLYMPIC"
+    expect(weekly.byStation[0].station).toBe("ASAS");
+    expect(weekly.byCompany[0].company).toBe("ASAS");
 
     const monthly = buildFuelCostReport(logs, machines, {
       period: "monthly",
@@ -180,6 +192,66 @@ describe("Weekly / Monthly / Yearly Fuel Cost Report", () => {
     });
     expect(allTime.range.fileSlug).toBe("all_time");
     expect(allTime.refillCount).toBe(4);
+  });
+
+  it("groups multi-branch ASAS & OLYMPIC stations under their Fuel Company while keeping exact station names", () => {
+    const branchLogs = [
+      {
+        id: "b1",
+        machine_id: "m1",
+        recorded_at: "2026-12-03",
+        fuel_litres: 350,
+        fuel_cost: 1050000,
+        currency: "TZS",
+        station: "ASAS Kibaha",
+      },
+      {
+        id: "b2",
+        machine_id: "m2",
+        recorded_at: "2026-12-05",
+        fuel_litres: 400,
+        fuel_cost: 1240000,
+        currency: "TZS",
+        station: "ASAS Iringa",
+      },
+      {
+        id: "b3",
+        machine_id: "m1",
+        recorded_at: "2026-12-06",
+        fuel_litres: 250,
+        fuel_cost: 775000,
+        currency: "TZS",
+        station: "OLYMPIC Kibaha",
+      },
+    ];
+
+    // Picking report for company "ASAS" includes BOTH ASAS Kibaha & ASAS Iringa with exact station names
+    const asasReport = buildFuelCostReport(branchLogs, machines, {
+      period: "monthly",
+      monthValue: "2026-12",
+      company: "ASAS",
+    });
+    expect(asasReport.refillCount).toBe(2);
+    expect(asasReport.totalLitres).toBe(750);
+    expect(asasReport.totalCostTzs).toBe(2290000);
+    expect(asasReport.byCompany).toHaveLength(1);
+    expect(asasReport.byCompany[0].company).toBe("ASAS");
+    expect(asasReport.byCompany[0].stationCount).toBe(2);
+    expect(asasReport.byStation.map((s) => s.station)).toEqual(["ASAS Iringa", "ASAS Kibaha"]);
+    expect(asasReport.transactions.map((t) => ({ company: t.company, station: t.station }))).toEqual([
+      { company: "ASAS", station: "ASAS Iringa" },
+      { company: "ASAS", station: "ASAS Kibaha" },
+    ]);
+
+    // Drilling down to specific branch "ASAS Kibaha" returns only that branch
+    const kibahaOnly = buildFuelCostReport(branchLogs, machines, {
+      period: "monthly",
+      monthValue: "2026-12",
+      company: "ASAS",
+      station: "ASAS Kibaha",
+    });
+    expect(kibahaOnly.refillCount).toBe(1);
+    expect(kibahaOnly.transactions[0].station).toBe("ASAS Kibaha");
   });
 });
 
@@ -608,5 +680,107 @@ describe("System-Wide Long-List Pagination & Multi-Page Vector PDF Engine", () =
 
     // 120 rows must cleanly span multiple A4 landscape pages (never squished into 1 page!)
     expect(pdf.getNumberOfPages()).toBeGreaterThanOrEqual(4);
+  });
+});
+
+describe("Two-Step Fuel Company -> Filling Station (ASAS / OLYMPIC) & Company Report", () => {
+  it("uses ASAS and OLYMPIC as canonical fuel companies and normalizes legacy labels", () => {
+    expect(Array.from(DEFAULT_FUEL_COMPANIES)).toEqual([
+      "ASAS",
+      "OLYMPIC",
+      "LAKE OIL",
+      "TOTAL ENERGY",
+    ]);
+
+    expect(normalizeLegacyFuelStationName("ASAS FUEL")).toBe("ASAS");
+    expect(normalizeLegacyFuelStationName("ASAS FUEL - Kibaha")).toBe("ASAS Kibaha");
+    expect(normalizeLegacyFuelStationName("OLYMPIC FUEL")).toBe("OLYMPIC");
+    expect(normalizeLegacyFuelStationName("OLYIMPIC FUEL")).toBe("OLYMPIC");
+    expect(normalizeLegacyFuelStationName("OLYMPIC FUEL Iringa")).toBe("OLYMPIC Iringa");
+
+    expect(formatFuelStationForCompany("ASAS", "Kibaha")).toBe("ASAS Kibaha");
+    expect(formatFuelStationForCompany("ASAS", "ASAS Iringa")).toBe("ASAS Iringa");
+    expect(formatFuelStationForCompany("OLYMPIC", "OLYMPIC - Mbeya")).toBe("OLYMPIC Mbeya");
+
+    expect(parseFuelCompanyAndStation("ASAS Kibaha")).toEqual({
+      company: "ASAS",
+      branch: "Kibaha",
+      fullStation: "ASAS Kibaha",
+    });
+    expect(parseFuelCompanyAndStation("ASAS Iringa")).toEqual({
+      company: "ASAS",
+      branch: "Iringa",
+      fullStation: "ASAS Iringa",
+    });
+
+    expect(doesStationBelongToCompany("ASAS Kibaha", "ASAS")).toBe(true);
+    expect(doesStationBelongToCompany("ASAS Iringa", "ASAS")).toBe(true);
+    expect(doesStationBelongToCompany("ASAS FUEL", "ASAS")).toBe(true);
+    expect(doesStationBelongToCompany("OLYMPIC Kibaha", "ASAS")).toBe(false);
+    expect(doesStationBelongToCompany("ASAS Kibaha", "ASAS Iringa")).toBe(false);
+
+    // Custom branch saved under ASAS appears in ASAS branch list
+    deleteCustomFuelStation("ASAS Makambako");
+    const saved = saveCustomFuelStationForCompany("ASAS", "Makambako");
+    expect(saved).toBe("ASAS Makambako");
+    expect(getSavedFuelStationsForCompany("ASAS")).toContain("ASAS Makambako");
+    deleteCustomFuelStation("ASAS Makambako");
+  });
+
+  it("includes every branch station name (ASAS Kibaha, ASAS Iringa) when filtering Fuel Report by company ASAS", () => {
+    const machines = [{ id: "m1", name: "Scania R500", plate_number: "T 445 DKA" }];
+    const logs = [
+      {
+        id: "f1",
+        machine_id: "m1",
+        recorded_at: "2026-12-08",
+        fuel_litres: 350,
+        fuel_cost: 1050000,
+        currency: "TZS",
+        station: "ASAS Kibaha",
+      },
+      {
+        id: "f2",
+        machine_id: "m1",
+        recorded_at: "2026-12-09",
+        fuel_litres: 400,
+        fuel_cost: 1240000,
+        currency: "TZS",
+        station: "ASAS Iringa",
+      },
+      {
+        id: "f3",
+        machine_id: "m1",
+        recorded_at: "2026-12-09",
+        fuel_litres: 200,
+        fuel_cost: 620000,
+        currency: "TZS",
+        station: "OLYMPIC Kibaha",
+      },
+    ];
+
+    const asasReport = buildFuelCostReport(logs, machines, {
+      period: "all",
+      company: "ASAS",
+    });
+
+    expect(asasReport.refillCount).toBe(2);
+    expect(asasReport.totalLitres).toBe(750);
+    expect(asasReport.totalCostTzs).toBe(2290000);
+    expect(asasReport.byCompany).toHaveLength(1);
+    expect(asasReport.byCompany[0].company).toBe("ASAS");
+    expect(asasReport.byCompany[0].stationCount).toBe(2);
+
+    // Both exact filling station names appear clearly in station breakdown & transactions!
+    const stationNames = asasReport.byStation.map((s) => s.station);
+    expect(stationNames).toContain("ASAS Kibaha");
+    expect(stationNames).toContain("ASAS Iringa");
+    expect(stationNames).not.toContain("OLYMPIC Kibaha");
+
+    expect(asasReport.transactions.map((t) => t.station)).toEqual([
+      "ASAS Iringa",
+      "ASAS Kibaha",
+    ]);
+    expect(asasReport.transactions.every((t) => t.company === "ASAS")).toBe(true);
   });
 });

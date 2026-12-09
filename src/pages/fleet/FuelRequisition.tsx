@@ -2533,12 +2533,12 @@ export default function FuelRequisition() {
                 </Select>
               </div>
               <div className="sm:col-span-2 space-y-1">
-                <Label className="text-xs font-semibold">Filling Station *</Label>
+                <Label className="text-xs font-semibold">Fuel Company &amp; Filling Station *</Label>
                 <FuelStationSelect
                   value={form.filling_station}
                   onChange={(station) => setForm({ ...form, filling_station: station })}
                   required
-                  errorMessage="Pick or add a Fuel Station to enable Submit for Management Approval."
+                  errorMessage="Pick a Fuel Company (e.g. ASAS, OLYMPIC) and its Filling Station (e.g. ASAS Kibaha, ASAS Iringa) to submit for Management Approval."
                 />
               </div>
             </div>

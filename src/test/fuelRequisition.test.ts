@@ -31,9 +31,13 @@ import {
   type FuelRequisitionRecord,
 } from "@/services/fuelRequisitionService";
 import {
-  DEFAULT_FUEL_STATIONS,
-  getSavedFuelStations,
-  saveCustomFuelStation,
+  DEFAULT_FUEL_COMPANIES,
+  normalizeLegacyFuelStationName,
+  formatFuelStationForCompany,
+  parseFuelCompanyAndStation,
+  doesStationBelongToCompany,
+  getSavedFuelStationsForCompany,
+  saveCustomFuelStationForCompany,
   deleteCustomFuelStation,
 } from "@/services/customerService";
 import {
@@ -443,13 +447,14 @@ describe("Fuel Requisition <-> Finance & Accounts Integration (P0/P1/P2)", () =>
     expect(hasValidFillingStation("   ")).toBe(false);
     expect(hasValidFillingStation("--")).toBe(false);
     expect(hasValidFillingStation("Filling Station")).toBe(false);
-    expect(hasValidFillingStation("ASAS FUEL")).toBe(true);
+    expect(hasValidFillingStation("ASAS")).toBe(true);
+    expect(hasValidFillingStation("ASAS Kibaha")).toBe(true);
     expect(hasValidFillingStation("Oryx Energy Depot")).toBe(true);
 
     expect(canSubmitRequisitionWithStation({ status: "draft", filling_station: "" })).toBe(false);
     expect(canSubmitRequisitionWithStation({ status: "draft", filling_station: "   " })).toBe(false);
     expect(canSubmitRequisitionWithStation({ status: "draft", filling_station: "Oryx Energy" })).toBe(true);
-    expect(canSubmitRequisitionWithStation({ status: "returned", filling_station: "ASAS FUEL" })).toBe(true);
+    expect(canSubmitRequisitionWithStation({ status: "returned", filling_station: "ASAS Iringa" })).toBe(true);
 
     // Editing is allowed after creation for draft, returned, AND pending_approval
     expect(canEditRequisition("draft")).toBe(true);
@@ -458,18 +463,40 @@ describe("Fuel Requisition <-> Finance & Accounts Integration (P0/P1/P2)", () =>
     expect(canEditRequisition("approved")).toBe(false);
     expect(canEditRequisition("closed")).toBe(false);
 
-    // Custom fuel station save / dedupe / delete round-trip
-    deleteCustomFuelStation("Oryx Energy");
-    const added = saveCustomFuelStation("  Oryx   Energy  ");
-    expect(added).toBe("Oryx Energy");
-    expect(getSavedFuelStations()).toContain("Oryx Energy");
-    for (const def of DEFAULT_FUEL_STATIONS) {
-      expect(getSavedFuelStations()).toContain(def);
-    }
-    // Case-insensitive duplicate returns existing canonical name
-    expect(saveCustomFuelStation("oryx energy")).toBe("Oryx Energy");
-    expect(() => saveCustomFuelStation("   ")).toThrow();
-    deleteCustomFuelStation("Oryx Energy");
+    // 2-step Fuel Company -> Filling Station naming & persistence
+    expect(Array.from(DEFAULT_FUEL_COMPANIES)).toEqual([
+      "ASAS",
+      "OLYMPIC",
+      "LAKE OIL",
+      "TOTAL ENERGY",
+    ]);
+    expect(normalizeLegacyFuelStationName("ASAS FUEL")).toBe("ASAS");
+    expect(normalizeLegacyFuelStationName("ASAS FUEL - Kibaha")).toBe("ASAS Kibaha");
+    expect(normalizeLegacyFuelStationName("OLYMPIC FUEL")).toBe("OLYMPIC");
+    expect(normalizeLegacyFuelStationName("OLYIMPIC FUEL Iringa")).toBe("OLYMPIC Iringa");
+
+    expect(formatFuelStationForCompany("ASAS", "Kibaha")).toBe("ASAS Kibaha");
+    expect(formatFuelStationForCompany("ASAS", "ASAS Iringa")).toBe("ASAS Iringa");
+    expect(parseFuelCompanyAndStation("ASAS Kibaha")).toEqual({
+      company: "ASAS",
+      branch: "Kibaha",
+      fullStation: "ASAS Kibaha",
+    });
+    expect(doesStationBelongToCompany("ASAS Kibaha", "ASAS")).toBe(true);
+    expect(doesStationBelongToCompany("ASAS Iringa", "ASAS")).toBe(true);
+    expect(doesStationBelongToCompany("OLYMPIC Kibaha", "ASAS")).toBe(false);
+    expect(doesStationBelongToCompany("ASAS Iringa", "ASAS Kibaha")).toBe(false);
+
+    deleteCustomFuelStation("ASAS Makambako");
+    const addedBranch = saveCustomFuelStationForCompany("ASAS", "Makambako");
+    expect(addedBranch).toBe("ASAS Makambako");
+    expect(getSavedFuelStationsForCompany("ASAS")).toContain("ASAS Makambako");
+    expect(getSavedFuelStationsForCompany("ASAS")).toContain("ASAS Kibaha");
+    expect(getSavedFuelStationsForCompany("ASAS")).toContain("ASAS Iringa");
+    // Duplicate branch under same company returns canonical name
+    expect(saveCustomFuelStationForCompany("ASAS", "asas makambako")).toBe("ASAS Makambako");
+    expect(() => saveCustomFuelStationForCompany("ASAS", "   ")).toThrow();
+    deleteCustomFuelStation("ASAS Makambako");
 
     // Service-level guard: creating with submitForApproval=true and empty station MUST reject
     await expect(

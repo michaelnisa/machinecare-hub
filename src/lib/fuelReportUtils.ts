@@ -1,4 +1,9 @@
 import { convertToTzs, DEFAULT_USD_TO_TZS_RATE } from "@/services/crossBorderCorridors";
+import {
+  doesStationBelongToCompany,
+  normalizeLegacyFuelStationName,
+  parseFuelCompanyAndStation,
+} from "@/services/customerService";
 
 export type FuelReportPeriod = "weekly" | "monthly" | "yearly" | "custom" | "all";
 
@@ -29,7 +34,17 @@ export interface FuelPeriodRange {
 }
 
 export interface FuelStationSummary {
+  company: string;
   station: string;
+  refills: number;
+  litres: number;
+  costTzs: number;
+  sharePct: number;
+}
+
+export interface FuelCompanySummary {
+  company: string;
+  stationCount: number;
   refills: number;
   litres: number;
   costTzs: number;
@@ -50,6 +65,7 @@ export interface EnrichedFuelTransaction {
   id: string;
   recorded_at: string;
   vehicleLabel: string;
+  company: string;
   station: string;
   odometer: number | null;
   litres: number;
@@ -67,6 +83,7 @@ export interface FuelReportResult {
   totalLitres: number;
   avgCostPerLitreTzs: number;
   refillCount: number;
+  byCompany: FuelCompanySummary[];
   byStation: FuelStationSummary[];
   byVehicle: FuelVehicleSummary[];
   transactions: EnrichedFuelTransaction[];
@@ -196,6 +213,7 @@ export function buildFuelCostReport(
     customStartDate?: string;
     customEndDate?: string;
     machineId?: string;
+    company?: string;
     station?: string;
     usdToTzsRate?: number;
   }
@@ -212,16 +230,23 @@ export function buildFuelCostReport(
   const machineMap = new Map<string, FuelMachineLike>();
   machines.forEach((m) => machineMap.set(m.id, m));
 
-  const stationFilter = (options.station || "all").trim().toLowerCase();
+  const companyFilter = (options.company || "all").trim();
+  const stationFilter = (options.station || "all").trim();
   const machineFilter = options.machineId || "all";
 
   const filtered = (logs || []).filter((l) => {
     const dateKey = String(l.recorded_at || "").slice(0, 10);
     if (!dateKey || dateKey < range.startDate || dateKey > range.endDate) return false;
     if (machineFilter !== "all" && l.machine_id !== machineFilter) return false;
-    if (stationFilter !== "all") {
-      const logStation = String(l.station || "Unassigned Station").trim().toLowerCase();
-      if (logStation !== stationFilter) return false;
+
+    const normalizedStation =
+      normalizeLegacyFuelStationName(l.station) || "Unassigned Station";
+
+    if (companyFilter && companyFilter.toLowerCase() !== "all") {
+      if (!doesStationBelongToCompany(normalizedStation, companyFilter)) return false;
+    }
+    if (stationFilter && stationFilter.toLowerCase() !== "all") {
+      if (!doesStationBelongToCompany(normalizedStation, stationFilter)) return false;
     }
     return true;
   });
@@ -232,7 +257,14 @@ export function buildFuelCostReport(
   let totalCostTzs = 0;
   let totalLitres = 0;
 
-  const stationAgg = new Map<string, { refills: number; litres: number; costTzs: number }>();
+  const companyAgg = new Map<
+    string,
+    { company: string; stations: Set<string>; refills: number; litres: number; costTzs: number }
+  >();
+  const stationAgg = new Map<
+    string,
+    { company: string; station: string; refills: number; litres: number; costTzs: number }
+  >();
   const vehicleAgg = new Map<string, { label: string; plate: string; refills: number; litres: number; costTzs: number }>();
   const transactions: EnrichedFuelTransaction[] = [];
 
@@ -241,7 +273,9 @@ export function buildFuelCostReport(
     const nativeCost = Number(log.fuel_cost || 0);
     const currency = String(log.currency || "TZS").trim().toUpperCase();
     const costTzs = convertToTzs(nativeCost, currency, rate);
-    const station = String(log.station || "").trim() || "Unassigned Station";
+    const parsedStation = parseFuelCompanyAndStation(log.station);
+    const station = parsedStation.fullStation || "Unassigned Station";
+    const company = parsedStation.company || "Unassigned Station";
 
     const m = machineMap.get(log.machine_id);
     const plate = m?.plate_number || log.machines?.plate_number || m?.name || log.machines?.name || "Vehicle";
@@ -251,10 +285,21 @@ export function buildFuelCostReport(
     totalCostTzs += costTzs;
     totalLitres += litres;
 
-    if (!stationAgg.has(station)) {
-      stationAgg.set(station, { refills: 0, litres: 0, costTzs: 0 });
+    const cKey = company.toLowerCase();
+    if (!companyAgg.has(cKey)) {
+      companyAgg.set(cKey, { company, stations: new Set(), refills: 0, litres: 0, costTzs: 0 });
     }
-    const sEntry = stationAgg.get(station)!;
+    const cEntry = companyAgg.get(cKey)!;
+    cEntry.stations.add(station.toLowerCase());
+    cEntry.refills += 1;
+    cEntry.litres += litres;
+    cEntry.costTzs += costTzs;
+
+    const sKey = station.toLowerCase();
+    if (!stationAgg.has(sKey)) {
+      stationAgg.set(sKey, { company, station, refills: 0, litres: 0, costTzs: 0 });
+    }
+    const sEntry = stationAgg.get(sKey)!;
     sEntry.refills += 1;
     sEntry.litres += litres;
     sEntry.costTzs += costTzs;
@@ -272,6 +317,7 @@ export function buildFuelCostReport(
       id: log.id,
       recorded_at: String(log.recorded_at || "").slice(0, 10),
       vehicleLabel,
+      company,
       station,
       odometer: log.odometer != null ? Number(log.odometer) : null,
       litres,
@@ -282,9 +328,21 @@ export function buildFuelCostReport(
     });
   }
 
-  const byStation: FuelStationSummary[] = Array.from(stationAgg.entries())
-    .map(([station, agg]) => ({
-      station,
+  const byCompany: FuelCompanySummary[] = Array.from(companyAgg.values())
+    .map((agg) => ({
+      company: agg.company,
+      stationCount: agg.stations.size,
+      refills: agg.refills,
+      litres: Number(agg.litres.toFixed(2)),
+      costTzs: Math.round(agg.costTzs),
+      sharePct: totalCostTzs > 0 ? Math.round((agg.costTzs / totalCostTzs) * 100) : 0,
+    }))
+    .sort((a, b) => b.costTzs - a.costTzs);
+
+  const byStation: FuelStationSummary[] = Array.from(stationAgg.values())
+    .map((agg) => ({
+      company: agg.company,
+      station: agg.station,
       refills: agg.refills,
       litres: Number(agg.litres.toFixed(2)),
       costTzs: Math.round(agg.costTzs),
@@ -312,6 +370,7 @@ export function buildFuelCostReport(
     totalLitres: Number(totalLitres.toFixed(2)),
     avgCostPerLitreTzs: totalLitres > 0 ? Math.round(totalCostTzs / totalLitres) : 0,
     refillCount: transactions.length,
+    byCompany,
     byStation,
     byVehicle,
     transactions,

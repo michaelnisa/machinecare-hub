@@ -86,8 +86,8 @@ describe("Cross-Border Transit Corridors, Driver Posho, Clients & Fuel Stations"
     expect(logistixClients).toContain("OLYMPIC FUEL");
 
     expect(Array.from(DEFAULT_FUEL_STATIONS)).toEqual([
-      "ASAS FUEL",
-      "OLYMPIC FUEL",
+      "ASAS",
+      "OLYMPIC",
       "LAKE OIL",
       "TOTAL ENERGY",
     ]);

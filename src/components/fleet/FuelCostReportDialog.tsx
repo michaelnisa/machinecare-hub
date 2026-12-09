@@ -16,7 +16,12 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { formatDate, formatMoney, formatNumber } from "@/lib/format";
-import { DEFAULT_FUEL_STATIONS } from "@/services/customerService";
+import {
+  getSavedFuelCompanies,
+  getSavedFuelStationsForCompany,
+  parseFuelCompanyAndStation,
+  doesStationBelongToCompany,
+} from "@/services/customerService";
 import {
   buildFuelCostReport,
   type FuelLogLike,
@@ -61,7 +66,13 @@ export function FuelCostReportDialog({
   const [customStartDate, setCustomStartDate] = useState<string>(firstOfMonthIso);
   const [customEndDate, setCustomEndDate] = useState<string>(todayIso);
   const [machineFilter, setMachineFilter] = useState<string>("all");
-  const [stationFilter, setStationFilter] = useState<string>(defaultStation);
+  const initialParsed = parseFuelCompanyAndStation(defaultStation === "all" ? "" : defaultStation);
+  const [companyFilter, setCompanyFilter] = useState<string>(
+    defaultStation === "all" ? "all" : initialParsed.company || "all"
+  );
+  const [stationFilter, setStationFilter] = useState<string>(
+    defaultStation === "all" ? "all" : initialParsed.branch ? initialParsed.fullStation : "all"
+  );
   const [exportingPdf, setExportingPdf] = useState(false);
 
   const availableYears = useMemo(() => {
@@ -77,21 +88,40 @@ export function FuelCostReportDialog({
     return Array.from(years).sort((a, b) => b.localeCompare(a));
   }, [logs, currentYearStr, today]);
 
-  const availableStations = useMemo(() => {
+  // Distinct Fuel Companies (ASAS, OLYMPIC, LAKE OIL, TOTAL ENERGY + any custom/recorded companies)
+  const availableCompanies = useMemo(() => {
     const map = new Map<string, string>();
-    const addStation = (raw?: string | null) => {
-      const s = String(raw || "").trim();
-      if (!s) return;
-      const key = s.toLowerCase();
-      if (!map.has(key)) map.set(key, s);
+    const addCompany = (raw?: string | null) => {
+      const parsed = parseFuelCompanyAndStation(raw);
+      const comp = parsed.company;
+      if (!comp) return;
+      const key = comp.toLowerCase();
+      if (!map.has(key)) map.set(key, comp);
     };
-    DEFAULT_FUEL_STATIONS.forEach(addStation);
-    extraStations.forEach(addStation);
-    logs.forEach((l) => addStation(l.station));
+    getSavedFuelCompanies().forEach(addCompany);
+    extraStations.forEach(addCompany);
+    logs.forEach((l) => addCompany(l.station));
     return Array.from(map.values());
   }, [logs, extraStations]);
 
-  // Refill counts per fuel company for the active period & vehicle (for 1-click company chips)
+  // Specific Filling Stations belonging to the active Fuel Company (e.g. ASAS Kibaha, ASAS Iringa)
+  const availableBranchesForCompany = useMemo(() => {
+    if (companyFilter === "all") return [];
+    const map = new Map<string, string>();
+    const addBranch = (raw?: string | null) => {
+      const parsed = parseFuelCompanyAndStation(raw, availableCompanies);
+      if (!parsed.fullStation) return;
+      if (!doesStationBelongToCompany(parsed.fullStation, companyFilter, availableCompanies)) return;
+      const key = parsed.fullStation.toLowerCase();
+      if (!map.has(key)) map.set(key, parsed.fullStation);
+    };
+    getSavedFuelStationsForCompany(companyFilter).forEach(addBranch);
+    extraStations.forEach(addBranch);
+    logs.forEach((l) => addBranch(l.station));
+    return Array.from(map.values());
+  }, [companyFilter, logs, extraStations, availableCompanies]);
+
+  // Refill counts per Fuel Company for the active period & vehicle (for 1-click company chips)
   const periodCompanySummary = useMemo(
     () =>
       buildFuelCostReport(logs, machines, {
@@ -102,8 +132,9 @@ export function FuelCostReportDialog({
         customStartDate,
         customEndDate,
         machineId: machineFilter,
+        company: "all",
         station: "all",
-      }).byStation,
+      }).byCompany,
     [logs, machines, period, weekDate, monthValue, yearValue, customStartDate, customEndDate, machineFilter]
   );
 
@@ -117,18 +148,26 @@ export function FuelCostReportDialog({
         customStartDate,
         customEndDate,
         machineId: machineFilter,
+        company: companyFilter,
         station: stationFilter,
       }),
-    [logs, machines, period, weekDate, monthValue, yearValue, customStartDate, customEndDate, machineFilter, stationFilter]
+    [logs, machines, period, weekDate, monthValue, yearValue, customStartDate, customEndDate, machineFilter, companyFilter, stationFilter]
   );
 
+  const activeScopeLabel = useMemo(() => {
+    if (stationFilter !== "all") return stationFilter;
+    if (companyFilter !== "all") return `${companyFilter} (All Stations)`;
+    return "All Fuel Companies & Stations";
+  }, [companyFilter, stationFilter]);
+
   const companyFileSlug = useMemo(() => {
-    if (stationFilter === "all") return "All_Companies";
-    return stationFilter
+    const raw = stationFilter !== "all" ? stationFilter : companyFilter;
+    if (raw === "all") return "All_Companies";
+    return raw
       .trim()
       .replace(/[^a-zA-Z0-9]+/g, "_")
-      .replace(/^_+|_+$/g, "") || "Station";
-  }, [stationFilter]);
+      .replace(/^_+|_+$/g, "") || "Company";
+  }, [companyFilter, stationFilter]);
 
   const selectedVehicleLabel = useMemo(() => {
     if (machineFilter === "all") return "All Fleet Vehicles";
@@ -155,11 +194,15 @@ export function FuelCostReportDialog({
     fileName: `Fuel_Report_${companyFileSlug}_${report.range.fileSlug}.pdf`,
     orientation: "landscape",
     organisationName,
-    title: `FUEL CONSUMPTION & COST REGISTER — ${report.range.label}`,
-    subtitle: `${stationFilter === "all" ? "All Fuel Stations" : `Station: ${stationFilter}`} · ${report.refillCount} fuel refill transaction(s) with repeating headers across pages.`,
+    title:
+      companyFilter !== "all"
+        ? `FUEL COMPANY STATEMENT — ${companyFilter.toUpperCase()} (${report.range.label})`
+        : `FUEL CONSUMPTION & COST REGISTER — ${report.range.label}`,
+    subtitle: `Scope: ${activeScopeLabel} · ${report.refillCount} fuel refill transaction(s) across ${report.byStation.length} filling station(s) with repeating headers.`,
     metaLines: [
       { label: "Period", value: report.range.label },
-      { label: "Station Filter", value: stationFilter === "all" ? "All Stations" : stationFilter },
+      { label: "Fuel Company", value: companyFilter === "all" ? "All Companies" : companyFilter },
+      { label: "Filling Station", value: stationFilter === "all" ? "All Stations" : stationFilter },
       { label: "Refills", value: String(report.refillCount) },
     ],
     kpis: [
@@ -177,33 +220,35 @@ export function FuelCostReportDialog({
       },
       {
         label: "Average Price / Litre",
-        value: formatMoney(report.avgCostPerLitre),
-        sublabel: `${report.byStation.length} station(s)`,
+        value: formatMoney(report.avgCostPerLitreTzs),
+        sublabel: `${report.byStation.length} filling station(s)`,
         tone: "emerald",
       },
       {
         label: "Active Fleet Covered",
         value: `${report.byVehicle.length} truck(s)`,
-        sublabel: report.byStation[0] ? `Top: ${report.byStation[0].station}` : "—",
+        sublabel: report.byStation[0] ? `Top Station: ${report.byStation[0].station}` : "—",
         tone: "default",
       },
     ],
     columns: [
       { key: "idx", label: "#", weight: 0.45, align: "center" },
-      { key: "date", label: "Date", weight: 1.0 },
-      { key: "vehicle", label: "Vehicle", weight: 1.5, bold: true },
-      { key: "station", label: "Fuel Station", weight: 1.35 },
-      { key: "odometer", label: "Odometer (km)", weight: 1.05, align: "right" },
-      { key: "litres", label: "Litres (L)", weight: 0.95, align: "right", bold: true },
-      { key: "native", label: "Original Cost", weight: 1.15, align: "right" },
-      { key: "cost_tzs", label: "Cost (TZS)", weight: 1.25, align: "right", bold: true },
-      { key: "notes", label: "Order / Receipt / Trip Notes", weight: 2.3 },
+      { key: "date", label: "Date", weight: 0.95 },
+      { key: "vehicle", label: "Vehicle", weight: 1.45, bold: true },
+      { key: "company", label: "Fuel Company", weight: 1.0 },
+      { key: "station", label: "Filling Station", weight: 1.45, bold: true },
+      { key: "odometer", label: "Odometer (km)", weight: 1.0, align: "right" },
+      { key: "litres", label: "Litres (L)", weight: 0.9, align: "right", bold: true },
+      { key: "native", label: "Original Cost", weight: 1.1, align: "right" },
+      { key: "cost_tzs", label: "Cost (TZS)", weight: 1.2, align: "right", bold: true },
+      { key: "notes", label: "Order / Receipt / Trip Notes", weight: 2.0 },
     ],
     rows: report.transactions.map((tx, idx) => ({
       cells: {
         idx: idx + 1,
         date: formatDate(tx.recorded_at),
         vehicle: tx.vehicleLabel,
+        company: tx.company,
         station: tx.station,
         odometer: tx.odometer != null ? `${formatNumber(tx.odometer)} km` : "-",
         litres: `${formatNumber(tx.litres)} L`,
@@ -214,6 +259,7 @@ export function FuelCostReportDialog({
     })),
     totalsRow: {
       vehicle: `GRAND TOTAL (${report.refillCount} refills)`,
+      station: `${report.byStation.length} station(s)`,
       litres: `${formatNumber(report.totalLitres)} L`,
       cost_tzs: formatMoney(report.totalCostTzs),
       notes: `Approx. $${report.totalCostUsdEquiv.toLocaleString()} USD`,
@@ -223,7 +269,7 @@ export function FuelCostReportDialog({
       "Reviewed By (Finance)",
       "Approved By (General Manager)",
     ],
-    footerNote: `${organisationName} · Fuel Cost Report (${report.range.label})`,
+    footerNote: `${organisationName} · Fuel Report (${activeScopeLabel} · ${report.range.label})`,
   });
 
   const handleDownloadPdf = async () => {
@@ -259,7 +305,8 @@ export function FuelCostReportDialog({
     const headers = [
       "Date",
       "Vehicle",
-      "Fuel Company / Station",
+      "Fuel Company",
+      "Filling Station",
       "Odometer (km)",
       "Litres (L)",
       "Original Amount",
@@ -270,6 +317,7 @@ export function FuelCostReportDialog({
     const rows = report.transactions.map((t) => [
       t.recorded_at,
       `"${t.vehicleLabel.replace(/"/g, '""')}"`,
+      `"${t.company.replace(/"/g, '""')}"`,
       `"${t.station.replace(/"/g, '""')}"`,
       t.odometer ?? "",
       t.litres,
@@ -299,7 +347,7 @@ export function FuelCostReportDialog({
                 Fuel Report by Filling Company / Station
               </DialogTitle>
               <DialogDescription className="text-xs">
-                Filter fleet fuel refills by filling company (e.g. ASAS Fuel, Lake Oil, Olympic, Total Energy), vehicle, and period — download as PDF or CSV.
+                Filter fleet fuel refills by Fuel Company (e.g. ASAS, OLYMPIC, LAKE OIL, TOTAL ENERGY) — every report includes exact Filling Station branch names (e.g. ASAS Kibaha, ASAS Iringa).
               </DialogDescription>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -450,20 +498,60 @@ export function FuelCostReportDialog({
 
             <div className="space-y-1">
               <Label className="text-[11px] font-semibold flex items-center gap-1">
-                <Building2 className="h-3 w-3 text-primary" /> Fuel Company / Station
+                <Building2 className="h-3 w-3 text-primary" /> Fuel Company
               </Label>
               <select
-                value={stationFilter}
-                onChange={(e) => setStationFilter(e.target.value)}
+                value={companyFilter}
+                onChange={(e) => {
+                  setCompanyFilter(e.target.value);
+                  setStationFilter("all");
+                }}
                 className="h-8 w-full rounded-md border border-input bg-background px-2.5 text-xs font-medium"
               >
-                <option value="all">All Fuel Companies / Stations</option>
-                {availableStations.map((st) => (
-                  <option key={st} value={st}>{st}</option>
+                <option value="all">All Fuel Companies</option>
+                {availableCompanies.map((comp) => (
+                  <option key={comp} value={comp}>{comp}</option>
                 ))}
               </select>
             </div>
           </div>
+
+          {/* Optional Step 2 Branch Sub-Filter when a specific Fuel Company is chosen */}
+          {companyFilter !== "all" && availableBranchesForCompany.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-border/60">
+              <span className="text-[10.5px] font-semibold text-muted-foreground uppercase tracking-wider mr-1">
+                {companyFilter} Stations:
+              </span>
+              <button
+                type="button"
+                onClick={() => setStationFilter("all")}
+                className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold border transition-colors cursor-pointer ${
+                  stationFilter === "all"
+                    ? "bg-emerald-600 text-white border-emerald-600"
+                    : "bg-background text-foreground border-border hover:border-primary/40"
+                }`}
+              >
+                All {companyFilter} Stations ({availableBranchesForCompany.length})
+              </button>
+              {availableBranchesForCompany.map((st) => {
+                const isSelected = stationFilter.toLowerCase() === st.toLowerCase();
+                return (
+                  <button
+                    key={st}
+                    type="button"
+                    onClick={() => setStationFilter(st)}
+                    className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold border transition-colors cursor-pointer ${
+                      isSelected
+                        ? "bg-emerald-600 text-white border-emerald-600"
+                        : "bg-background text-foreground border-border hover:border-primary/40"
+                    }`}
+                  >
+                    {st}
+                  </button>
+                );
+              })}
+            </div>
+          )}
 
           {/* 1-Click Fuel Company Quick-Select Pills */}
           <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-border/60">
@@ -472,25 +560,31 @@ export function FuelCostReportDialog({
             </span>
             <button
               type="button"
-              onClick={() => setStationFilter("all")}
+              onClick={() => {
+                setCompanyFilter("all");
+                setStationFilter("all");
+              }}
               className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-colors cursor-pointer ${
-                stationFilter === "all"
+                companyFilter === "all"
                   ? "bg-primary text-primary-foreground border-primary"
                   : "bg-background text-foreground border-border hover:border-primary/40"
               }`}
             >
               All Companies ({periodCompanySummary.reduce((s, x) => s + x.refills, 0)})
             </button>
-            {availableStations.map((st) => {
+            {availableCompanies.map((comp) => {
               const matched = periodCompanySummary.find(
-                (x) => x.station.toLowerCase() === st.toLowerCase()
+                (x) => x.company.toLowerCase() === comp.toLowerCase()
               );
-              const isSelected = stationFilter.toLowerCase() === st.toLowerCase();
+              const isSelected = companyFilter.toLowerCase() === comp.toLowerCase();
               return (
                 <button
-                  key={st}
+                  key={comp}
                   type="button"
-                  onClick={() => setStationFilter(st)}
+                  onClick={() => {
+                    setCompanyFilter(comp);
+                    setStationFilter("all");
+                  }}
                   className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-colors cursor-pointer ${
                     isSelected
                       ? "bg-amber-600 text-white border-amber-600"
@@ -499,7 +593,7 @@ export function FuelCostReportDialog({
                       : "bg-muted/40 text-muted-foreground border-border/60 hover:text-foreground"
                   }`}
                 >
-                  {st} {matched ? `(${matched.refills})` : "(0)"}
+                  {comp} {matched ? `(${matched.refills})` : "(0)"}
                 </button>
               );
             })}
@@ -518,13 +612,13 @@ export function FuelCostReportDialog({
                 {organisationName}
               </h2>
               <p className="text-xs font-semibold uppercase tracking-wider text-amber-700 mt-0.5">
-                {stationFilter !== "all"
-                  ? `FUEL SUPPLIER / STATION STATEMENT — ${stationFilter.toUpperCase()}`
+                {companyFilter !== "all"
+                  ? `FUEL COMPANY STATEMENT — ${companyFilter.toUpperCase()}${stationFilter !== "all" ? ` (${stationFilter.toUpperCase()})` : " (ALL STATIONS)"}`
                   : `${period === "all" ? "COMPLETE" : period.toUpperCase()} FUEL COST & FILLING COMPANY REPORT`}
               </p>
               <p className="text-[11px] text-slate-600 mt-1">
-                Vehicle Scope: <strong>{selectedVehicleLabel}</strong> · Fuel Company:{" "}
-                <strong>{stationFilter === "all" ? "All Fuel Companies / Stations" : stationFilter}</strong>
+                Vehicle Scope: <strong>{selectedVehicleLabel}</strong> · Fuel Company / Station:{" "}
+                <strong>{activeScopeLabel}</strong>
               </p>
             </div>
             <div className="text-right">

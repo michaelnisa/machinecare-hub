@@ -1,6 +1,7 @@
 import { supabase } from "@/integrations/supabase/client";
 import { convertToTzs, DEFAULT_USD_TO_TZS_RATE } from "@/services/crossBorderCorridors";
 import { parseCargoMeta } from "@/lib/fleet-metadata";
+import { normalizeLegacyFuelStationName } from "@/services/customerService";
 
 export type FuelRequisitionStatus =
   | "draft"
@@ -80,9 +81,7 @@ export function isStationCreditFuelPayment(mode?: string | null): boolean {
 }
 
 export function normalizeStationName(station?: string | null): string {
-  return String(station || "")
-    .replace(/\s+/g, " ")
-    .trim();
+  return normalizeLegacyFuelStationName(station);
 }
 
 export function hasValidFillingStation(station?: string | null): boolean {

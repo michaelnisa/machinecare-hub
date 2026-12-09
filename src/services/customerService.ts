@@ -15,21 +15,275 @@ import { pushOrgSharedStoreKey } from "@/services/orgCloudSyncService";
  * - OLYMPIC FUEL
  */
 
-export const DEFAULT_FUEL_STATIONS = [
-  "ASAS FUEL",
-  "OLYMPIC FUEL",
+export const DEFAULT_FUEL_COMPANIES = [
+  "ASAS",
+  "OLYMPIC",
   "LAKE OIL",
   "TOTAL ENERGY",
 ] as const;
 
-export type DefaultFuelStation = (typeof DEFAULT_FUEL_STATIONS)[number];
+export const DEFAULT_FUEL_STATIONS = DEFAULT_FUEL_COMPANIES;
 
+export type DefaultFuelCompany = (typeof DEFAULT_FUEL_COMPANIES)[number];
+export type DefaultFuelStation = DefaultFuelCompany;
+
+export const DEFAULT_FUEL_COMPANY_BRANCHES: Record<string, readonly string[]> = {
+  ASAS: [
+    "ASAS Kibaha",
+    "ASAS Iringa",
+    "ASAS Dar es Salaam",
+    "ASAS Morogoro",
+    "ASAS Mbeya",
+    "ASAS Tunduma",
+  ],
+  OLYMPIC: [
+    "OLYMPIC Kibaha",
+    "OLYMPIC Iringa",
+    "OLYMPIC Dar es Salaam",
+    "OLYMPIC Morogoro",
+    "OLYMPIC Mbeya",
+    "OLYMPIC Tunduma",
+  ],
+  "LAKE OIL": [
+    "LAKE OIL Kibaha",
+    "LAKE OIL Dar es Salaam",
+    "LAKE OIL Morogoro",
+    "LAKE OIL Iringa",
+    "LAKE OIL Mbeya",
+  ],
+  "TOTAL ENERGY": [
+    "TOTAL ENERGY Kibaha",
+    "TOTAL ENERGY Dar es Salaam",
+    "TOTAL ENERGY Morogoro",
+    "TOTAL ENERGY Iringa",
+    "TOTAL ENERGY Mbeya",
+  ],
+};
+
+const CUSTOM_FUEL_COMPANIES_KEY = "mc_custom_fuel_companies_v1";
 const CUSTOM_FUEL_STATIONS_KEY = "mc_custom_fuel_stations_v1";
 
 function normalizeFuelStationLabel(name: string): string {
   return String(name || "")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+function isPlaceholderFuelName(name: string): boolean {
+  const lowered = normalizeFuelStationLabel(name).toLowerCase();
+  return (
+    !lowered ||
+    lowered === "-" ||
+    lowered === "--" ||
+    lowered === "—" ||
+    lowered === "n/a" ||
+    lowered === "none" ||
+    lowered === "filling station" ||
+    lowered === "select fuel station" ||
+    lowered === "select fuel company"
+  );
+}
+
+/**
+ * Normalizes legacy Logistixware / fleet fuel station names so:
+ *  - "ASAS FUEL" -> "ASAS", "ASAS FUEL Kibaha" / "ASAS FUEL - Kibaha" -> "ASAS Kibaha"
+ *  - "OLYMPIC FUEL" / "OLYIMPIC FUEL" / "OLYIMPIC" -> "OLYMPIC",
+ *    "OLYMPIC FUEL Iringa" / "OLYIMPIC Iringa" -> "OLYMPIC Iringa"
+ */
+export function normalizeLegacyFuelStationName(raw?: string | null): string {
+  let cleaned = normalizeFuelStationLabel(raw || "");
+  if (!cleaned) return "";
+
+  if (/^asas\s+fuel$/i.test(cleaned)) {
+    return "ASAS";
+  }
+  if (/^asas\s+fuel[\s\-–/:]+(.+)$/i.test(cleaned)) {
+    cleaned = cleaned.replace(/^asas\s+fuel[\s\-–/:]+/i, "ASAS ");
+  } else if (/^asas\s*[-–/:]+\s*(.+)$/i.test(cleaned)) {
+    cleaned = cleaned.replace(/^asas\s*[-–/:]+\s*/i, "ASAS ");
+  } else if (/^asas$/i.test(cleaned)) {
+    return "ASAS";
+  }
+
+  if (/^olyi?mpic\s+fuel$/i.test(cleaned) || /^olyi?mpic$/i.test(cleaned)) {
+    return "OLYMPIC";
+  }
+  if (/^olyi?mpic\s+fuel[\s\-–/:]+(.+)$/i.test(cleaned)) {
+    cleaned = cleaned.replace(/^olyi?mpic\s+fuel[\s\-–/:]+/i, "OLYMPIC ");
+  } else if (/^olyi?mpic[\s\-–/:]+(.+)$/i.test(cleaned)) {
+    cleaned = cleaned.replace(/^olyi?mpic[\s\-–/:]+/i, "OLYMPIC ");
+  }
+
+  return normalizeFuelStationLabel(cleaned);
+}
+
+/**
+ * Retrieves custom fuel companies added by the organization from localStorage.
+ */
+export function getCustomFuelCompanies(): string[] {
+  try {
+    if (typeof localStorage === "undefined") return [];
+    const raw = localStorage.getItem(CUSTOM_FUEL_COMPANIES_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const seen = new Set<string>();
+    const list: string[] = [];
+    for (const item of parsed) {
+      const clean = normalizeLegacyFuelStationName(typeof item === "string" ? item : "");
+      const key = clean.toLowerCase();
+      if (!clean || isPlaceholderFuelName(clean) || seen.has(key)) continue;
+      seen.add(key);
+      list.push(clean);
+    }
+    return list;
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Returns all selectable fuel companies (ASAS, OLYMPIC, LAKE OIL, TOTAL ENERGY + org custom companies).
+ */
+export function getSavedFuelCompanies(): string[] {
+  const seen = new Set<string>();
+  const combined: string[] = [];
+  for (const name of [...DEFAULT_FUEL_COMPANIES, ...getCustomFuelCompanies()]) {
+    const clean = normalizeLegacyFuelStationName(name);
+    const key = clean.toLowerCase();
+    if (!clean || seen.has(key)) continue;
+    seen.add(key);
+    combined.push(clean);
+  }
+  return combined;
+}
+
+/**
+ * Adds and persists a custom fuel company for the organization (localStorage + org_shared_store).
+ */
+export function saveCustomFuelCompany(name: string): string {
+  const clean = normalizeLegacyFuelStationName(name);
+  if (isPlaceholderFuelName(clean)) {
+    throw new Error("Please enter a valid Fuel Company name.");
+  }
+
+  const existing = getSavedFuelCompanies().find(
+    (c) => c.toLowerCase() === clean.toLowerCase()
+  );
+  if (existing) return existing;
+
+  const nextCustom = [...getCustomFuelCompanies(), clean];
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(CUSTOM_FUEL_COMPANIES_KEY, JSON.stringify(nextCustom));
+    }
+    pushOrgSharedStoreKey(null, "custom_fuel_companies", nextCustom);
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("mc_fuel_stations_updated", { detail: clean }));
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return clean;
+}
+
+/**
+ * Formats a filling station branch under a selected Fuel Company without duplicating the company prefix.
+ * Example: formatFuelStationForCompany("ASAS", "Kibaha") -> "ASAS Kibaha"
+ *          formatFuelStationForCompany("ASAS", "ASAS Iringa") -> "ASAS Iringa"
+ */
+export function formatFuelStationForCompany(company: string, branchOrStation: string): string {
+  const cleanCompany = normalizeLegacyFuelStationName(company);
+  let cleanBranch = normalizeLegacyFuelStationName(branchOrStation);
+  if (!cleanCompany) return cleanBranch;
+  if (!cleanBranch) return cleanCompany;
+
+  const compLower = cleanCompany.toLowerCase();
+  const branchLower = cleanBranch.toLowerCase();
+  if (branchLower === compLower) return cleanCompany;
+
+  if (branchLower.startsWith(compLower)) {
+    const rest = cleanBranch.slice(cleanCompany.length);
+    if (/^[\s\-–/:]+/.test(rest)) {
+      cleanBranch = rest.replace(/^[\s\-–/:]+/, "").trim();
+    }
+  }
+
+  return cleanBranch ? `${cleanCompany} ${cleanBranch}` : cleanCompany;
+}
+
+/**
+ * Extracts Fuel Company + Branch + canonical Full Station name from any stored filling station string.
+ */
+export function parseFuelCompanyAndStation(
+  rawStation?: string | null,
+  extraKnownCompanies?: readonly string[]
+): { company: string; branch: string; fullStation: string } {
+  const clean = normalizeLegacyFuelStationName(rawStation);
+  if (!clean) {
+    return { company: "", branch: "", fullStation: "" };
+  }
+
+  const companies = new Map<string, string>();
+  for (const c of [...getSavedFuelCompanies(), ...(extraKnownCompanies || [])]) {
+    const nc = normalizeLegacyFuelStationName(c);
+    if (nc && !companies.has(nc.toLowerCase())) {
+      companies.set(nc.toLowerCase(), nc);
+    }
+  }
+
+  // Match longest company name first so "TOTAL ENERGY" matches before any shorter prefix
+  const sortedCompanies = Array.from(companies.values()).sort((a, b) => b.length - a.length);
+  const cleanLower = clean.toLowerCase();
+
+  for (const comp of sortedCompanies) {
+    const compLower = comp.toLowerCase();
+    if (cleanLower === compLower) {
+      return { company: comp, branch: "", fullStation: comp };
+    }
+    if (cleanLower.startsWith(compLower)) {
+      const rest = clean.slice(comp.length);
+      if (/^[\s\-–/:]+/.test(rest)) {
+        const branch = rest.replace(/^[\s\-–/:]+/, "").trim();
+        return {
+          company: comp,
+          branch,
+          fullStation: branch ? `${comp} ${branch}` : comp,
+        };
+      }
+    }
+  }
+
+  return { company: clean, branch: "", fullStation: clean };
+}
+
+/**
+ * Checks whether a fuel log / requisition station belongs to a selected Fuel Company or exact station filter.
+ * Picking company "ASAS" matches "ASAS", "ASAS FUEL", "ASAS Kibaha", "ASAS Iringa", etc.
+ * Picking specific station "ASAS Kibaha" matches only "ASAS Kibaha".
+ */
+export function doesStationBelongToCompany(
+  station?: string | null,
+  companyOrStationFilter?: string | null,
+  extraKnownCompanies?: readonly string[]
+): boolean {
+  const rawFilter = normalizeFuelStationLabel(companyOrStationFilter || "");
+  if (!rawFilter || rawFilter.toLowerCase() === "all") return true;
+
+  const stParsed = parseFuelCompanyAndStation(station, extraKnownCompanies);
+  const fltParsed = parseFuelCompanyAndStation(rawFilter, extraKnownCompanies);
+  if (!stParsed.fullStation) return false;
+
+  if (stParsed.fullStation.toLowerCase() === fltParsed.fullStation.toLowerCase()) {
+    return true;
+  }
+
+  // If filter specifies a Fuel Company (no specific branch), match ALL branches under that company!
+  if (!fltParsed.branch) {
+    return stParsed.company.toLowerCase() === fltParsed.company.toLowerCase();
+  }
+
+  return false;
 }
 
 /**
@@ -45,9 +299,9 @@ export function getCustomFuelStations(): string[] {
     const seen = new Set<string>();
     const list: string[] = [];
     for (const item of parsed) {
-      const clean = normalizeFuelStationLabel(typeof item === "string" ? item : "");
+      const clean = normalizeLegacyFuelStationName(typeof item === "string" ? item : "");
       const key = clean.toLowerCase();
-      if (!clean || seen.has(key)) continue;
+      if (!clean || isPlaceholderFuelName(clean) || seen.has(key)) continue;
       seen.add(key);
       list.push(clean);
     }
@@ -58,6 +312,67 @@ export function getCustomFuelStations(): string[] {
 }
 
 /**
+ * Returns all selectable fuel stations/branches belonging to a specific Fuel Company
+ * (default branches for that company + org-saved custom stations under that company).
+ */
+export function getSavedFuelStationsForCompany(company: string): string[] {
+  const cleanCompany = normalizeLegacyFuelStationName(company);
+  if (!cleanCompany) return [];
+  const compKey = cleanCompany.toLowerCase();
+
+  const seen = new Set<string>();
+  const results: string[] = [];
+
+  const pushUnique = (val: string) => {
+    const normalized = formatFuelStationForCompany(cleanCompany, val);
+    const key = normalized.toLowerCase();
+    if (!normalized || seen.has(key)) return;
+    seen.add(key);
+    results.push(normalized);
+  };
+
+  // Default branches for this company
+  for (const [defComp, branches] of Object.entries(DEFAULT_FUEL_COMPANY_BRANCHES)) {
+    if (defComp.toLowerCase() === compKey) {
+      branches.forEach(pushUnique);
+    }
+  }
+
+  // Custom org stations that belong to this company
+  for (const st of getCustomFuelStations()) {
+    const parsed = parseFuelCompanyAndStation(st, [cleanCompany]);
+    if (parsed.company.toLowerCase() === compKey && parsed.branch) {
+      pushUnique(parsed.fullStation);
+    }
+  }
+
+  return results;
+}
+
+/**
+ * Adds and persists a specific Filling Station branch under a selected Fuel Company
+ * (e.g. company="ASAS", branch="Kibaha" -> saves & returns "ASAS Kibaha").
+ */
+export function saveCustomFuelStationForCompany(company: string, branchName: string): string {
+  const cleanCompany = normalizeLegacyFuelStationName(company);
+  if (isPlaceholderFuelName(cleanCompany)) {
+    throw new Error("Please select a Fuel Company first.");
+  }
+  const cleanBranchInput = normalizeFuelStationLabel(branchName);
+  if (isPlaceholderFuelName(cleanBranchInput)) {
+    throw new Error(`Please enter a ${cleanCompany} Filling Station / branch name (e.g. Kibaha or Iringa).`);
+  }
+
+  // Ensure company itself is saved if it was custom
+  if (!getSavedFuelCompanies().some((c) => c.toLowerCase() === cleanCompany.toLowerCase())) {
+    saveCustomFuelCompany(cleanCompany);
+  }
+
+  const formatted = formatFuelStationForCompany(cleanCompany, cleanBranchInput);
+  return saveCustomFuelStation(formatted);
+}
+
+/**
  * Returns all selectable fuel stations (defaults + org-saved custom stations),
  * deduplicated case-insensitively.
  */
@@ -65,7 +380,7 @@ export function getSavedFuelStations(): string[] {
   const seen = new Set<string>();
   const combined: string[] = [];
   for (const name of [...DEFAULT_FUEL_STATIONS, ...getCustomFuelStations()]) {
-    const clean = normalizeFuelStationLabel(name);
+    const clean = normalizeLegacyFuelStationName(name);
     const key = clean.toLowerCase();
     if (!clean || seen.has(key)) continue;
     seen.add(key);
@@ -79,23 +394,13 @@ export function getSavedFuelStations(): string[] {
  * Returns the canonical station name, or throws if the input is blank/placeholder.
  */
 export function saveCustomFuelStation(name: string): string {
-  const clean = normalizeFuelStationLabel(name);
-  const lowered = clean.toLowerCase();
-  if (
-    !clean ||
-    lowered === "-" ||
-    lowered === "--" ||
-    lowered === "—" ||
-    lowered === "n/a" ||
-    lowered === "none" ||
-    lowered === "filling station" ||
-    lowered === "select fuel station"
-  ) {
+  const clean = normalizeLegacyFuelStationName(name);
+  if (isPlaceholderFuelName(clean)) {
     throw new Error("Please enter a valid Fuel Station name.");
   }
 
   // If already in defaults or custom list (case-insensitive), return canonical existing name
-  const existing = getSavedFuelStations().find((s) => s.toLowerCase() === lowered);
+  const existing = getSavedFuelStations().find((s) => s.toLowerCase() === clean.toLowerCase());
   if (existing) {
     return existing;
   }
@@ -120,7 +425,7 @@ export function saveCustomFuelStation(name: string): string {
  * Removes a user-added custom fuel station by name.
  */
 export function deleteCustomFuelStation(name: string): void {
-  const target = normalizeFuelStationLabel(name).toLowerCase();
+  const target = normalizeLegacyFuelStationName(name).toLowerCase();
   if (!target) return;
   const nextCustom = getCustomFuelStations().filter((s) => s.toLowerCase() !== target);
   try {
