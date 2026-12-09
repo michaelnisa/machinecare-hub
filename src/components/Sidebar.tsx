@@ -644,34 +644,80 @@ export function Sidebar() {
   const dept = (profile?.department || (user?.user_metadata?.department as string) || "").toLowerCase().trim();
   const isFleetMode = isFleet || organisation?.industry_profile === "fleet_logistics";
   const isEnterpriseOrg = isEnterpriseFleet(organisation);
-  const [fuelBadgeCounts, setFuelBadgeCounts] = useState<{ pendingApproval: number; pendingAllocation: number }>({
+  const [fuelBadgeCounts, setFuelBadgeCounts] = useState<{
+    pendingApproval: number;
+    pendingAllocation: number;
+    pendingBudgetBatches: number;
+    pendingDriverMoney: number;
+  }>({
     pendingApproval: 0,
     pendingAllocation: 0,
+    pendingBudgetBatches: 0,
+    pendingDriverMoney: 0,
   });
 
   useEffect(() => {
     const activeOrgId = organisation?.id || profile?.organisation_id || "";
-    if (!activeOrgId || !isEnterpriseOrg) {
-      setFuelBadgeCounts({ pendingApproval: 0, pendingAllocation: 0 });
+    if (!activeOrgId) {
+      setFuelBadgeCounts({
+        pendingApproval: 0,
+        pendingAllocation: 0,
+        pendingBudgetBatches: 0,
+        pendingDriverMoney: 0,
+      });
       return;
     }
 
     let cancelled = false;
     const fetchCounts = async () => {
       try {
-        const { data } = await (supabase as any)
-          .from("fuel_requisitions")
-          .select("status")
-          .eq("organisation_id", activeOrgId)
-          .in("status", ["pending_approval", "pending_allocation"]);
-        if (cancelled || !Array.isArray(data)) return;
+        const [fuelRes, budgetRes, driverMoneyRes] = await Promise.all([
+          isEnterpriseOrg
+            ? (supabase as any)
+                .from("fuel_requisitions")
+                .select("status")
+                .eq("organisation_id", activeOrgId)
+                .in("status", ["pending_approval", "pending_allocation"])
+            : Promise.resolve({ data: [] }),
+          (supabase as any)
+            .from("finance_daily_budget_entries")
+            .select("budget_date")
+            .eq("organisation_id", activeOrgId)
+            .eq("approval_status", "pending_approval"),
+          (supabase as any)
+            .from("driver_money_requests")
+            .select("id")
+            .eq("organisation_id", activeOrgId)
+            .eq("status", "pending")
+            .then((r: any) => r, () => ({ data: [] })),
+        ]);
+        if (cancelled) return;
+
         let pendingApproval = 0;
         let pendingAllocation = 0;
-        data.forEach((row: any) => {
-          if (row.status === "pending_approval") pendingApproval++;
-          else if (row.status === "pending_allocation") pendingAllocation++;
+        if (Array.isArray(fuelRes?.data)) {
+          fuelRes.data.forEach((row: any) => {
+            if (row.status === "pending_approval") pendingApproval++;
+            else if (row.status === "pending_allocation") pendingAllocation++;
+          });
+        }
+
+        const pendingDates = new Set<string>();
+        if (Array.isArray(budgetRes?.data)) {
+          budgetRes.data.forEach((row: any) => {
+            if (row?.budget_date) pendingDates.add(String(row.budget_date).slice(0, 10));
+          });
+        }
+        const pendingDriverMoney = Array.isArray(driverMoneyRes?.data)
+          ? driverMoneyRes.data.length
+          : 0;
+
+        setFuelBadgeCounts({
+          pendingApproval,
+          pendingAllocation,
+          pendingBudgetBatches: pendingDates.size,
+          pendingDriverMoney,
         });
-        setFuelBadgeCounts({ pendingApproval, pendingAllocation });
       } catch {
         // non-fatal sidebar badge fetch
       }
@@ -680,12 +726,14 @@ export function Sidebar() {
     void fetchCounts();
     const onSync = () => void fetchCounts();
     window.addEventListener("mc_fuel_updated", onSync);
+    window.addEventListener("mc_budget_approval_updated", onSync);
+    window.addEventListener("mc_driver_money_updated", onSync);
 
     let channel: any = null;
     try {
-      channel = supabase
-        .channel(`sidebar-fuel-badges-${activeOrgId}`)
-        .on(
+      const ch = supabase.channel(`sidebar-approval-badges-${activeOrgId}`);
+      if (isEnterpriseOrg) {
+        ch.on(
           "postgres_changes",
           {
             event: "*",
@@ -694,8 +742,29 @@ export function Sidebar() {
             filter: `organisation_id=eq.${activeOrgId}`,
           },
           () => void fetchCounts()
-        )
-        .subscribe();
+        );
+      }
+      ch.on(
+        "postgres_changes",
+        {
+          event: "*",
+          schema: "public",
+          table: "finance_daily_budget_entries",
+          filter: `organisation_id=eq.${activeOrgId}`,
+        },
+        () => void fetchCounts()
+      );
+      ch.on(
+        "postgres_changes",
+        {
+          event: "*",
+          schema: "public",
+          table: "driver_money_requests",
+          filter: `organisation_id=eq.${activeOrgId}`,
+        },
+        () => void fetchCounts()
+      );
+      channel = ch.subscribe();
     } catch {
       // non-fatal if realtime unavailable
     }
@@ -703,6 +772,8 @@ export function Sidebar() {
     return () => {
       cancelled = true;
       window.removeEventListener("mc_fuel_updated", onSync);
+      window.removeEventListener("mc_budget_approval_updated", onSync);
+      window.removeEventListener("mc_driver_money_updated", onSync);
       if (channel) supabase.removeChannel(channel);
     };
   }, [organisation?.id, profile?.organisation_id, isEnterpriseOrg]);
@@ -1695,7 +1766,11 @@ export function Sidebar() {
                 <div className="space-y-0.5 pb-1">
                   {g.items.map(({ to, label, icon: Icon }) => {
                     const liveBadgeCount =
-                      to === "/fleet/fuel-requisition?tab=approvals" || to === "/fleet/approvals"
+                      to === "/fleet/approvals"
+                        ? fuelBadgeCounts.pendingApproval +
+                          fuelBadgeCounts.pendingBudgetBatches +
+                          fuelBadgeCounts.pendingDriverMoney
+                        : to === "/fleet/fuel-requisition?tab=approvals"
                         ? fuelBadgeCounts.pendingApproval
                         : to === "/fleet/fuel-requisition?tab=pending-allocation"
                         ? fuelBadgeCounts.pendingAllocation

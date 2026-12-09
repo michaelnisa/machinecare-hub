@@ -1,4 +1,13 @@
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, vi } from "vitest";
+import { supabase } from "@/integrations/supabase/client";
+import {
+  submitDriverMoneyRequestPublic,
+  refreshQrMoneyStubsStatus,
+  getSavedQrMoneyStubs,
+  reviewDriverMoneyRequest,
+  disburseDriverMoneyRequest,
+  getDriverMoneyCategoryLabel,
+} from "@/services/driverMoneyRequestService";
 import {
   computeTripBillingEstimate,
   isTripLinkedToActiveInvoice,
@@ -217,6 +226,115 @@ describe("Logistixware Audit Fixes — Regression Suite", () => {
       expect(MOCK_HR_EMP_IDS.has("emp-009")).toBe(true);
       expect(MOCK_HR_EMP_IDS.has("emp-010")).toBe(true);
       expect(MOCK_BAL_IDS.has("lb-009")).toBe(true);
+    });
+  });
+
+  describe("QR Driver Money Requests (Ask for Money)", () => {
+    it("resolves English and Swahili category labels cleanly", () => {
+      expect(getDriverMoneyCategoryLabel("trip_float", "en")).toContain("Trip Float");
+      expect(getDriverMoneyCategoryLabel("trip_float", "sw")).toContain("Posho");
+      expect(getDriverMoneyCategoryLabel("emergency_breakdown", "en")).toContain("Breakdown");
+    });
+
+    it("submits a QR money request via rate-limited RPC and caches device receipt stub", async () => {
+      const origRpc = (supabase as any).rpc;
+      const rpcSpy = vi.fn(async (fnName: string, params: any) => {
+        if (fnName === "submit_driver_money_request_public") {
+          expect(params._machine_id).toBe("veh-1");
+          expect(params._amount).toBe(150000);
+          expect(params._currency).toBe("TZS");
+          return {
+            data: [
+              {
+                id: "dmr-uuid-1",
+                request_number: "DMR-20261209-AB12",
+                status: "pending",
+                created_at: "2026-12-09T13:00:00Z",
+                vehicle_name: "Scania R500",
+                vehicle_plate: "T 842 DKL",
+              },
+            ],
+            error: null,
+          };
+        }
+        if (fnName === "get_driver_money_request_status_public") {
+          return {
+            data: [
+              {
+                id: "dmr-uuid-1",
+                request_number: "DMR-20261209-AB12",
+                amount: 150000,
+                currency: "TZS",
+                category: "trip_float",
+                priority: "urgent",
+                status: "disbursed",
+                disbursement_method: "mobile_money",
+                disbursement_reference: "MPESA-9988",
+                disbursed_at: "2026-12-09T13:15:00Z",
+                created_at: "2026-12-09T13:00:00Z",
+              },
+            ],
+            error: null,
+          };
+        }
+        return { data: null, error: null };
+      });
+      (supabase as any).rpc = rpcSpy;
+
+      try {
+        const res = await submitDriverMoneyRequestPublic({
+          machineId: "veh-1",
+          driverName: "Juma Hassan",
+          driverPhone: "+255712345678",
+          amount: 150000,
+          currency: "TZS",
+          category: "trip_float",
+          priority: "urgent",
+          paymentMethod: "mobile_money",
+          reason: "Border clearance and safari float",
+        });
+
+        expect(res.request_number).toBe("DMR-20261209-AB12");
+        const stubs = getSavedQrMoneyStubs("veh-1");
+        expect(stubs).toHaveLength(1);
+        expect(stubs[0].status).toBe("pending");
+
+        const refreshed = await refreshQrMoneyStubsStatus("veh-1");
+        expect(refreshed[0].status).toBe("disbursed");
+        expect(refreshed[0].disbursement_reference).toBe("MPESA-9988");
+      } finally {
+        (supabase as any).rpc = origRpc;
+      }
+    });
+
+    it("enforces mandatory rejection reason and disbursement reference", async () => {
+      await expect(
+        reviewDriverMoneyRequest("dmr-1", "rejected", { id: "u1", name: "GM" }, "   "),
+      ).rejects.toThrow(/reason/i);
+
+      await expect(
+        disburseDriverMoneyRequest(
+          {
+            id: "dmr-1",
+            organisation_id: "org-1",
+            machine_id: "veh-1",
+            request_number: "DMR-20261209-0001",
+            driver_name: "Driver A",
+            driver_phone: "+255700000000",
+            category: "trip_float",
+            priority: "standard",
+            amount: 50000,
+            currency: "TZS",
+            payment_method: "mobile_money",
+            reason: "Float",
+            status: "approved",
+            created_at: "2026-12-09T10:00:00Z",
+            updated_at: "2026-12-09T10:00:00Z",
+          },
+          { id: "acc-1", name: "Accountant" },
+          { method: "mobile_money", reference: "  " },
+        ),
+      ).rejects.toThrow(/reference/i);
     });
   });
 });

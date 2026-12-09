@@ -2415,7 +2415,7 @@ function QuickInspectDialog({
     if (tyre) {
       setTread(tyre.current_tread_mm != null ? String(tyre.current_tread_mm) : "");
       setPressure(tyre.pressure_psi != null ? String(tyre.pressure_psi) : "110");
-      setNotes("");
+      setNotes(tyre.notes || "");
     }
   }, [tyre]);
 
@@ -2433,7 +2433,7 @@ function QuickInspectDialog({
       pattern: tyre.pattern,
       dot_code: tyre.dot_code,
       initial_tread_mm: tyre.initial_tread_mm,
-      notes: notes.trim() || tyre.notes,
+      notes: notes.trim() || null,
     });
 
     const { error } = await supabase

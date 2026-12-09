@@ -6,7 +6,7 @@ import { CompanyBrandLogo } from "@/components/CompanyBrandLogo";
 import { useAuth } from "@/contexts/AuthContext";
 import { Button } from "@/components/ui/button";
 import { PageLoader } from "@/components/PageLoader";
-import { Wrench, ArrowRight, AlertTriangle, Gauge, Fuel, BookOpen, ClipboardList, LogIn, CheckCircle2, ClipboardCheck, Route, Siren, AlertOctagon, Receipt, DollarSign, ShieldCheck, ChevronDown, Car, Building2, Camera, Plus, User, UserCheck, LogOut } from "lucide-react";
+import { Wrench, ArrowRight, AlertTriangle, Gauge, Fuel, BookOpen, ClipboardList, LogIn, CheckCircle2, ClipboardCheck, Route, Siren, AlertOctagon, Receipt, DollarSign, ShieldCheck, ChevronDown, Car, Building2, Camera, Plus, User, UserCheck, LogOut, Banknote, Truck, RefreshCw, Clock, XCircle } from "lucide-react";
 import {
   Dialog,
   DialogContent,
@@ -34,6 +34,13 @@ import DriverSignInModal, {
   clearActiveDriverSession,
   type ActiveDriverSession,
 } from "@/components/fleet/DriverSignInModal";
+import { DriverMoneyRequestDialog } from "@/components/fleet/DriverMoneyRequestDialog";
+import {
+  getSavedQrMoneyStubs,
+  refreshQrMoneyStubsStatus,
+  getDriverMoneyCategoryLabel,
+  type DriverMoneyRequestReceiptStub,
+} from "@/services/driverMoneyRequestService";
 
 const STATUS_COLORS: Record<string, string> = {
   active: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400",
@@ -106,6 +113,11 @@ const T = {
     driverSignInBtn: "Driver Check-In",
     changeDriver: "Change",
     openDriverPortal: "Driver Portal",
+    chooseOption: "Choose what you want to do",
+    askForMoney: "Ask for Money",
+    askForMoneySub: "Request safari float, breakdown cash, or road expense",
+    askForMoneyBadge: "Cash / M-Pesa",
+    myMoneyRequests: "Your Money Requests",
   },
   sw: {
     notFound: "Mashine haijapatikana.",
@@ -170,6 +182,11 @@ const T = {
     driverSignInBtn: "Saini Dereva",
     changeDriver: "Badilisha",
     openDriverPortal: "Tovuti ya Dereva",
+    chooseOption: "Chagua unachotaka kufanya",
+    askForMoney: "Omba Pesa",
+    askForMoneySub: "Omba posho ya safari, dharura au gharama ya barabarani",
+    askForMoneyBadge: "Fedha / Simu",
+    myMoneyRequests: "Maombi Yako ya Pesa",
   },
 };
 
@@ -197,6 +214,11 @@ export default function MobileMachine() {
   // Active driver fast check-in (localStorage-persisted)
   const [activeDriver, setActiveDriver] = useState<ActiveDriverSession | null>(() => getActiveDriverSession());
   const [driverModalOpen, setDriverModalOpen] = useState(false);
+
+  // Driver QR "Ask for Money" dialog & live local status tracker
+  const [moneyRequestOpen, setMoneyRequestOpen] = useState(false);
+  const [myMoneyRequests, setMyMoneyRequests] = useState<DriverMoneyRequestReceiptStub[]>([]);
+  const [refreshingMoneyStatus, setRefreshingMoneyStatus] = useState(false);
 
   // QR encoded driver from scan URL (?d=...&di=...)
   const [qrDriver, setQrDriver] = useState<{ id?: string | null; name: string } | null>(() => {
@@ -230,8 +252,12 @@ export default function MobileMachine() {
       cat === "vehicle" ||
       cat === "trailer" ||
       cat === "truck" ||
+      cat.includes("truck") ||
+      cat.includes("vehicle") ||
+      cat.includes("trailer") ||
       Boolean(machine.plate_number) ||
       Boolean((machine as any).is_trailer) ||
+      machine.industry_profile === "fleet_logistics" ||
       organisation?.industry_profile === "fleet_logistics"
     );
   }, [machine, organisation]);
@@ -596,7 +622,9 @@ export default function MobileMachine() {
     if (cachedStr) {
       try {
         initialMachine = JSON.parse(cachedStr);
-      } catch {}
+      } catch {
+        // ignore corrupt cache
+      }
     } else if (paramName) {
       initialMachine = {
         id,
@@ -620,22 +648,38 @@ export default function MobileMachine() {
     }
 
     // 2. Fetch fresh record from Supabase
-    (supabase as any).rpc("get_machine_public", { _machine_id: id }).then(({ data, error }: any) => {
-      if (!error && data && data.length > 0) {
-        setMachine(data[0]);
-        loadRoadworthiness(data[0]);
-        loadCompanyBranding(data[0].organisation_id, data[0].organisation_name || paramOrg, paramLogo);
-        try {
-          localStorage.setItem(`mc_machine_cache_${id}`, JSON.stringify(data[0]));
-        } catch {}
-      } else if (!initialMachine) {
-        setMachine(null);
-      }
-      setLoading(false);
-    }).catch(() => {
-      if (!initialMachine) setMachine(null);
-      setLoading(false);
-    });
+    Promise.resolve((supabase as any).rpc("get_machine_public", { _machine_id: id }))
+      .then(({ data, error }: any) => {
+        if (!error && data && data.length > 0) {
+          const row = data[0];
+          setMachine(row);
+          loadRoadworthiness(row);
+          loadCompanyBranding(
+            row.organisation_id,
+            row.organisation_name || paramOrg,
+            row.org_logo_url || paramLogo,
+          );
+          try {
+            localStorage.setItem(`mc_machine_cache_${id}`, JSON.stringify(row));
+          } catch {
+            // ignore storage quota errors
+          }
+        } else if (!initialMachine) {
+          setMachine(null);
+        }
+        setLoading(false);
+      })
+      .catch(() => {
+        if (!initialMachine) setMachine(null);
+        setLoading(false);
+      });
+
+    // 3. Hydrate and refresh driver's own money requests submitted on this device for this vehicle
+    const localStubs = getSavedQrMoneyStubs(id);
+    setMyMoneyRequests(localStubs);
+    if (localStubs.length > 0) {
+      refreshQrMoneyStubsStatus(id).then(setMyMoneyRequests).catch(() => {});
+    }
 
     loadActiveTrip();
   }, [id]);
@@ -952,11 +996,18 @@ export default function MobileMachine() {
                 </span>
               </div>
 
-              <div className="relative z-10 flex flex-col items-center justify-center my-auto py-2">
-                <div className="p-3.5 rounded-2xl bg-white/5 border border-white/10 shadow-2xl mb-2 backdrop-blur-sm">
-                  <Car className="h-12 w-12 text-white/90" />
+              <div className="relative z-10 flex flex-col items-center justify-center my-auto py-2 text-center">
+                <div className="p-3.5 rounded-2xl bg-white/10 border border-white/15 shadow-2xl mb-2 backdrop-blur-sm">
+                  {isFleetAsset ? (
+                    <Truck className="h-12 w-12 text-amber-300" />
+                  ) : (
+                    <Car className="h-12 w-12 text-white/90" />
+                  )}
                 </div>
-                <p className="text-white/80 text-sm font-semibold tracking-wide">
+                <p className="text-white font-bold text-base tracking-tight px-2 truncate max-w-full">
+                  {machine.name}
+                </p>
+                <p className="text-white/75 text-xs font-medium tracking-wide mt-0.5">
                   {[machine.make, machine.model, machine.year].filter(Boolean).join(" · ") || "Fleet Vehicle"}
                 </p>
                 {user && isOwnOrg && (
@@ -1008,8 +1059,17 @@ export default function MobileMachine() {
               {machine.plate_number && !machine.cover_image_url && (
                 <p><span className="text-muted-foreground">Plate:</span> {machine.plate_number}</p>
               )}
-              {machine.current_hours != null && (
-                <p className="col-span-2"><span className="text-muted-foreground">{isFleetAsset ? "Odometer" : t.hours}:</span> {Number(machine.current_hours).toLocaleString()} {isFleetAsset ? "km" : "hrs"}</p>
+              {(machine.current_odometer_km != null || machine.current_hours != null) && (
+                <p className="col-span-2">
+                  <span className="text-muted-foreground">{isFleetAsset ? "Odometer" : t.hours}:</span>{" "}
+                  {Number(machine.current_odometer_km ?? machine.current_hours).toLocaleString()} {isFleetAsset ? "km" : "hrs"}
+                </p>
+              )}
+              {machine.home_depot && (
+                <p><span className="text-muted-foreground">Depot:</span> {machine.home_depot}</p>
+              )}
+              {machine.fuel_type && (
+                <p><span className="text-muted-foreground">Fuel:</span> <span className="capitalize">{machine.fuel_type}</span></p>
               )}
               {machine.last_service_date && (
                 <p className="col-span-2"><span className="text-muted-foreground">Last service:</span> {format(new Date(machine.last_service_date), "d MMM yyyy")}</p>
@@ -1111,10 +1171,35 @@ export default function MobileMachine() {
 
             <div className="flex items-center justify-between px-1">
               <span className="text-xs font-bold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
-                <Route className="h-3.5 w-3.5 text-primary" /> Driver Action Hub
+                <Route className="h-3.5 w-3.5 text-primary" /> {t.chooseOption}
               </span>
-              <span className="text-[10px] text-muted-foreground uppercase font-semibold">Touch-Optimized</span>
+              <span className="text-[10px] text-muted-foreground uppercase font-semibold">QR Driver Hub</span>
             </div>
+
+            {/* Featured Primary Option: Ask for Money via QR */}
+            <button
+              type="button"
+              onClick={() => setMoneyRequestOpen(true)}
+              className="w-full flex items-center justify-between gap-3 p-4 rounded-2xl border-2 border-emerald-500/40 bg-gradient-to-r from-emerald-500/15 via-emerald-500/10 to-teal-500/10 hover:from-emerald-500/20 hover:to-teal-500/15 transition-all text-left shadow-sm active:scale-[0.99]"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="p-2.5 rounded-xl bg-emerald-600 text-white shadow-sm shrink-0">
+                  <Banknote className="h-5 w-5" />
+                </div>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <span className="font-bold text-sm text-foreground">{t.askForMoney}</span>
+                    <Badge className="bg-emerald-600 hover:bg-emerald-600 text-white text-[10px] px-1.5 py-0">
+                      {t.askForMoneyBadge}
+                    </Badge>
+                  </div>
+                  <p className="text-[11px] text-muted-foreground mt-0.5 leading-snug">
+                    {t.askForMoneySub}
+                  </p>
+                </div>
+              </div>
+              <ArrowRight className="h-4 w-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
+            </button>
 
             <div className="grid grid-cols-2 gap-2.5">
               {/* Tile 1: Pre-Trip Inspection */}
@@ -1200,6 +1285,88 @@ export default function MobileMachine() {
                 </div>
               </button>
             </div>
+            {/* Live status tracker for the driver's own money requests submitted on this device */}
+            {myMoneyRequests.length > 0 && (
+              <div className="rounded-2xl border border-border bg-card p-3.5 space-y-2.5 shadow-sm">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-foreground flex items-center gap-1.5">
+                    <Banknote className="h-4 w-4 text-emerald-600" />
+                    {t.myMoneyRequests} ({myMoneyRequests.length})
+                  </span>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    disabled={refreshingMoneyStatus}
+                    onClick={async () => {
+                      if (!id) return;
+                      setRefreshingMoneyStatus(true);
+                      try {
+                        const fresh = await refreshQrMoneyStubsStatus(id);
+                        setMyMoneyRequests(fresh);
+                      } finally {
+                        setRefreshingMoneyStatus(false);
+                      }
+                    }}
+                    className="h-7 px-2 text-[11px] gap-1 text-muted-foreground"
+                  >
+                    <RefreshCw className={`h-3 w-3 ${refreshingMoneyStatus ? "animate-spin" : ""}`} />
+                    {lang === "sw" ? "Sasisha" : "Refresh"}
+                  </Button>
+                </div>
+                <div className="space-y-2">
+                  {myMoneyRequests.slice(0, 3).map((mr) => (
+                    <div
+                      key={mr.id}
+                      className="rounded-xl border border-border/70 bg-muted/20 p-2.5 text-xs space-y-1"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-mono font-bold text-[11px] text-foreground">
+                          {mr.request_number}
+                        </span>
+                        <Badge
+                          variant="outline"
+                          className={`text-[10px] capitalize ${
+                            mr.status === "disbursed"
+                              ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
+                              : mr.status === "approved"
+                              ? "border-blue-500/40 bg-blue-500/10 text-blue-700 dark:text-blue-400"
+                              : mr.status === "rejected"
+                              ? "border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-400"
+                              : "border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-400"
+                          }`}
+                        >
+                          {mr.status === "disbursed" && <CheckCircle2 className="h-3 w-3 mr-1" />}
+                          {mr.status === "pending" && <Clock className="h-3 w-3 mr-1" />}
+                          {mr.status === "rejected" && <XCircle className="h-3 w-3 mr-1" />}
+                          {mr.status}
+                        </Badge>
+                      </div>
+                      <div className="flex items-center justify-between gap-2 text-[11px]">
+                        <span className="text-muted-foreground truncate">
+                          {getDriverMoneyCategoryLabel(mr.category, lang)}
+                        </span>
+                        <span className="font-bold text-foreground shrink-0">
+                          {mr.currency === "USD"
+                            ? `USD ${Number(mr.amount).toLocaleString()}`
+                            : formatMoney(Number(mr.amount))}
+                        </span>
+                      </div>
+                      {mr.disbursement_reference && (
+                        <p className="text-[11px] text-emerald-700 dark:text-emerald-400 font-medium">
+                          Paid Ref: {mr.disbursement_reference}
+                        </p>
+                      )}
+                      {mr.status === "rejected" && mr.review_note && (
+                        <p className="text-[11px] text-rose-600 dark:text-rose-400">
+                          Reason: {mr.review_note}
+                        </p>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         ) : (
           /* Standard Pre-start inspection link for fixed factory machines */
@@ -1494,7 +1661,10 @@ export default function MobileMachine() {
               </Section>
             )}
 
-            <Link to={`/machines/${machine.id}`} className="flex items-center justify-between rounded-xl border border-border bg-card p-4 text-sm hover:border-primary/40">
+            <Link
+              to={isFleetAsset ? `/fleet/vehicles/${machine.id}` : `/machines/${machine.id}`}
+              className="flex items-center justify-between rounded-xl border border-border bg-card p-4 text-sm hover:border-primary/40"
+            >
               <span className="font-medium">{t.full}</span>
               <ArrowRight className="h-4 w-4 text-muted-foreground" />
             </Link>
@@ -1508,21 +1678,25 @@ export default function MobileMachine() {
             variant="outline"
             className="w-full h-11 border-amber-500/30 bg-amber-500/10 hover:bg-amber-500/15 text-amber-900 dark:text-amber-200 gap-2 text-xs font-semibold shadow-xs transition-all"
             onClick={() => {
-              setShowFaultForm(true);
+              const nextOpen = !showFaultForm;
+              setShowFaultForm(nextOpen);
               setSubmitted(false);
               setSubmittedOffline(false);
-              setTimeout(() => {
-                document.getElementById("fault-report-section")?.scrollIntoView({ behavior: "smooth" });
-              }, 50);
+              if (nextOpen) {
+                setTimeout(() => {
+                  document.getElementById("fault-report-section")?.scrollIntoView({ behavior: "smooth" });
+                }, 50);
+              }
             }}
           >
             <AlertTriangle className="h-4 w-4 text-amber-500 shrink-0" />
             <span>{t.reportFault} (Mechanical / Breakdown Issue)</span>
+            <ChevronDown className={`h-4 w-4 ml-auto transition-transform ${showFaultForm ? "rotate-180" : ""}`} />
           </Button>
         </div>
 
-        {/* Fault report form: always available to report any mechanical issue or breakdown */}
-        {(!user || !isOwnOrg || showFaultForm) && (
+        {/* Fault report form: opens cleanly when picked for fleet vehicles, always visible for anonymous plant machines */}
+        {(showFaultForm || (!isFleetAsset && (!user || !isOwnOrg))) && (
           <div id="fault-report-section" className="rounded-2xl border border-border bg-card p-5 space-y-3 shadow-sm scroll-mt-6">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
@@ -1832,6 +2006,31 @@ export default function MobileMachine() {
             }}
           />
         </>
+      )}
+
+      {/* Driver QR Ask for Money Dialog */}
+      {machine && (
+        <DriverMoneyRequestDialog
+          open={moneyRequestOpen}
+          onOpenChange={setMoneyRequestOpen}
+          machine={{
+            id: machine.id,
+            name: machine.name,
+            plate_number: machine.plate_number,
+            make: machine.make,
+            model: machine.model,
+          }}
+          tripId={activeTrip?.trip_id || null}
+          defaultDriverId={activeDriver?.id || qrDriver?.id || null}
+          defaultDriverName={activeDriver?.full_name || qrDriver?.name || reporterName || ""}
+          defaultDriverPhone={activeDriver?.phone || reporterPhone || ""}
+          lang={lang}
+          onSubmitted={() => {
+            if (id) {
+              setMyMoneyRequests(getSavedQrMoneyStubs(id));
+            }
+          }}
+        />
       )}
 
       {/* Driver Fast Check-in Modal */}

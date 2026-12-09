@@ -47,6 +47,8 @@ import {
   RotateCcw,
   Coins,
   Ban,
+  Banknote,
+  QrCode,
 } from "lucide-react";
 import { DataPaginationBar, usePagination } from "@/components/ui/data-pagination";
 import { BudgetApprovalReviewDialog } from "@/components/finance/BudgetApprovalReviewDialog";
@@ -96,6 +98,14 @@ import {
   type ProbationEvaluation,
 } from "@/services/hrService";
 import { isEnterpriseFleet } from "@/lib/fleetTiers";
+import {
+  listDriverMoneyRequests,
+  reviewDriverMoneyRequest,
+  disburseDriverMoneyRequest,
+  getDriverMoneyCategoryLabel,
+  type DriverMoneyRequest,
+  type DriverMoneyPaymentMethod,
+} from "@/services/driverMoneyRequestService";
 
 type HrApprovalItem =
   | {
@@ -242,6 +252,14 @@ export default function FleetApprovals() {
   const [hrRequests, setHrRequests] = useState<HrApprovalItem[]>([]);
   const [fuelRequisitions, setFuelRequisitions] = useState<FuelRequisitionRecord[]>([]);
   const [budgetEntries, setBudgetEntries] = useState<ManagedBudgetEntry[]>([]);
+  const [driverMoneyRequests, setDriverMoneyRequests] = useState<DriverMoneyRequest[]>([]);
+  const [driverMoneyRejectTarget, setDriverMoneyRejectTarget] = useState<DriverMoneyRequest | null>(null);
+  const [driverMoneyRejectReason, setDriverMoneyRejectReason] = useState("");
+  const [driverMoneyDisburseTarget, setDriverMoneyDisburseTarget] = useState<DriverMoneyRequest | null>(null);
+  const [driverMoneyDisburseMethod, setDriverMoneyDisburseMethod] = useState<DriverMoneyPaymentMethod>("mobile_money");
+  const [driverMoneyDisburseRef, setDriverMoneyDisburseRef] = useState("");
+  const [driverMoneyDisburseNote, setDriverMoneyDisburseNote] = useState("");
+  const [driverMoneyBusyId, setDriverMoneyBusyId] = useState<string | null>(null);
   const [selectedBudgetDate, setSelectedBudgetDate] = useState<string | null>(null);
   const [vehicles, setVehicles] = useState<any[]>([]);
   const [activeTab, setActiveTab] = useState<string>(() => searchParams.get("tab") || "all");
@@ -342,7 +360,7 @@ export default function FleetApprovals() {
     if (!orgId) return;
     if (!silent) setLoading(true);
     try {
-      const [appData, { data: vData }, fuelReqs, budgetRows] = await Promise.all([
+      const [appData, { data: vData }, fuelReqs, budgetRows, driverCashRows] = await Promise.all([
         getFleetApprovalRequests(orgId, isMultiDepartment),
         (supabase as any)
           .from("machines")
@@ -351,11 +369,13 @@ export default function FleetApprovals() {
           .order("name"),
         isEnterprise ? listFuelRequisitions(orgId).catch(() => []) : Promise.resolve([]),
         listOrgBudgetEntriesForApproval(orgId).catch(() => []),
+        listDriverMoneyRequests(orgId).catch(() => []),
       ]);
       setRequests(appData);
       setVehicles(vData ?? []);
       setFuelRequisitions(fuelReqs);
       setBudgetEntries(budgetRows);
+      setDriverMoneyRequests(driverCashRows);
 
       // Load HR Department requests (Leave Applications, Staff Loans & Probation Evaluations)
       const leaveItems: HrApprovalItem[] = getLeaveApplications(orgId).map((app) => ({
@@ -430,6 +450,7 @@ export default function FleetApprovals() {
     const onFuelSync = () => void loadData(true);
     window.addEventListener("mc_fuel_updated", onFuelSync);
     window.addEventListener("mc_budget_approval_updated", onFuelSync);
+    window.addEventListener("mc_driver_money_updated", onFuelSync);
     let channel: any = null;
     try {
       const ch = supabase.channel(`approvals-live-${orgId}`);
@@ -455,6 +476,16 @@ export default function FleetApprovals() {
         },
         () => void loadData(true)
       );
+      ch.on(
+        "postgres_changes",
+        {
+          event: "*",
+          schema: "public",
+          table: "driver_money_requests",
+          filter: `organisation_id=eq.${orgId}`,
+        },
+        () => void loadData(true)
+      );
       channel = ch.subscribe();
     } catch {
       // non-fatal if realtime unavailable
@@ -462,6 +493,7 @@ export default function FleetApprovals() {
     return () => {
       window.removeEventListener("mc_fuel_updated", onFuelSync);
       window.removeEventListener("mc_budget_approval_updated", onFuelSync);
+      window.removeEventListener("mc_driver_money_updated", onFuelSync);
       if (channel) supabase.removeChannel(channel);
     };
   }, [orgId, isEnterprise]);
@@ -479,23 +511,32 @@ export default function FleetApprovals() {
     [budgetBatches, selectedBudgetDate]
   );
 
-  // Metric Computations (Fleet + HR + Enterprise Fuel Requisitions + Daily Budgets)
+  // Metric Computations (Fleet + Driver QR Cash + HR + Enterprise Fuel Requisitions + Daily Budgets)
   const metrics = useMemo(() => {
     const fleetPending = requests.filter((r) => r.status.startsWith("pending")).length;
+    const driverMoneyPending = driverMoneyRequests.filter((d) => d.status === "pending").length;
     const hrPending = hrRequests.filter((h) => h.status === "pending").length;
     const fuelPending = fuelRequisitions.filter((f) => f.status === "pending_approval").length;
     const budgetPending = budgetEntries.filter(
       (b) => normalizeBudgetApprovalStatus(b.approval_status) === "pending_approval"
     ).length;
     const budgetPendingBatches = budgetBatches.filter((b) => b.summary.pendingCount > 0).length;
-    const pendingReview = fleetPending + hrPending + fuelPending + budgetPendingBatches;
+    const pendingReview =
+      fleetPending + driverMoneyPending + hrPending + fuelPending + budgetPendingBatches;
 
-    const emergencyCount = requests.filter(
-      (r) => r.priority === "emergency" && r.status !== "approved" && r.status !== "disbursed",
-    ).length;
+    const emergencyCount =
+      requests.filter(
+        (r) => r.priority === "emergency" && r.status !== "approved" && r.status !== "disbursed",
+      ).length +
+      driverMoneyRequests.filter(
+        (d) => d.priority === "emergency" && d.status === "pending",
+      ).length;
 
     const fleetApproved = requests.filter(
       (r) => r.status === "approved" || r.status === "disbursed",
+    ).length;
+    const driverMoneyApproved = driverMoneyRequests.filter(
+      (d) => d.status === "approved" || d.status === "disbursed",
     ).length;
     const hrApproved = hrRequests.filter((h) => h.status === "approved").length;
     const fuelApproved = fuelRequisitions.filter((f) =>
@@ -504,11 +545,15 @@ export default function FleetApprovals() {
     const budgetApprovedBatches = budgetBatches.filter(
       (b) => b.summary.approvedCount > 0 && b.summary.pendingCount === 0
     ).length;
-    const approvedCount = fleetApproved + hrApproved + fuelApproved + budgetApprovedBatches;
+    const approvedCount =
+      fleetApproved + driverMoneyApproved + hrApproved + fuelApproved + budgetApprovedBatches;
 
     const fleetCommitted = requests
       .filter((r) => r.status === "approved" || r.status === "disbursed")
       .reduce((sum, r) => sum + (r.currency === "TZS" ? r.amount : r.amount * 2600), 0);
+    const driverMoneyCommitted = driverMoneyRequests
+      .filter((d) => d.status === "approved" || d.status === "disbursed")
+      .reduce((sum, d) => sum + convertToTzs(Number(d.amount) || 0, d.currency), 0);
     const hrLoanCommitted = hrRequests
       .filter((h) => h.kind === "loan" && h.status === "approved")
       .reduce((sum, h) => sum + h.amountTzs, 0);
@@ -527,10 +572,12 @@ export default function FleetApprovals() {
           sum + Math.max(0, Number(b.amount_tzs) || 0) + convertToTzs(Math.max(0, Number(b.amount_usd) || 0), "USD"),
         0
       );
-    const totalCommitted = fleetCommitted + hrLoanCommitted + fuelCommitted + budgetCommitted;
+    const totalCommitted =
+      fleetCommitted + driverMoneyCommitted + hrLoanCommitted + fuelCommitted + budgetCommitted;
 
     return {
       pendingReview,
+      driverMoneyPending,
       hrPending,
       fuelPending,
       budgetPending,
@@ -539,7 +586,7 @@ export default function FleetApprovals() {
       approvedCount,
       totalCommitted,
     };
-  }, [requests, hrRequests, fuelRequisitions, budgetEntries, budgetBatches]);
+  }, [requests, driverMoneyRequests, hrRequests, fuelRequisitions, budgetEntries, budgetBatches]);
 
   // Tab Filtering (Daily Budget Batches sent by Accountant)
   const filteredBudgetBatches = useMemo(() => {
@@ -590,7 +637,7 @@ export default function FleetApprovals() {
 
   // Tab Filtering (Fleet Requisitions)
   const filteredRequests = useMemo(() => {
-    if (activeTab === "hr" || activeTab === "fuel" || activeTab === "budget") return [];
+    if (activeTab === "hr" || activeTab === "fuel" || activeTab === "budget" || activeTab === "driver_money") return [];
     const q = String(searchQuery || "").toLowerCase();
     return requests.filter((r) => {
       if (!r) return false;
@@ -705,23 +752,144 @@ export default function FleetApprovals() {
     });
   }, [hrRequests, activeTab, searchQuery]);
 
-  // Unified paginated queue across Budget batches, Fuel requisitions, HR requests, and Fleet requests
+  // Tab Filtering (Driver QR Money Requests)
+  const filteredDriverMoneyRequests = useMemo(() => {
+    if (!["all", "pending", "driver_money", "emergency", "trip_float", "approved", "rejected"].includes(activeTab)) {
+      return [];
+    }
+    const q = String(searchQuery || "").trim().toLowerCase();
+    return driverMoneyRequests.filter((d) => {
+      const matchesSearch =
+        !q ||
+        String(d.request_number || "").toLowerCase().includes(q) ||
+        String(d.driver_name || "").toLowerCase().includes(q) ||
+        String(d.driver_phone || "").toLowerCase().includes(q) ||
+        String(d.vehicle_plate || "").toLowerCase().includes(q) ||
+        String(d.vehicle_name || "").toLowerCase().includes(q) ||
+        String(d.reason || "").toLowerCase().includes(q);
+      if (!matchesSearch) return false;
+      if (activeTab === "all" || activeTab === "driver_money") return true;
+      if (activeTab === "pending") return d.status === "pending";
+      if (activeTab === "emergency") return d.priority === "emergency";
+      if (activeTab === "trip_float") return d.category === "trip_float" || d.category === "allowance";
+      if (activeTab === "approved") return d.status === "approved" || d.status === "disbursed";
+      if (activeTab === "rejected") return d.status === "rejected";
+      return true;
+    });
+  }, [driverMoneyRequests, activeTab, searchQuery]);
+
+  const handleApproveDriverMoney = async (req: DriverMoneyRequest) => {
+    if (!canReview) {
+      return toast.error("Only authorized managers or accountants can approve driver money requests.");
+    }
+    setDriverMoneyBusyId(req.id);
+    try {
+      await reviewDriverMoneyRequest(
+        req.id,
+        "approved",
+        {
+          id: user?.id || profile?.id || "manager",
+          name: profile?.full_name || user?.email?.split("@")[0] || "Management",
+        },
+        "Approved for payment",
+      );
+      toast.success(`Approved ${req.request_number} for ${req.driver_name}`);
+      await loadData(true);
+    } catch (err: any) {
+      toast.error(err?.message || "Failed to approve request");
+    } finally {
+      setDriverMoneyBusyId(null);
+    }
+  };
+
+  const handleConfirmRejectDriverMoney = async () => {
+    if (!driverMoneyRejectTarget) return;
+    if (!driverMoneyRejectReason.trim()) {
+      return toast.error("Please enter a reason before rejecting.");
+    }
+    setDriverMoneyBusyId(driverMoneyRejectTarget.id);
+    try {
+      await reviewDriverMoneyRequest(
+        driverMoneyRejectTarget.id,
+        "rejected",
+        {
+          id: user?.id || profile?.id || "manager",
+          name: profile?.full_name || user?.email?.split("@")[0] || "Management",
+        },
+        driverMoneyRejectReason.trim(),
+      );
+      toast.info(`Rejected ${driverMoneyRejectTarget.request_number}`);
+      setDriverMoneyRejectTarget(null);
+      setDriverMoneyRejectReason("");
+      await loadData(true);
+    } catch (err: any) {
+      toast.error(err?.message || "Failed to reject request");
+    } finally {
+      setDriverMoneyBusyId(null);
+    }
+  };
+
+  const handleConfirmDisburseDriverMoney = async () => {
+    if (!driverMoneyDisburseTarget) return;
+    if (!canDisburse) {
+      return toast.error("Only Finance / Management can disburse payments.");
+    }
+    if (!driverMoneyDisburseRef.trim()) {
+      return toast.error("Please enter the M-Pesa / Bank / Cash reference number.");
+    }
+    setDriverMoneyBusyId(driverMoneyDisburseTarget.id);
+    try {
+      await disburseDriverMoneyRequest(
+        driverMoneyDisburseTarget,
+        {
+          id: user?.id || profile?.id || "accountant",
+          name: profile?.full_name || user?.email?.split("@")[0] || "Finance",
+        },
+        {
+          method: driverMoneyDisburseMethod,
+          reference: driverMoneyDisburseRef.trim(),
+          note: driverMoneyDisburseNote.trim() || undefined,
+        },
+      );
+      toast.success(`Disbursed ${driverMoneyDisburseTarget.request_number} and posted Finance receipt!`);
+      setDriverMoneyDisburseTarget(null);
+      setDriverMoneyDisburseRef("");
+      setDriverMoneyDisburseNote("");
+      await loadData(true);
+    } catch (err: any) {
+      toast.error(err?.message || "Failed to disburse payment");
+    } finally {
+      setDriverMoneyBusyId(null);
+    }
+  };
+
+  // Unified paginated queue across Driver QR Cash, Budget batches, Fuel requisitions, HR requests, and Fleet requests
   const unifiedQueue = useMemo(() => {
     const list: Array<
+      | { kind: "driver_money"; id: string; data: DriverMoneyRequest }
       | { kind: "budget"; id: string; data: DailyBudgetApprovalBatch<ManagedBudgetEntry> }
       | { kind: "fuel"; id: string; data: FuelRequisitionRecord }
       | { kind: "hr"; id: string; data: HrApprovalItem }
       | { kind: "fleet"; id: string; data: FleetApprovalRequest }
     > = [
+      ...filteredDriverMoneyRequests.map((d) => ({ kind: "driver_money" as const, id: `driver-money-${d.id}`, data: d })),
       ...filteredBudgetBatches.map((b) => ({ kind: "budget" as const, id: `budget-${b.budgetDate}`, data: b })),
       ...filteredFuelRequisitions.map((f) => ({ kind: "fuel" as const, id: `fuel-${f.id}`, data: f })),
       ...filteredHrRequests.map((h) => ({ kind: "hr" as const, id: `hr-${h.id}`, data: h })),
       ...filteredRequests.map((r) => ({ kind: "fleet" as const, id: `fleet-${r.id}`, data: r })),
     ];
     return list;
-  }, [filteredBudgetBatches, filteredFuelRequisitions, filteredHrRequests, filteredRequests]);
+  }, [filteredDriverMoneyRequests, filteredBudgetBatches, filteredFuelRequisitions, filteredHrRequests, filteredRequests]);
 
   const queuePagination = usePagination(unifiedQueue, 25);
+
+  const visibleDriverMoneyRequests = useMemo(
+    () =>
+      queuePagination.pageItems
+        .filter((i): i is { kind: "driver_money"; id: string; data: DriverMoneyRequest } => i.kind === "driver_money")
+        .map((i) => i.data),
+    [queuePagination.pageItems]
+  );
 
   const visibleBudgetBatches = useMemo(
     () =>
@@ -1183,6 +1351,7 @@ export default function FleetApprovals() {
           {[
             { id: "all", label: "All Requests" },
             { id: "pending", label: "Pending Review", count: metrics.pendingReview },
+            { id: "driver_money", label: "Driver Cash (QR)", count: metrics.driverMoneyPending },
             { id: "budget", label: "Budget Approvals", count: metrics.budgetPending },
             ...(isEnterprise
               ? [{ id: "fuel", label: "Fuel Requisitions", count: metrics.fuelPending }]
@@ -1252,6 +1421,157 @@ export default function FleetApprovals() {
         />
       ) : (
         <div className="space-y-3">
+          {/* Driver QR Code Money Requests */}
+          {visibleDriverMoneyRequests.map((dmr) => {
+            const isEmergency = dmr.priority === "emergency";
+            const isBusy = driverMoneyBusyId === dmr.id;
+            return (
+              <div
+                key={`dmr-${dmr.id}`}
+                className={`rounded-xl border bg-card p-4 shadow-sm transition-all hover:border-primary/50 ${
+                  isEmergency && dmr.status === "pending"
+                    ? "border-rose-500/50 bg-rose-500/[0.03]"
+                    : dmr.status === "pending"
+                    ? "border-emerald-500/40 bg-emerald-500/[0.02]"
+                    : "border-border"
+                }`}
+              >
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="space-y-1 min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono text-xs font-bold text-primary">
+                        {dmr.request_number}
+                      </span>
+                      <span className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-semibold border bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-300">
+                        <QrCode className="h-3 w-3" />
+                        Driver Cash (QR)
+                      </span>
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${
+                          PRIORITY_BADGES[dmr.priority]?.badge || PRIORITY_BADGES.standard.badge
+                        }`}
+                      >
+                        {PRIORITY_BADGES[dmr.priority]?.label || dmr.priority}
+                      </span>
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide border ${
+                          dmr.status === "disbursed"
+                            ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30"
+                            : dmr.status === "approved"
+                            ? "bg-blue-500/10 text-blue-700 dark:text-blue-300 border-blue-500/30"
+                            : dmr.status === "rejected"
+                            ? "bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-500/30"
+                            : "bg-amber-500/10 text-amber-800 dark:text-amber-300 border-amber-500/30"
+                        }`}
+                      >
+                        {dmr.status}
+                      </span>
+                    </div>
+
+                    <h3 className="text-base font-semibold tracking-tight text-foreground flex flex-wrap items-center gap-2">
+                      <span>{getDriverMoneyCategoryLabel(dmr.category, "en")}</span>
+                      {dmr.vehicle_plate && (
+                        <span className="inline-flex items-center gap-1 rounded bg-amber-400/90 text-black font-mono font-bold text-[11px] px-2 py-0.5">
+                          <Truck className="h-3 w-3" /> {dmr.vehicle_plate}
+                        </span>
+                      )}
+                    </h3>
+
+                    <p className="text-xs text-muted-foreground">
+                      Driver: <strong className="text-foreground">{dmr.driver_name}</strong>{" "}
+                      ({dmr.driver_phone})
+                      {dmr.vehicle_name ? ` · Vehicle: ${dmr.vehicle_name}` : ""}
+                      {" · Receive via: "}
+                      <strong className="text-foreground capitalize">
+                        {dmr.payment_method.replace(/_/g, " ")}
+                      </strong>
+                      {dmr.payment_phone ? ` (${dmr.payment_phone})` : ""}
+                    </p>
+                    <p className="text-xs text-foreground/90 pt-0.5">{dmr.reason}</p>
+                    {dmr.gps_location && (
+                      <p className="text-[11px] text-muted-foreground flex items-center gap-1">
+                        <MapPin className="h-3 w-3 text-primary" /> {dmr.gps_location}
+                      </p>
+                    )}
+                    {dmr.status === "rejected" && dmr.review_note && (
+                      <p className="text-xs text-rose-600 dark:text-rose-400 font-medium">
+                        Rejection Reason: {dmr.review_note}
+                      </p>
+                    )}
+                    {dmr.status === "disbursed" && dmr.disbursement_reference && (
+                      <p className="text-xs text-emerald-700 dark:text-emerald-400 font-medium">
+                        Disbursed via {String(dmr.disbursement_method || "").replace(/_/g, " ").toUpperCase()} · Ref:{" "}
+                        <span className="font-mono font-bold">{dmr.disbursement_reference}</span>
+                        {dmr.disburser_name ? ` by ${dmr.disburser_name}` : ""}
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="text-right space-y-0.5 shrink-0">
+                    <div className="text-lg font-bold font-mono text-emerald-700 dark:text-emerald-400">
+                      {dmr.currency === "USD"
+                        ? `USD $${Number(dmr.amount).toLocaleString()}`
+                        : formatMoney(Number(dmr.amount))}
+                    </div>
+                    <p className="text-[11px] text-muted-foreground">
+                      {formatDate(dmr.created_at)}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="mt-3 pt-3 border-t border-border flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] text-muted-foreground">
+                    {dmr.reviewer_name
+                      ? `Reviewed by ${dmr.reviewer_name}${dmr.reviewed_at ? ` · ${formatDate(dmr.reviewed_at)}` : ""}`
+                      : "Submitted via Vehicle QR Code"}
+                  </span>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    {dmr.status === "pending" && canReview && (
+                      <>
+                        <Button
+                          size="sm"
+                          disabled={isBusy}
+                          onClick={() => void handleApproveDriverMoney(dmr)}
+                          className="gap-1 text-xs h-8 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold"
+                        >
+                          <Check className="h-3.5 w-3.5" /> Approve
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={isBusy}
+                          onClick={() => {
+                            setDriverMoneyRejectTarget(dmr);
+                            setDriverMoneyRejectReason("");
+                          }}
+                          className="gap-1 text-xs h-8 border-rose-500/40 text-rose-600 hover:bg-rose-500/10"
+                        >
+                          <X className="h-3.5 w-3.5" /> Reject
+                        </Button>
+                      </>
+                    )}
+                    {dmr.status === "approved" && canDisburse && (
+                      <Button
+                        size="sm"
+                        disabled={isBusy}
+                        onClick={() => {
+                          setDriverMoneyDisburseTarget(dmr);
+                          setDriverMoneyDisburseMethod(dmr.payment_method || "mobile_money");
+                          setDriverMoneyDisburseRef("");
+                          setDriverMoneyDisburseNote("");
+                        }}
+                        className="gap-1 text-xs h-8 bg-primary text-primary-foreground font-semibold"
+                      >
+                        <Banknote className="h-3.5 w-3.5" /> Disburse Payment
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+
           {/* Daily Budget Payment Approval Batches (Accountant -> Management Selective Pay / Do Not Pay) */}
           {visibleBudgetBatches.map((batch) => {
             const hasPending = batch.summary.pendingCount > 0;
@@ -2988,6 +3308,152 @@ export default function FleetApprovals() {
           await loadData();
         }}
       />
+
+      {/* Driver QR Money Request Rejection Modal */}
+      <Dialog
+        open={!!driverMoneyRejectTarget}
+        onOpenChange={(v) => {
+          if (!v) {
+            setDriverMoneyRejectTarget(null);
+            setDriverMoneyRejectReason("");
+          }
+        }}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-base">
+              <Ban className="h-4 w-4 text-rose-600" />
+              Reject Driver Money Request
+            </DialogTitle>
+          </DialogHeader>
+          {driverMoneyRejectTarget && (
+            <div className="space-y-3 py-1">
+              <div className="rounded-lg border border-border bg-muted/30 p-3 text-xs space-y-1">
+                <p className="font-semibold text-foreground">
+                  {driverMoneyRejectTarget.request_number} — {driverMoneyRejectTarget.driver_name}
+                </p>
+                <p className="text-muted-foreground">
+                  {driverMoneyRejectTarget.vehicle_plate || driverMoneyRejectTarget.vehicle_name} ·{" "}
+                  {driverMoneyRejectTarget.currency === "USD"
+                    ? `USD $${Number(driverMoneyRejectTarget.amount).toLocaleString()}`
+                    : formatMoney(Number(driverMoneyRejectTarget.amount))}
+                </p>
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs">Reason for Rejection *</Label>
+                <Textarea
+                  rows={3}
+                  value={driverMoneyRejectReason}
+                  onChange={(e) => setDriverMoneyRejectReason(e.target.value)}
+                  placeholder="e.g., Safari float already issued for this trip — please confirm with dispatcher."
+                  className="text-xs"
+                />
+              </div>
+            </div>
+          )}
+          <DialogFooter className="gap-2">
+            <Button
+              variant="outline"
+              onClick={() => setDriverMoneyRejectTarget(null)}
+              disabled={!!driverMoneyBusyId}
+            >
+              Cancel
+            </Button>
+            <Button
+              onClick={() => void handleConfirmRejectDriverMoney()}
+              disabled={!!driverMoneyBusyId}
+              className="bg-rose-600 hover:bg-rose-700 text-white"
+            >
+              Confirm Rejection
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Driver QR Money Request Disbursement Modal */}
+      <Dialog
+        open={!!driverMoneyDisburseTarget}
+        onOpenChange={(v) => {
+          if (!v) setDriverMoneyDisburseTarget(null);
+        }}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-base">
+              <Banknote className="h-4 w-4 text-emerald-600" />
+              Disburse Driver Money Request
+            </DialogTitle>
+          </DialogHeader>
+          {driverMoneyDisburseTarget && (
+            <div className="space-y-3 py-1">
+              <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/5 p-3 text-xs space-y-1">
+                <p className="font-bold text-foreground">
+                  {driverMoneyDisburseTarget.request_number} — {driverMoneyDisburseTarget.driver_name}
+                </p>
+                <p className="text-muted-foreground">
+                  Amount:{" "}
+                  <strong className="text-emerald-700 dark:text-emerald-400">
+                    {driverMoneyDisburseTarget.currency === "USD"
+                      ? `USD $${Number(driverMoneyDisburseTarget.amount).toLocaleString()}`
+                      : formatMoney(Number(driverMoneyDisburseTarget.amount))}
+                  </strong>
+                  {" · Pay to: "}
+                  <strong className="text-foreground">
+                    {driverMoneyDisburseTarget.payment_phone || driverMoneyDisburseTarget.driver_phone}
+                  </strong>
+                </p>
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs">Disbursement Method</Label>
+                <select
+                  value={driverMoneyDisburseMethod}
+                  onChange={(e) => setDriverMoneyDisburseMethod(e.target.value as DriverMoneyPaymentMethod)}
+                  className="h-10 w-full rounded-md border border-input bg-background px-3 text-xs"
+                >
+                  <option value="mobile_money">Mobile Money (M-Pesa / Mixx / Airtel)</option>
+                  <option value="cash">Cash Voucher</option>
+                  <option value="bank_transfer">Bank Transfer</option>
+                </select>
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs">Transaction / Receipt Reference *</Label>
+                <Input
+                  value={driverMoneyDisburseRef}
+                  onChange={(e) => setDriverMoneyDisburseRef(e.target.value)}
+                  placeholder="e.g., MPESA-9X72KL8 or CASH-PV-014"
+                  className="h-10 text-xs font-mono"
+                />
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs">Finance Note (optional)</Label>
+                <Textarea
+                  rows={2}
+                  value={driverMoneyDisburseNote}
+                  onChange={(e) => setDriverMoneyDisburseNote(e.target.value)}
+                  placeholder="Optional disbursement remarks..."
+                  className="text-xs"
+                />
+              </div>
+            </div>
+          )}
+          <DialogFooter className="gap-2">
+            <Button
+              variant="outline"
+              onClick={() => setDriverMoneyDisburseTarget(null)}
+              disabled={!!driverMoneyBusyId}
+            >
+              Cancel
+            </Button>
+            <Button
+              onClick={() => void handleConfirmDisburseDriverMoney()}
+              disabled={!!driverMoneyBusyId}
+              className="bg-emerald-600 hover:bg-emerald-700 text-white"
+            >
+              Confirm &amp; Record Payment
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {/* Management Budget Line-by-Line Payment Review Modal */}
       <BudgetApprovalReviewDialog

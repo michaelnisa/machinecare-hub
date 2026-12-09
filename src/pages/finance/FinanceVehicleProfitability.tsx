@@ -288,7 +288,7 @@ export default function FinanceVehicleProfitability() {
                     <tr key={v.machineId} className="hover:bg-muted/30 transition-colors">
                       <td className="py-3.5 px-4">
                         <Link
-                          to={`/machines/${v.machineId}`}
+                          to={`/fleet/vehicles/${v.machineId}`}
                           className="font-bold text-foreground hover:text-primary transition-colors flex items-center gap-1.5"
                         >
                           <Truck className="h-3.5 w-3.5 text-muted-foreground" />

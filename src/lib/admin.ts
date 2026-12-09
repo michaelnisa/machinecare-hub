@@ -580,7 +580,9 @@ export async function provisionMachinecareTransportCompany(): Promise<{
         },
       ];
       localStorage.setItem(storageKey, JSON.stringify(starterApprovals));
-    } catch (_e) {}
+    } catch {
+      // non-fatal starter seed cache error
+    }
 
     return { success: true, orgId, isNew: true };
   } catch (err: any) {
@@ -631,17 +633,31 @@ export async function createFleetOrganization({
     const orgId = newOrg.id;
     const nowIso = new Date().toISOString();
 
-    // 2. Associate current authenticated user with new org
+    // 2. Associate current authenticated user with new org in user_roles
     const { data: authData } = await supabase.auth.getUser();
     if (authData?.user) {
       const userId = authData.user.id;
       try {
-        await (supabase as any).from("organisation_members").insert({
-          organisation_id: orgId,
-          user_id: userId,
-          role: "owner",
-        });
-      } catch (_e) {}
+        const { error: roleUpsertErr } = await (supabase as any)
+          .from("user_roles")
+          .upsert(
+            {
+              organisation_id: orgId,
+              user_id: userId,
+              role: "owner",
+            },
+            { onConflict: "user_id,organisation_id" },
+          );
+        if (roleUpsertErr) {
+          await (supabase as any).from("user_roles").insert({
+            organisation_id: orgId,
+            user_id: userId,
+            role: "owner",
+          });
+        }
+      } catch {
+        // non-fatal role association fallback
+      }
     }
 
     // 3. Seed demo data if requested
@@ -775,7 +791,9 @@ export async function createFleetOrganization({
           ];
           try {
             await supabase.from("tyres").insert(tyreRows as any);
-          } catch (_e) {}
+          } catch {
+            // non-fatal demo tyre seed error
+          }
         }
       } else {
         // Seed Standard Fleet (Medium duty distribution trucks: Isuzu Forward, Mitsubishi Fuso Canter, Toyota Hilux)

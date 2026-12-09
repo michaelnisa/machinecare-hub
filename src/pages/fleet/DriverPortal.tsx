@@ -36,6 +36,7 @@ import {
   Lock,
   Check,
   RotateCcw,
+  Banknote,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Input } from "@/components/ui/input";
@@ -58,6 +59,7 @@ import {
 import { QuickFuelDialog } from "@/components/QuickFuelDialog";
 import { TripExpenseDialog } from "@/components/TripExpenseDialog";
 import { DriverComplaintModal } from "@/components/fleet/DriverComplaintModal";
+import { DriverMoneyRequestDialog } from "@/components/fleet/DriverMoneyRequestDialog";
 import {
   SAFE_MACHINE_COLUMNS,
   SAFE_DRIVER_COLUMNS,
@@ -115,6 +117,7 @@ export default function DriverPortal() {
 
   // Change PIN modal state for logged-in driver
   const [changePinOpen, setChangePinOpen] = useState(false);
+  const [moneyRequestOpen, setMoneyRequestOpen] = useState(false);
   const [currentPin, setCurrentPin] = useState("");
   const [changeNewPin, setChangeNewPin] = useState("");
   const [changeConfirmPin, setChangeConfirmPin] = useState("");
@@ -1035,6 +1038,31 @@ export default function DriverPortal() {
                       <span className="text-[10px] text-muted-foreground">Walkaround checklist</span>
                     </Button>
                   )}
+                  {/* Ask for Money (Cash / Safari Float / Breakdown) */}
+                  {assignedVehicle && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      className="col-span-2 h-14 flex items-center justify-between p-3 border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                      onClick={() => setMoneyRequestOpen(true)}
+                    >
+                      <div className="flex items-center gap-2.5">
+                        <div className="p-1.5 rounded-lg bg-emerald-600 text-white">
+                          <Banknote className="h-5 w-5" />
+                        </div>
+                        <div className="text-left">
+                          <span className="font-bold text-xs block text-foreground">
+                            {isSwahili ? "Omba Pesa (Posho / Dharura)" : "Ask for Money (Float / Road Cash)"}
+                          </span>
+                          <span className="text-[10px] text-muted-foreground">
+                            {isSwahili ? "Tuma ombi la fedha moja kwa moja kwa usimamizi na uhasibu" : "Send cash advance or road expense request to Management & Finance"}
+                          </span>
+                        </div>
+                      </div>
+                      <ArrowRight className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                    </Button>
+                  )}
+
                   {/* Slide 10: Driver Complaints & Breakdown Action */}
                   <Button
                     type="button"
@@ -1063,6 +1091,17 @@ export default function DriverPortal() {
               <div className="p-4 rounded-xl bg-muted/30 text-center space-y-3">
                 <p className="text-xs text-muted-foreground">{t.noTrip}</p>
                 <div className="flex flex-wrap items-center justify-center gap-2">
+                  {assignedVehicle && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      className="gap-1.5 text-xs bg-emerald-600 hover:bg-emerald-700 text-white"
+                      onClick={() => setMoneyRequestOpen(true)}
+                    >
+                      <Banknote className="h-3.5 w-3.5" />
+                      <span>{isSwahili ? "Omba Pesa" : "Ask for Money"}</span>
+                    </Button>
+                  )}
                   {assignedVehicle && (
                     <Button
                       type="button"
@@ -1278,6 +1317,24 @@ export default function DriverPortal() {
           </form>
         </DialogContent>
       </Dialog>
+      {assignedVehicle && activeDriver && (
+        <DriverMoneyRequestDialog
+          open={moneyRequestOpen}
+          onOpenChange={setMoneyRequestOpen}
+          machine={{
+            id: assignedVehicle.id,
+            name: assignedVehicle.name,
+            plate_number: assignedVehicle.plate_number,
+            make: assignedVehicle.make,
+            model: assignedVehicle.model,
+          }}
+          tripId={activeTrip?.id || null}
+          defaultDriverId={activeDriver.id}
+          defaultDriverName={activeDriver.full_name}
+          defaultDriverPhone={activeDriver.phone || ""}
+          lang={lang}
+        />
+      )}
     </div>
   );
 }
