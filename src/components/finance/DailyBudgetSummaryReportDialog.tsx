@@ -79,19 +79,36 @@ export function DailyBudgetSummaryReportDialog({
     const loadPeriodRows = async () => {
       setLoading(true);
       try {
-        const { data, error } = await (supabase as any)
-          .from("finance_daily_budget_entries")
-          .select("*")
-          .eq("organisation_id", orgId)
-          .gte("budget_date", range.startDate)
-          .lte("budget_date", range.endDate)
-          .order("budget_date", { ascending: true })
-          .order("created_at", { ascending: true });
+        const PAGE_SIZE = 1000;
+        let offset = 0;
+        const collectedRows: any[] = [];
+        let queryError: any = null;
+        while (offset < 25000) {
+          const { data: chunk, error } = await (supabase as any)
+            .from("finance_daily_budget_entries")
+            .select("*")
+            .eq("organisation_id", orgId)
+            .gte("budget_date", range.startDate)
+            .lte("budget_date", range.endDate)
+            .order("budget_date", { ascending: true })
+            .order("created_at", { ascending: true })
+            .order("id", { ascending: true })
+            .range(offset, offset + PAGE_SIZE - 1);
+
+          if (error) {
+            queryError = error;
+            break;
+          }
+          if (!Array.isArray(chunk) || chunk.length === 0) break;
+          collectedRows.push(...chunk);
+          if (chunk.length < PAGE_SIZE) break;
+          offset += PAGE_SIZE;
+        }
 
         if (!cancelled) {
-          if (!error && Array.isArray(data)) {
+          if (!queryError) {
             setEntries(
-              data.map((d: any) => ({
+              collectedRows.map((d: any) => ({
                 id: d.id,
                 budget_date: d.budget_date,
                 description: d.description || "",

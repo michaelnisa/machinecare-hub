@@ -140,7 +140,7 @@ export default function FinanceOverview() {
             <div>
               <div className="flex items-center gap-2">
                 <span className="font-semibold text-sm text-foreground">
-                  {m.uninvoicedTripsCount} Completed Fleet {m.uninvoicedTripsCount === 1 ? "Trip" : "Trips"} Ready for Billing
+                  {m.uninvoicedTripsCount} Uninvoiced Fleet {m.uninvoicedTripsCount === 1 ? "Trip" : "Trips"} Ready for Billing
                 </span>
                 <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold bg-amber-500/10 text-amber-600 border border-amber-500/20">
                   Accrued Revenue: {formatMoney(m.uninvoicedFreightAmount || 0)}

@@ -480,6 +480,7 @@ function FuelDialog({ open, onOpenChange, machines, trips = [], userId, orgId, o
       fuel_litres: form.fuel_litres === "" ? null : Number(form.fuel_litres),
       fuel_cost: Number(form.fuel_cost) || 0,
       currency: form.currency,
+      payment_mode: "cash",
       station: form.station || null,
       notes: notesText || null,
       trip_id: selectedTripId !== "none" ? selectedTripId : null,

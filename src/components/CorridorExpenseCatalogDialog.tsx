@@ -24,6 +24,10 @@ import {
 } from "@/services/crossBorderCorridors";
 import { CreateCrossBorderRouteModal } from "@/components/fleet/CreateCrossBorderRouteModal";
 import {
+  pushOrgSharedStoreKey,
+  getActiveCloudSyncOrgId,
+} from "@/services/orgCloudSyncService";
+import {
   Search,
   Clock,
   MapPin,
@@ -104,10 +108,14 @@ export function CorridorExpenseCatalogDialog({
     ZAR: DEFAULT_USD_TO_ZAR_RATE,
   });
 
-  // Bank Settlement Accounts
+  // Bank Settlement Accounts (org-scoped + synced via org_shared_store)
   const [bankSettings, setBankSettings] = useState<BankSettings>(() => {
     try {
-      const saved = localStorage.getItem("fleet_corridor_bank_settings");
+      const orgId = getActiveCloudSyncOrgId();
+      const scopedKey = orgId ? `fleet_corridor_bank_settings_${orgId}` : "fleet_corridor_bank_settings";
+      const saved =
+        localStorage.getItem(scopedKey) ||
+        localStorage.getItem("fleet_corridor_bank_settings");
       if (saved) return JSON.parse(saved);
     } catch {
       // Ignore malformed stored settings
@@ -117,8 +125,11 @@ export function CorridorExpenseCatalogDialog({
 
   const saveBankSettings = () => {
     try {
-      localStorage.setItem("fleet_corridor_bank_settings", JSON.stringify(bankSettings));
-      toast.success("Bank & Settlement accounts saved for all corridor documents!");
+      const orgId = getActiveCloudSyncOrgId();
+      const scopedKey = orgId ? `fleet_corridor_bank_settings_${orgId}` : "fleet_corridor_bank_settings";
+      localStorage.setItem(scopedKey, JSON.stringify(bankSettings));
+      pushOrgSharedStoreKey(orgId, "bank_settings", bankSettings);
+      toast.success("Bank & Settlement accounts saved & synced across your organisation!");
       setActiveTab("catalog");
     } catch (e) {
       toast.error("Failed to save bank settings");

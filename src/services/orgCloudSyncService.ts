@@ -61,23 +61,64 @@ export function pushOrgSharedStoreKey(
 interface StoreBinding {
   storeKey: string;
   localKey: string;
+  legacyLocalKeys?: string[];
 }
 
 function getStandardBindings(orgId: string): StoreBinding[] {
   return [
-    { storeKey: "fleet_approvals", localKey: `mc_fleet_approvals_${orgId}` },
-    { storeKey: "custom_customers", localKey: "machinecare_custom_customers_v1" },
-    { storeKey: "custom_fuel_companies", localKey: "mc_custom_fuel_companies_v1" },
-    { storeKey: "custom_fuel_stations", localKey: "mc_custom_fuel_stations_v1" },
-    { storeKey: "smart_parts_catalog", localKey: `smart_parts_catalog_${orgId}` },
-    { storeKey: "smart_parts_issuance", localKey: `smart_parts_issuance_${orgId}` },
-    { storeKey: "driver_complaints", localKey: `machinecare_driver_complaints_${orgId}` },
-    { storeKey: "custom_corridors", localKey: "fleet_custom_corridors_v1" },
+    {
+      storeKey: "fleet_approvals",
+      localKey: `machinecare_fleet_approvals_v1_${orgId}`,
+      legacyLocalKeys: [`mc_fleet_approvals_${orgId}`],
+    },
+    {
+      storeKey: "custom_customers",
+      localKey: `mc_custom_registered_customers_${orgId}`,
+      legacyLocalKeys: ["mc_custom_registered_customers", "machinecare_custom_customers_v1"],
+    },
+    {
+      storeKey: "custom_fuel_companies",
+      localKey: `mc_custom_fuel_companies_v1_${orgId}`,
+      legacyLocalKeys: ["mc_custom_fuel_companies_v1"],
+    },
+    {
+      storeKey: "custom_fuel_stations",
+      localKey: `mc_custom_fuel_stations_v1_${orgId}`,
+      legacyLocalKeys: ["mc_custom_fuel_stations_v1"],
+    },
+    {
+      storeKey: "smart_parts_catalog",
+      localKey: `mc_smart_spares_catalog_${orgId}`,
+      legacyLocalKeys: [`smart_parts_catalog_${orgId}`],
+    },
+    {
+      storeKey: "smart_parts_issuance",
+      localKey: `mc_parts_issuance_history_${orgId}`,
+      legacyLocalKeys: [`smart_parts_issuance_${orgId}`],
+    },
+    {
+      storeKey: "driver_complaints",
+      localKey: `mc_driver_complaints_v1_${orgId}`,
+      legacyLocalKeys: [`machinecare_driver_complaints_${orgId}`],
+    },
+    {
+      storeKey: "custom_corridors",
+      localKey: `mc_custom_cross_border_corridors_${orgId}`,
+      legacyLocalKeys: ["mc_custom_cross_border_corridors", "fleet_custom_corridors_v1"],
+    },
     { storeKey: "company_budgets", localKey: `company_budgets_${orgId}` },
     { storeKey: "staff_workers_cache", localKey: `mc_staff_workers_${orgId}` },
     { storeKey: "staff_overtime_cache", localKey: `mc_staff_overtime_${orgId}` },
-    { storeKey: "bank_settings", localKey: "fleet_corridor_bank_settings" },
-    { storeKey: "receipt_payment_settings", localKey: "trip_receipt_payment_settings" },
+    {
+      storeKey: "bank_settings",
+      localKey: `fleet_corridor_bank_settings_${orgId}`,
+      legacyLocalKeys: ["fleet_corridor_bank_settings"],
+    },
+    {
+      storeKey: "receipt_payment_settings",
+      localKey: `trip_receipt_payment_settings_${orgId}`,
+      legacyLocalKeys: ["trip_receipt_payment_settings"],
+    },
   ];
 }
 
@@ -219,7 +260,7 @@ export async function syncAllOrgDataFromCloud(orgId: string): Promise<boolean> {
     const alreadySyncedBefore = localStorage.getItem(seededKey) === "1";
     const toUpload: { organisation_id: string; store_key: string; payload: unknown; updated_at: string }[] = [];
 
-    for (const { storeKey, localKey } of bindings) {
+    for (const { storeKey, localKey, legacyLocalKeys } of bindings) {
       const hasCloud = cloudMap.has(storeKey);
       const cloudVal = cloudMap.get(storeKey);
 
@@ -229,19 +270,31 @@ export async function syncAllOrgDataFromCloud(orgId: string): Promise<boolean> {
         } catch {
           // ignore storage quota errors
         }
-      } else if (!alreadySyncedBefore) {
-        // First-time sync — if local browser already has real data, upload it to share with all members
+      } else {
+        // Non-destructive migration: read from canonical org-scoped key (or legacy key if never uploaded yet)
         try {
-          const rawLocal = localStorage.getItem(localKey);
+          let rawLocal = localStorage.getItem(localKey);
+          if (!rawLocal && Array.isArray(legacyLocalKeys) && !alreadySyncedBefore) {
+            for (const legacyKey of legacyLocalKeys) {
+              const candidate = localStorage.getItem(legacyKey);
+              if (candidate) {
+                rawLocal = candidate;
+                break;
+              }
+            }
+          }
           if (rawLocal) {
             const parsed = JSON.parse(rawLocal);
             if (isNonEmptyPayload(parsed)) {
-              toUpload.push({
-                organisation_id: orgId,
-                store_key: storeKey,
-                payload: parsed,
-                updated_at: new Date().toISOString(),
-              });
+              localStorage.setItem(localKey, JSON.stringify(parsed));
+              if (!hasCloud || !isNonEmptyPayload(cloudVal)) {
+                toUpload.push({
+                  organisation_id: orgId,
+                  store_key: storeKey,
+                  payload: parsed,
+                  updated_at: new Date().toISOString(),
+                });
+              }
             }
           }
         } catch {

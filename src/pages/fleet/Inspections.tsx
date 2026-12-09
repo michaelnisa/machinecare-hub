@@ -343,7 +343,7 @@ export default function Inspections() {
             Inspections, Driver Complaints & Subsystem Tracking
           </h1>
           <p className="text-sm text-muted-foreground mt-0.5">
-            Mega Beverages Slides 10 & 11: Defect reporting, workshop findings triage, component-based repair classification & recurring failure radar.
+            Defect reporting, workshop findings triage, component-based repair classification & recurring failure radar.
           </p>
         </div>
 
@@ -1039,12 +1039,13 @@ export default function Inspections() {
         </TabsContent>
       </Tabs>
 
-      {/* Slide 10: Driver Complaint & Breakdown Modal */}
+      {/* Driver Complaint & Breakdown Modal */}
       <DriverComplaintModal
         open={complaintModalOpen}
         onOpenChange={setComplaintModalOpen}
+        organisationId={organisation?.id || profile?.organisation_id || ""}
         vehicles={machines}
-        onCreated={load}
+        onComplaintSubmitted={load}
       />
 
       {/* Slide 14: Smart Parts Finder Modal */}

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useMemo } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 import { supabase } from "@/integrations/supabase/client";
@@ -16,6 +16,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { syncTrakzeeFleet } from "@/services/trakzeeService";
+import { createGpsShareLink, listGpsShareLinks } from "@/services/gpsService";
 import { SAFE_MACHINE_COLUMNS, parseMachine, normalizeTelematicsStatus, isWorkshopAssetCategory, type TelematicsStatus } from "@/lib/fleet-metadata";
 import { formatNumber } from "@/lib/format";
 import { toast } from "sonner";
@@ -117,6 +118,7 @@ function createVehicleIcon(
 export default function LiveFleetMap() {
   const { organisation, profile } = useAuth();
   const { canWrite } = useUserRole();
+  const [searchParams] = useSearchParams();
 
   const [vehicles, setVehicles] = useState<TrackedVehicle[]>([]);
   const [loading, setLoading] = useState(true);
@@ -127,15 +129,28 @@ export default function LiveFleetMap() {
   const [followingVehicleId, setFollowingVehicleId] = useState<string | null>(null);
   const [mapLayer, setMapLayer] = useState<"streets" | "satellite">("streets");
 
-  // Share Dialog State
+  // Share Dialog State (signed expiring customer tracking token)
   const [shareModalOpen, setShareModalOpen] = useState(false);
   const [shareVehicle, setShareVehicle] = useState<TrackedVehicle | null>(null);
+  const [shareToken, setShareToken] = useState<string | null>(null);
+  const [generatingShare, setGeneratingShare] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
 
   const mapContainerRef = useRef<HTMLDivElement>(null);
   const mapInstanceRef = useRef<L.Map | null>(null);
   const markersRef = useRef<Map<string, L.Marker>>(new Map());
   const tileLayerRef = useRef<L.TileLayer | null>(null);
+  const followingVehicleIdRef = useRef<string | null>(null);
+  const selectedVehicleIdRef = useRef<string | null>(null);
+  const appliedQuerySelectedRef = useRef(false);
+
+  useEffect(() => {
+    followingVehicleIdRef.current = followingVehicleId;
+  }, [followingVehicleId]);
+
+  useEffect(() => {
+    selectedVehicleIdRef.current = selectedVehicle?.id ?? null;
+  }, [selectedVehicle]);
 
   // Load vehicles from Supabase
   const loadVehicles = async () => {
@@ -152,10 +167,26 @@ export default function LiveFleetMap() {
       const parsed = (data || [])
         .filter((m) => !isWorkshopAssetCategory(m.category, m.notes))
         .map((m, idx) => parseMachine(m, idx));
-      setVehicles(parsed as any as TrackedVehicle[]);
+      const nextVehicles = parsed as any as TrackedVehicle[];
+      setVehicles(nextVehicles);
 
-      if (followingVehicleId) {
-        const updated = (parsed as any[]).find((v) => v.id === followingVehicleId);
+      const querySelectedId = searchParams.get("selected");
+      if (querySelectedId && !appliedQuerySelectedRef.current) {
+        const queryMatch = nextVehicles.find((v) => v.id === querySelectedId);
+        if (queryMatch) {
+          appliedQuerySelectedRef.current = true;
+          setSelectedVehicle(queryMatch);
+          return;
+        }
+      }
+
+      const activeFollowId = followingVehicleIdRef.current;
+      const activeSelectedId = selectedVehicleIdRef.current;
+      if (activeFollowId) {
+        const updated = nextVehicles.find((v) => v.id === activeFollowId);
+        if (updated) setSelectedVehicle(updated);
+      } else if (activeSelectedId) {
+        const updated = nextVehicles.find((v) => v.id === activeSelectedId);
         if (updated) setSelectedVehicle(updated);
       }
     } catch (err: any) {
@@ -434,14 +465,41 @@ export default function LiveFleetMap() {
     }
   };
 
-  const handleOpenShare = (v: TrackedVehicle) => {
+  const handleOpenShare = async (v: TrackedVehicle) => {
     setShareVehicle(v);
+    setShareToken(null);
     setCopiedLink(false);
     setShareModalOpen(true);
+
+    const orgId = organisation?.id || profile?.organisation_id;
+    if (!orgId) return;
+    setGeneratingShare(true);
+    try {
+      const existing = await listGpsShareLinks(orgId, v.id);
+      const active = existing.find(
+        (l) => !l.revoked_at && new Date(l.expires_at).getTime() > Date.now()
+      );
+      if (active?.token) {
+        setShareToken(active.token);
+      } else {
+        const created = await createGpsShareLink(orgId, v.id, {
+          expiresInHours: 48,
+          label: `${v.plate_number || v.name} Live Customer Tracking`,
+          createdByName: profile?.full_name || "Fleet Controller",
+        });
+        if (created.success && created.link?.token) {
+          setShareToken(created.link.token);
+        } else {
+          toast.error(created.error || "Could not generate signed customer tracking link");
+        }
+      }
+    } finally {
+      setGeneratingShare(false);
+    }
   };
 
-  const shareUrl = shareVehicle
-    ? `${window.location.origin}/track/${shareVehicle.id}`
+  const shareUrl = shareToken
+    ? `${window.location.origin}/track/${shareToken}`
     : "";
 
   const handleCopyShareLink = () => {
@@ -858,12 +916,13 @@ export default function LiveFleetMap() {
             <div className="flex items-center gap-2">
               <Input
                 readOnly
-                value={shareUrl}
+                value={generatingShare ? "Generating signed customer tracking token..." : shareUrl}
                 className="font-mono text-xs h-9 bg-muted/60"
               />
               <Button
                 size="sm"
                 onClick={handleCopyShareLink}
+                disabled={generatingShare || !shareUrl}
                 className="h-9 px-3 gap-1 shrink-0"
               >
                 {copiedLink ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}

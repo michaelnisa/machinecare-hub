@@ -160,14 +160,47 @@ export default function ExecutiveReports() {
     }
   };
 
-  // Aggregate Metrics (Slide 17, 21, 22) - purely dynamic from live database
-  const totalFleetCost = useMemo(() => {
-    const maintenance = workOrders.reduce((acc, w) => acc + (Number(w.vendor_cost) || 0), 0);
-    const fuel = fuelLogs.reduce((acc, f) => acc + convertToTzs(Number(f.fuel_cost) || 0, f.currency), 0);
-    return { maintenance, fuel, total: maintenance + fuel };
-  }, [workOrders, fuelLogs]);
+  // Filter records by activeFrequency window (Daily = last 24h, Weekly = last 7d, Monthly = last 30d)
+  const periodCutoffMs = useMemo(() => {
+    const days = activeFrequency === "daily" ? 1 : activeFrequency === "weekly" ? 7 : 30;
+    return Date.now() - days * 86400000;
+  }, [activeFrequency]);
 
-  // Slide 11: 11 Component Failure Distribution
+  const scopedWorkOrders = useMemo(
+    () =>
+      workOrders.filter((w) => {
+        const dt = new Date(w.created_at || w.updated_at || 0).getTime();
+        return !Number.isFinite(dt) || dt === 0 || dt >= periodCutoffMs;
+      }),
+    [workOrders, periodCutoffMs]
+  );
+
+  const scopedFuelLogs = useMemo(
+    () =>
+      fuelLogs.filter((f) => {
+        const dt = new Date(f.recorded_at || f.created_at || 0).getTime();
+        return !Number.isFinite(dt) || dt === 0 || dt >= periodCutoffMs;
+      }),
+    [fuelLogs, periodCutoffMs]
+  );
+
+  const scopedComplaints = useMemo(
+    () =>
+      complaints.filter((c) => {
+        const dt = new Date(c.reported_at || c.created_at || 0).getTime();
+        return !Number.isFinite(dt) || dt === 0 || dt >= periodCutoffMs;
+      }),
+    [complaints, periodCutoffMs]
+  );
+
+  // Aggregate Metrics - purely dynamic from live database for the selected period
+  const totalFleetCost = useMemo(() => {
+    const maintenance = scopedWorkOrders.reduce((acc, w) => acc + (Number(w.vendor_cost) || 0), 0);
+    const fuel = scopedFuelLogs.reduce((acc, f) => acc + convertToTzs(Number(f.fuel_cost) || 0, f.currency), 0);
+    return { maintenance, fuel, total: maintenance + fuel };
+  }, [scopedWorkOrders, scopedFuelLogs]);
+
+  // 11 Component Failure Distribution
   const componentDistribution = useMemo(() => {
     const SUBSYSTEMS = [
       "Engine System",
@@ -183,14 +216,14 @@ export default function ExecutiveReports() {
       "Accident Repairs",
     ];
 
-    const totalIncidents = complaints.length + workOrders.length;
+    const totalIncidents = scopedComplaints.length + scopedWorkOrders.length;
 
     return SUBSYSTEMS.map((sysName) => {
       const keyword = sysName.split(" ")[0].toLowerCase();
-      const compCount = complaints.filter(
+      const compCount = scopedComplaints.filter(
         (c) => c.subsystem?.toLowerCase() === sysName.toLowerCase()
       ).length;
-      const matchedWos = workOrders.filter((w) => {
+      const matchedWos = scopedWorkOrders.filter((w) => {
         const text = `${w.title || ""} ${w.proposed_remedy || ""} ${w.description || ""}`.toLowerCase();
         return text.includes(keyword) || text.includes(sysName.toLowerCase());
       });
@@ -203,12 +236,12 @@ export default function ExecutiveReports() {
         jobs,
         cost,
         pct,
-        delta: "0.0%",
+        delta: "—",
       };
     });
-  }, [complaints, workOrders]);
+  }, [scopedComplaints, scopedWorkOrders]);
 
-  // Slide 12: Maintenance Source & Repair Location Tracking
+  // Maintenance Source & Repair Location Tracking
   const locationStats = useMemo(() => {
     let onsiteJobs = 0;
     let offsiteJobs = 0;
@@ -217,7 +250,7 @@ export default function ExecutiveReports() {
     let offsiteCost = 0;
     let outsourcedCost = 0;
 
-    workOrders.forEach((w) => {
+    scopedWorkOrders.forEach((w) => {
       const remedy = `${w.proposed_remedy || ""} ${w.title || ""} ${w.description || ""}`.toLowerCase();
       const cost = Number(w.vendor_cost || 0);
       if (w.is_outsourced || remedy.includes("[location: outsourced]") || remedy.includes("outsourced")) {
@@ -241,7 +274,7 @@ export default function ExecutiveReports() {
         jobs: onsiteJobs,
         cost: onsiteCost,
         sharePct: totalCost > 0 ? Math.round((onsiteCost / totalCost) * 100) : 0,
-        tatHours: onsiteJobs > 0 ? "14.2 hrs" : "—",
+        tatHours: "—",
       },
       {
         location: "Offsite (Roadside Field Rescue)",
@@ -249,7 +282,7 @@ export default function ExecutiveReports() {
         jobs: offsiteJobs,
         cost: offsiteCost,
         sharePct: totalCost > 0 ? Math.round((offsiteCost / totalCost) * 100) : 0,
-        tatHours: offsiteJobs > 0 ? "6.8 hrs" : "—",
+        tatHours: "—",
       },
       {
         location: "Outsourced (Contractors & Dealers)",
@@ -257,35 +290,36 @@ export default function ExecutiveReports() {
         jobs: outsourcedJobs,
         cost: outsourcedCost,
         sharePct: totalCost > 0 ? Math.round((outsourcedCost / totalCost) * 100) : 0,
-        tatHours: outsourcedJobs > 0 ? "36.0 hrs" : "—",
+        tatHours: "—",
       },
     ];
-  }, [workOrders]);
+  }, [scopedWorkOrders]);
 
   const contractorPerformance = useMemo(() => {
     if (vendors.length === 0) return [];
     return vendors.map((v) => {
-      const vWos = workOrders.filter((w) => w.vendor_id === v.id || (w.title || "").toLowerCase().includes(v.name.toLowerCase()));
+      const vWos = scopedWorkOrders.filter((w) => w.vendor_id === v.id || (w.title || "").toLowerCase().includes(v.name.toLowerCase()));
       const spend = vWos.reduce((acc, w) => acc + (Number(w.vendor_cost) || 0), 0);
+      const completed = vWos.filter((w) => ["done", "closed"].includes(w.status)).length;
       return {
         id: v.id,
         name: v.name,
         specialty: v.specialization || "External Commercial Contractor",
         jobs: vWos.length,
         spend,
-        slaRating: vWos.length > 0 ? 98 : 0,
+        slaRating: vWos.length > 0 ? Math.round((completed / vWos.length) * 100) : 0,
         warrantyCoverage: v.notes?.includes("warranty") ? "Warranty Active" : "Authorized Workshop",
       };
     });
-  }, [vendors, workOrders]);
+  }, [vendors, scopedWorkOrders]);
 
-  // Slide 17: Cost per Kilometer (CPK) Analytics Table
+  // Cost per Kilometer (CPK) Analytics Table
   const cpkVehicleAnalytics = useMemo(() => {
     return vehicles.map((v) => {
       const odo = v.current_odometer_km && v.current_odometer_km > 0 ? Number(v.current_odometer_km) : 0;
-      const vWos = workOrders.filter((w) => w.machine_id === v.id);
+      const vWos = scopedWorkOrders.filter((w) => w.machine_id === v.id);
       const maintSpend = vWos.reduce((acc, w) => acc + (Number(w.vendor_cost) || 0), 0);
-      const vFuels = fuelLogs.filter((f) => f.machine_id === v.id);
+      const vFuels = scopedFuelLogs.filter((f) => f.machine_id === v.id);
       const fuelSpend = vFuels.reduce((acc, f) => acc + convertToTzs(Number(f.fuel_cost) || 0, f.currency), 0);
       const totalSpend = maintSpend + fuelSpend;
       const cpkValue = odo > 0 ? Math.round(totalSpend / odo) : 0;
@@ -308,7 +342,7 @@ export default function ExecutiveReports() {
         rating,
       };
     });
-  }, [vehicles, workOrders, fuelLogs]);
+  }, [vehicles, scopedWorkOrders, scopedFuelLogs]);
 
   // Slide 15: Parts Issued per Technician Report
   const technicianPartsIssuance = useMemo(() => {
@@ -401,11 +435,14 @@ export default function ExecutiveReports() {
     return list;
   }, [vehicles]);
 
-  // CSV Exporter (Slide 22)
+  // CSV Exporter (branded to active organisation)
   const handleExportCsv = () => {
     const todayStr = new Date().toISOString().split("T")[0];
+    const safeOrgSlug = (companyDisplayName || "Fleet").replace(/[^A-Za-z0-9]+/g, "_").replace(/^_|_$/g, "");
+    const totalFleetKm = vehicles.reduce((acc, v) => acc + (Number(v.current_odometer_km) || 0), 0);
+    const liveAvgCpk = totalFleetKm > 0 ? Math.round(totalFleetCost.total / totalFleetKm) : 0;
     const rows: string[] = [];
-    rows.push(`"MEGA BEVERAGES - CORPORATE FLEET MANAGEMENT EXECUTIVE REPORT (${activeFrequency.toUpperCase()})"`);
+    rows.push(`"${companyDisplayName.toUpperCase()} - FLEET MANAGEMENT EXECUTIVE REPORT (${activeFrequency.toUpperCase()})"`);
     rows.push(`"Organisation","${companyDisplayName}"`);
     rows.push(`"Report Frequency","${activeFrequency.toUpperCase()}"`);
     rows.push(`"Generated At","${new Date().toLocaleString()}"`);
@@ -415,7 +452,7 @@ export default function ExecutiveReports() {
     rows.push(`"Total Operating & Maintenance Cost","TZS ${totalFleetCost.total.toLocaleString()}"`);
     rows.push(`"Direct Workshop & Contractor Maintenance","TZS ${totalFleetCost.maintenance.toLocaleString()}"`);
     rows.push(`"Commercial Fleet Fuel Spend","TZS ${totalFleetCost.fuel.toLocaleString()}"`);
-    rows.push(`"Fleetwide Benchmark Cost-per-Kilometer (CPK)","TZS 1,850 / km"`);
+    rows.push(`"Fleetwide Cost-per-Kilometer (CPK)","${liveAvgCpk > 0 ? `TZS ${liveAvgCpk.toLocaleString()} / km` : "N/A"}"`);
     rows.push("");
 
     rows.push(`"--- COST-PER-KILOMETER (CPK) PER VEHICLE ---"`);
@@ -457,20 +494,12 @@ export default function ExecutiveReports() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.setAttribute("download", `Mega_Beverages_${activeFrequency.toUpperCase()}_Executive_Report_${todayStr}.csv`);
+    a.setAttribute("download", `${safeOrgSlug}_${activeFrequency.toUpperCase()}_Executive_Report_${todayStr}.csv`);
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
     URL.revokeObjectURL(url);
     toast.success(`${activeFrequency.toUpperCase()} Report exported successfully (CSV & Excel Compatible)`);
-  };
-
-  // Scheduled Digest Simulation (Slide 23)
-  const handleSimulateScheduledDigest = () => {
-    toast.success("Automated Scheduled Digest Dispatched!", {
-      description: `Daily/Weekly PDF & Excel report package delivered to Fleet Management, Procurement, and Financial Controller via background email queue.`,
-      duration: 5000,
-    });
   };
 
   if (loading) return <PageLoader />;
@@ -511,9 +540,6 @@ export default function ExecutiveReports() {
                 <h1 className="text-2xl font-bold tracking-tight text-foreground">
                   Executive Reports & Cost Management
                 </h1>
-                <Badge className="bg-blue-500/15 text-blue-700 dark:text-blue-300 border-blue-500/30">
-                  Slides 11, 12, 15, 17, 20, 21, 22, 23
-                </Badge>
                 {isEnterpriseFleet(organisation) && (
                   <Badge variant="outline" className="text-[10px] font-bold bg-primary text-white border-0 gap-1 px-2 py-0.5 shadow-xs">
                     Enterprise
@@ -569,19 +595,7 @@ export default function ExecutiveReports() {
             Clean Test Data
           </Button>
 
-          {/* Slide 23: Scheduled Digest Simulator */}
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={handleSimulateScheduledDigest}
-            className="gap-1.5 text-xs font-semibold border-primary/30 text-primary hover:bg-primary/5"
-            title="Generate scheduled automated report dispatch"
-          >
-            <Send className="h-3.5 w-3.5" />
-            Scheduled Digest
-          </Button>
-
-          {/* Slide 22: PDF / Print */}
+          {/* PDF / Print */}
           <Button
             variant="outline"
             size="sm"

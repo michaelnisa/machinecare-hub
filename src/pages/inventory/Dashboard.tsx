@@ -32,6 +32,9 @@ export default function InventoryDashboard() {
   const [topMachines, setTopMachines] = useState<
     { name: string; cost: number }[]
   >([]);
+  const [fastMovingItems, setFastMovingItems] = useState<
+    { name: string; partNo: string; category: string; issuedCount: number; txnCount: number }[]
+  >([]);
 
   const load = async () => {
     if (!profile) return;
@@ -58,14 +61,13 @@ export default function InventoryDashboard() {
       (supabase as any)
         .from("stock_transactions")
         .select(
-          "quantity, machine_id, machines(name), inventory_items(unit_cost)",
+          "quantity, item_id, machine_id, machines(name), inventory_items(id, name, part_number, category, unit_cost)",
         )
         .in("transaction_type", ["issue", "consumption"])
-        .not("machine_id", "is", null)
         .gte("created_at", monthStart.toISOString()),
       (supabase as any)
         .from("stock_transactions")
-        .select("id, transaction_type, quantity, created_at, notes, machine_id, machines(name), inventory_items(id, name, unit_cost)")
+        .select("id, transaction_type, quantity, created_at, reason, machine_id, machines(name), inventory_items(id, name, unit_cost)")
         .order("created_at", { ascending: false })
         .limit(6),
     ]);
@@ -75,17 +77,36 @@ export default function InventoryDashboard() {
     setBalances(b ?? []);
     setRecentMovements(movData ?? []);
     const costMap: Record<string, { name: string; cost: number }> = {};
+    const velocityMap: Record<string, { name: string; partNo: string; category: string; issuedCount: number; txnCount: number }> = {};
     (txns ?? []).forEach((t: any) => {
-      const cost =
-        Math.abs(Number(t.quantity)) *
-        Number(t.inventory_items?.unit_cost ?? 0);
-      const e = costMap[t.machine_id] ?? {
-        name: t.machines?.name ?? "—",
-        cost: 0,
-      };
-      e.cost += cost;
-      costMap[t.machine_id] = e;
+      const qty = Math.abs(Number(t.quantity || 0));
+      const cost = qty * Number(t.inventory_items?.unit_cost ?? 0);
+      if (t.machine_id) {
+        const e = costMap[t.machine_id] ?? {
+          name: t.machines?.name ?? "—",
+          cost: 0,
+        };
+        e.cost += cost;
+        costMap[t.machine_id] = e;
+      }
+      if (t.item_id) {
+        const v = velocityMap[t.item_id] ?? {
+          name: t.inventory_items?.name ?? "Item",
+          partNo: t.inventory_items?.part_number || `SKU-${String(t.item_id).slice(0, 6).toUpperCase()}`,
+          category: t.inventory_items?.category || "Spares",
+          issuedCount: 0,
+          txnCount: 0,
+        };
+        v.issuedCount += qty;
+        v.txnCount += 1;
+        velocityMap[t.item_id] = v;
+      }
     });
+    setFastMovingItems(
+      Object.values(velocityMap)
+        .sort((a, b2) => b2.issuedCount - a.issuedCount)
+        .slice(0, 5),
+    );
     setTopMachines(
       Object.values(costMap)
         .sort((a, b2) => b2.cost - a.cost)
@@ -335,73 +356,33 @@ export default function InventoryDashboard() {
           </Badge>
         </div>
 
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
-          {[
-            {
-              rank: 1,
-              name: "Scania Fuel Filter Separator",
-              partNo: "SCA-2195142",
-              category: "Fuel System",
-              issuedCount: 28,
-              turnRate: "4.8x / mo",
-              status: "High Velocity",
-            },
-            {
-              rank: 2,
-              name: "Howo Drive Brake Linings",
-              partNo: "HOWO-WG9100440027",
-              category: "Brake System",
-              issuedCount: 22,
-              turnRate: "3.9x / mo",
-              status: "High Velocity",
-            },
-            {
-              rank: 3,
-              name: "Cummins Heavy Lube Filter",
-              partNo: "CUM-LF9009",
-              category: "Engine System",
-              issuedCount: 18,
-              turnRate: "3.6x / mo",
-              status: "High Velocity",
-            },
-            {
-              rank: 4,
-              name: "Total Rubia 15W-40 Oil (208L)",
-              partNo: "LUB-15W40-DRUM",
-              category: "Engine System",
-              issuedCount: 16,
-              turnRate: "3.2x / mo",
-              status: "Consistent Demand",
-            },
-            {
-              rank: 5,
-              name: "Actros Brake Pad Overhaul Kit",
-              partNo: "MB-0004204520",
-              category: "Brake System",
-              issuedCount: 12,
-              turnRate: "2.8x / mo",
-              status: "Consistent Demand",
-            },
-          ].map((item) => (
-            <div
-              key={item.partNo}
-              className="p-3 rounded-lg border border-border bg-muted/20 space-y-1.5 text-xs hover:border-primary/40 transition-colors"
-            >
-              <div className="flex items-center justify-between">
-                <span className="flex h-5 w-5 items-center justify-center rounded-full bg-primary/10 text-primary text-[10px] font-bold">
-                  #{item.rank}
-                </span>
-                <span className="font-mono text-[10px] text-muted-foreground">{item.turnRate}</span>
+        {fastMovingItems.length === 0 ? (
+          <div className="flex flex-col items-center justify-center py-6 text-center text-xs text-muted-foreground">
+            No parts issued or consumed this month yet. Fast-moving SKUs appear automatically from live stock issues.
+          </div>
+        ) : (
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
+            {fastMovingItems.map((item, idx) => (
+              <div
+                key={`${item.partNo}-${idx}`}
+                className="p-3 rounded-lg border border-border bg-muted/20 space-y-1.5 text-xs hover:border-primary/40 transition-colors"
+              >
+                <div className="flex items-center justify-between">
+                  <span className="flex h-5 w-5 items-center justify-center rounded-full bg-primary/10 text-primary text-[10px] font-bold">
+                    #{idx + 1}
+                  </span>
+                  <span className="font-mono text-[10px] text-muted-foreground">{item.txnCount}x / mo</span>
+                </div>
+                <div className="font-semibold text-foreground line-clamp-1">{item.name}</div>
+                <div className="font-mono text-[10px] text-muted-foreground truncate">{item.partNo}</div>
+                <div className="pt-1 flex items-center justify-between text-[11px] border-t border-border/40">
+                  <span className="text-muted-foreground">{item.category}</span>
+                  <span className="font-bold text-foreground">{item.issuedCount} issued</span>
+                </div>
               </div>
-              <div className="font-semibold text-foreground line-clamp-1">{item.name}</div>
-              <div className="font-mono text-[10px] text-muted-foreground truncate">{item.partNo}</div>
-              <div className="pt-1 flex items-center justify-between text-[11px] border-t border-border/40">
-                <span className="text-muted-foreground">{item.category}</span>
-                <span className="font-bold text-foreground">{item.issuedCount} issued</span>
-              </div>
-            </div>
-          ))}
-        </div>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* Recent Stock Movements Feed */}
@@ -437,7 +418,7 @@ export default function InventoryDashboard() {
                       <div className="font-medium truncate">{tx.inventory_items?.name ?? "Item"}</div>
                       <div className="text-xs text-muted-foreground">
                         {tx.machines?.name ? `Machine: ${tx.machines.name} · ` : ""}
-                        {tx.notes || tx.transaction_type}
+                        {tx.reason || tx.notes || tx.transaction_type}
                         {tx.created_at ? ` · ${formatDate(tx.created_at)}` : ""}
                       </div>
                     </div>

@@ -171,9 +171,9 @@ export default function FleetDashboard() {
     }
   };
 
-  const load = async () => {
+  const load = async (silent = false) => {
     if (!profile) return;
-    setLoading(true);
+    if (!silent) setLoading(true);
     const todayStartISO = new Date(new Date().setHours(0, 0, 0, 0)).toISOString();
     const [
       { data: docs },
@@ -267,12 +267,12 @@ export default function FleetDashboard() {
   useEffect(() => {
     load();
     const timer = setInterval(() => {
-      if (document.visibilityState === "visible") load();
+      if (document.visibilityState === "visible") void load(true);
     }, 30000);
     const handleVis = () => {
-      if (document.visibilityState === "visible") load();
+      if (document.visibilityState === "visible") void load(true);
     };
-    const handleFuelSync = () => load();
+    const handleFuelSync = () => void load(true);
     document.addEventListener("visibilitychange", handleVis);
     window.addEventListener("mc_fuel_updated", handleFuelSync);
     return () => {
@@ -605,12 +605,12 @@ export default function FleetDashboard() {
     if (totalTripKm > 0 && totalOperatingFuelCost > 0) {
       return Math.round(totalOperatingFuelCost / totalTripKm);
     }
-    return 1850; // Standard commercial fleet benchmark TZS / km
+    return 0;
   }, [totalTripKm, totalOperatingFuelCost]);
 
-  // PM compliance rate
+  // PM compliance rate (live schedules only; null when no schedules exist)
   const pmComplianceRate = useMemo(() => {
-    if (schedules.length === 0) return 96.5;
+    if (schedules.length === 0) return null;
     const overdue = schedules.filter((s: any) => {
       if (s.next_due_date && new Date(s.next_due_date).getTime() < Date.now()) return true;
       return false;
@@ -624,20 +624,20 @@ export default function FleetDashboard() {
     return smartSpares.filter((s) => s.stock_quantity <= s.min_reorder_level);
   }, [smartSpares]);
 
-  // Slide 11: Component-Based Failure Classification
+  // Component-Based Failure Classification (strictly live database work orders — zero fabricated counts/costs)
   const componentFailureStats = useMemo(() => {
     const rawSystems = [
-      { id: "engine", label: "Engine System", benchmarkPct: 24, baseCost: 4800000, color: "bg-blue-500" },
-      { id: "brake", label: "Brake System", benchmarkPct: 20, baseCost: 3200000, color: "bg-red-500" },
-      { id: "suspension", label: "Suspension System", benchmarkPct: 15, baseCost: 2800000, color: "bg-orange-500" },
-      { id: "fuel", label: "Fuel System", benchmarkPct: 12, baseCost: 2100000, color: "bg-amber-500" },
-      { id: "transmission", label: "Transmission System", benchmarkPct: 9, baseCost: 1950000, color: "bg-purple-500" },
-      { id: "electrical", label: "Electrical System", benchmarkPct: 6, baseCost: 950000, color: "bg-yellow-500" },
-      { id: "steering", label: "Steering System", benchmarkPct: 5, baseCost: 850000, color: "bg-indigo-500" },
-      { id: "air", label: "Air System", benchmarkPct: 4, baseCost: 650000, color: "bg-teal-500" },
-      { id: "electronics", label: "Electronics System", benchmarkPct: 3, baseCost: 550000, color: "bg-cyan-500" },
-      { id: "body", label: "Body Works", benchmarkPct: 1, baseCost: 350000, color: "bg-emerald-500" },
-      { id: "accident", label: "Accident Repairs", benchmarkPct: 1, baseCost: 450000, color: "bg-rose-500" },
+      { id: "engine", label: "Engine System", color: "bg-blue-500" },
+      { id: "brake", label: "Brake System", color: "bg-red-500" },
+      { id: "suspension", label: "Suspension System", color: "bg-orange-500" },
+      { id: "fuel", label: "Fuel System", color: "bg-amber-500" },
+      { id: "transmission", label: "Transmission System", color: "bg-purple-500" },
+      { id: "electrical", label: "Electrical System", color: "bg-yellow-500" },
+      { id: "steering", label: "Steering System", color: "bg-indigo-500" },
+      { id: "air", label: "Air System", color: "bg-teal-500" },
+      { id: "electronics", label: "Electronics System", color: "bg-cyan-500" },
+      { id: "body", label: "Body Works", color: "bg-emerald-500" },
+      { id: "accident", label: "Accident Repairs", color: "bg-rose-500" },
     ];
 
     const totalOrders = allWorkOrders.length;
@@ -646,40 +646,41 @@ export default function FleetDashboard() {
         const text = `${w.proposed_remedy || ""} ${w.description || ""} ${w.title || ""}`.toLowerCase();
         return text.includes(sys.id) || text.includes(sys.label.toLowerCase());
       });
-      const count = matching.length > 0 ? matching.length : Math.round((sys.benchmarkPct / 100) * (totalOrders || 38));
-      const totalCost = matching.reduce((acc, m) => acc + (m.vendor_cost || 0), 0) || sys.baseCost;
+      const count = matching.length;
+      const totalCost = matching.reduce((acc, m) => acc + (Number(m.vendor_cost) || 0), 0);
+      const percentage = totalOrders > 0 ? Math.round((count / totalOrders) * 100) : 0;
       return {
         ...sys,
-        count: Math.max(1, count),
+        count,
         totalCost,
-        percentage: sys.benchmarkPct,
+        percentage,
       };
     });
   }, [allWorkOrders]);
 
-  // Slide 12: Maintenance Source & Contractor SLA Tracking
+  // Maintenance Source & Contractor SLA Tracking (strictly live database work orders)
   const maintenanceSourceStats = useMemo(() => {
-    const total = Math.max(1, allWorkOrders.length);
+    const total = allWorkOrders.length;
     const outsourcedOrders = allWorkOrders.filter(
       (w) => w.is_outsourced || (w.description || "").includes("[Repair Location Source]: Outsourced") || (w.proposed_remedy || "").includes("outsourced")
     );
     const offsiteOrders = allWorkOrders.filter(
       (w) => (w.description || "").includes("[Repair Location Source]: Offsite") || (w.proposed_remedy || "").includes("offsite")
     );
-    const onsiteCount = Math.max(0, total - outsourcedOrders.length - offsiteOrders.length) || 28;
-    const offsiteCount = offsiteOrders.length || 5;
-    const outsourcedCount = outsourcedOrders.length || 4;
+    const outsourcedCount = outsourcedOrders.length;
+    const offsiteCount = offsiteOrders.length;
+    const onsiteCount = Math.max(0, total - outsourcedCount - offsiteCount);
     const grandTotal = onsiteCount + offsiteCount + outsourcedCount;
 
-    const totalOutsourcedSpend = outsourcedOrders.reduce((acc, w) => acc + (w.vendor_cost || 0), 0) || 14850000;
+    const totalOutsourcedSpend = outsourcedOrders.reduce((acc, w) => acc + (Number(w.vendor_cost) || 0), 0);
 
     return {
       onsiteCount,
-      onsitePct: Math.round((onsiteCount / grandTotal) * 100),
+      onsitePct: grandTotal > 0 ? Math.round((onsiteCount / grandTotal) * 100) : 0,
       offsiteCount,
-      offsitePct: Math.round((offsiteCount / grandTotal) * 100),
+      offsitePct: grandTotal > 0 ? Math.round((offsiteCount / grandTotal) * 100) : 0,
       outsourcedCount,
-      outsourcedPct: Math.round((outsourcedCount / grandTotal) * 100),
+      outsourcedPct: grandTotal > 0 ? Math.round((outsourcedCount / grandTotal) * 100) : 0,
       totalOutsourcedSpend,
     };
   }, [allWorkOrders]);
@@ -1116,11 +1117,15 @@ export default function FleetDashboard() {
                     PM Service Compliance
                   </div>
                   <div className="mt-2 text-2xl font-bold tracking-tight text-foreground">
-                    {pmComplianceRate}%
+                    {pmComplianceRate !== null ? `${pmComplianceRate}%` : "—"}
                   </div>
-                  <div className="mt-1 text-xs text-emerald-600 dark:text-emerald-400 flex items-center gap-1 font-medium">
-                    <CheckCircle2 className="h-3 w-3" />
-                    Target &gt; 92% SLA reached
+                  <div className="mt-1 text-xs text-muted-foreground flex items-center gap-1 font-medium">
+                    <CheckCircle2 className="h-3 w-3 text-emerald-600" />
+                    {pmComplianceRate === null
+                      ? "No PM schedules configured"
+                      : pmComplianceRate >= 92
+                      ? "Target > 92% SLA reached"
+                      : "Below 92% target — check overdue PMs"}
                   </div>
                 </div>
                 <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
@@ -1149,7 +1154,7 @@ export default function FleetDashboard() {
               </div>
               <div className="mt-3">
                 <Link
-                  to="/fleet/vehicles"
+                  to="/fleet/vehicles?tab=plant"
                   className="text-xs font-medium text-primary hover:underline inline-flex items-center gap-1"
                 >
                   View Workshop Assets <ArrowUpRight className="h-3 w-3" />
@@ -1217,13 +1222,19 @@ export default function FleetDashboard() {
                 ))}
               </div>
 
-              <div className="rounded-lg border border-amber-500/20 bg-amber-500/5 p-3 flex items-start gap-2 text-xs text-amber-800 dark:text-amber-300">
-                <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" />
-                <div className="leading-relaxed">
-                  <span className="font-semibold">Recurring Failure Trend Detected: </span>
-                  Brake System & Suspension comprise 35% of all workshop job interventions on 6x4 haulage tractors. Inspect lining wear during next PM cycle.
-                </div>
-              </div>
+              {allWorkOrders.length > 0 && (() => {
+                const topSys = [...componentFailureStats].sort((a, b) => b.count - a.count)[0];
+                if (!topSys || topSys.count === 0) return null;
+                return (
+                  <div className="rounded-lg border border-amber-500/20 bg-amber-500/5 p-3 flex items-start gap-2 text-xs text-amber-800 dark:text-amber-300">
+                    <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" />
+                    <div className="leading-relaxed">
+                      <span className="font-semibold">Top Maintenance Subsystem: </span>
+                      {topSys.label} accounts for {topSys.count} job{topSys.count === 1 ? "" : "s"} ({topSys.percentage}%) of recorded workshop interventions.
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
 
             {/* Slide 12: Maintenance Source & Contractor Performance */}
@@ -1624,37 +1635,6 @@ export default function FleetDashboard() {
                     }>{g.highestPriority}</span>
                     <span className="rounded-full bg-muted px-2 py-0.5 text-xs font-semibold">{g.count}</span>
                   </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-
-        <div className="rounded-xl border border-border bg-card p-5">
-          <div className="mb-3 flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <AlertTriangle className="h-4 w-4 text-muted-foreground" />
-              <h2 className="text-sm font-medium text-foreground">{t.fleet.recentFaultReports}</h2>
-            </div>
-            <Link to="/fault-reports" className="text-xs font-medium text-primary hover:underline">
-              {t.fleet.viewAll}
-            </Link>
-          </div>
-          {recentFaults.length === 0 ? (
-            <EmptyState
-              icon={<AlertTriangle className="h-5 w-5" />}
-              title="No fault reports"
-              description="Faults reported from the QR scan page or manually will show up here."
-            />
-          ) : (
-            <div className="space-y-2">
-              {recentFaults.map((f) => (
-                <div key={f.id} className="rounded-lg border border-border px-3 py-2 text-sm">
-                  <div className="flex items-center justify-between">
-                    <span className="font-medium">{vehicleLabel(f.machine_id)}</span>
-                    <span className="text-xs text-muted-foreground">{formatDistanceToNow(new Date(f.created_at), { addSuffix: true })}</span>
-                  </div>
-                  <div className="mt-0.5 line-clamp-1 text-xs text-muted-foreground">{f.description}</div>
                 </div>
               ))}
             </div>

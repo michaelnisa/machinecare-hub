@@ -100,11 +100,84 @@ export function isFuelBillLinkedToFuelLogs(
 export function isImmediateCashFuelLog(log: {
   payment_mode?: string | null;
   supplier_bill_id?: string | null;
+  requisition_id?: string | null;
 }): boolean {
   if (log.supplier_bill_id) return false;
   const mode = String(log.payment_mode || "").toLowerCase();
-  if (mode === "station_credit") return false;
+  if (mode === "station_credit") {
+    // Direct /fuel logs (explicitly requisition_id === null) have no Station Credit AP
+    // billing pipeline; treat them as immediate cash outflows so pre-Dec-8 and direct
+    // fuel logs are never hidden from Cash Flow.
+    if ("requisition_id" in log && log.requisition_id === null) return true;
+    return false;
+  }
   return true;
+}
+
+/**
+ * Safely computes a trip's estimated commercial freight value without multiplying
+ * TZS fallback costs by a USD exchange rate.
+ */
+export function computeTripBillingEstimate(trip?: {
+  cargo_description?: string | null;
+  cost?: number | null;
+} | null): {
+  amount: number;
+  currency: "USD" | "TZS";
+  amountTzs: number;
+  exchangeRate: number;
+} {
+  const meta = parseCargoMeta(trip?.cargo_description);
+  const rate = Number(meta?.exchange_rate) || 2600;
+  const explicitBilling = Number(meta?.client_billing_amount || 0);
+  if (explicitBilling > 0) {
+    const cur: "USD" | "TZS" =
+      String(meta?.billing_currency || meta?.currency || "TZS").toUpperCase() === "USD"
+        ? "USD"
+        : "TZS";
+    const amountTzs = cur === "USD" ? Math.round(explicitBilling * rate) : Math.round(explicitBilling);
+    return { amount: explicitBilling, currency: cur, amountTzs, exchangeRate: rate };
+  }
+  // Fallback derived from operational trip cost or baseline is ALWAYS in TZS
+  const fallbackTzs = Math.round(Number(trip?.cost || 0) * 1.35) || 1500000;
+  return { amount: fallbackTzs, currency: "TZS", amountTzs: fallbackTzs, exchangeRate: rate };
+}
+
+/**
+ * Checks whether a trip is truly invoiced against live (non-cancelled) finance_invoices.
+ * Prevents stale meta.invoice_id tags from deleted/reset invoices from locking trips out.
+ */
+export function isTripLinkedToActiveInvoice(
+  trip: { id?: string | null; cargo_description?: string | null },
+  invoices: Array<{ id?: string | null; invoice_number?: string | null; trip_id?: string | null; notes?: string | null; status?: string | null }>
+): boolean {
+  const activeInvoices = (invoices || []).filter((inv) => inv && inv.status !== "cancelled");
+  const invoicedTripIds = new Set<string>();
+  const activeInvoiceIds = new Set<string>();
+  const activeInvoiceNumbers = new Set<string>();
+
+  for (const inv of activeInvoices) {
+    if (inv.id) activeInvoiceIds.add(String(inv.id));
+    if (inv.invoice_number) activeInvoiceNumbers.add(String(inv.invoice_number).trim().toUpperCase());
+    if (inv.trip_id) invoicedTripIds.add(String(inv.trip_id));
+    if (inv.notes?.includes("[CONSOLIDATED_TRIPS:")) {
+      try {
+        const match = inv.notes.match(/\[CONSOLIDATED_TRIPS:(.*?)\]/);
+        if (match && match[1]) {
+          const ids = JSON.parse(match[1]);
+          if (Array.isArray(ids)) ids.forEach((id: string) => invoicedTripIds.add(String(id)));
+        }
+      } catch {
+        // ignore malformed consolidated trip metadata
+      }
+    }
+  }
+
+  if (trip?.id && invoicedTripIds.has(String(trip.id))) return true;
+  const meta = parseCargoMeta(trip?.cargo_description);
+  if (meta?.invoice_id && activeInvoiceIds.has(String(meta.invoice_id))) return true;
+  if (meta?.invoice_number && activeInvoiceNumbers.has(String(meta.invoice_number).trim().toUpperCase())) return true;
+  return false;
 }
 
 export interface FinancialOverviewMetrics {
@@ -243,7 +316,7 @@ export async function getFinancialOverview(organisationId: string): Promise<Fina
     (supabase as any).from("finance_invoices").select("*").eq("organisation_id", organisationId),
     (supabase as any).from("finance_supplier_bills").select("*").eq("organisation_id", organisationId),
     fuelPromise,
-    (supabase as any).from("accountant_receipts").select("amount, currency, category, receipt_type, payment_date").eq("organisation_id", organisationId),
+    (supabase as any).from("accountant_receipts").select("amount, currency, category, receipt_type, payment_date, status").eq("organisation_id", organisationId),
     (supabase as any).from("trip_expenses").select("amount, expense_type, currency, occurred_at").eq("organisation_id", organisationId),
     (supabase as any).from("trips").select("id, cost, cargo_description, start_at, status").eq("organisation_id", organisationId),
     (supabase as any)
@@ -261,6 +334,7 @@ export async function getFinancialOverview(organisationId: string): Promise<Fina
   const invoicedTripIds = new Set<string>();
 
   for (const inv of allInvoices) {
+    if (inv.status === "cancelled") continue;
     if (inv.trip_id) invoicedTripIds.add(inv.trip_id);
     if (inv.notes?.includes("[CONSOLIDATED_TRIPS:")) {
       try {
@@ -273,19 +347,22 @@ export async function getFinancialOverview(organisationId: string): Promise<Fina
         // Ignore malformed consolidated trip metadata
       }
     }
+    const totTzs = convertToTzs(Number(inv.total_amount || 0), inv.currency);
+    const paidTzs = convertToTzs(Number(inv.paid_amount || 0), inv.currency);
     if (inv.status === "paid") {
-      invoiceRevenue += Number(inv.total_amount || 0);
-    } else if (inv.status !== "cancelled") {
-      invoiceRevenue += Number(inv.paid_amount || 0);
-      arOutstanding += Math.max(Number(inv.total_amount || 0) - Number(inv.paid_amount || 0), 0);
+      invoiceRevenue += totTzs;
+    } else {
+      invoiceRevenue += paidTzs;
+      arOutstanding += Math.max(totTzs - paidTzs, 0);
     }
   }
 
-  // Calculate uninvoiced trips with explicit contracted freight billing amounts
+  // Calculate uninvoiced non-cancelled trips with explicit contracted freight billing amounts
   let uninvoicedTripsCount = 0;
   let uninvoicedFreightAmount = 0;
 
   (trips || []).forEach((t: any) => {
+    if (t.status === "cancelled") return;
     if (!invoicedTripIds.has(t.id)) {
       uninvoicedTripsCount++;
       const meta = parseCargoMeta(t.cargo_description);
@@ -308,6 +385,7 @@ export async function getFinancialOverview(organisationId: string): Promise<Fina
 
   let maintenanceTotalCost = 0;
   (receipts || []).forEach((r: any) => {
+    if (r.status === "cancelled") return;
     maintenanceTotalCost += convertToTzs(Number(r.amount || 0), r.currency);
   });
 
@@ -393,14 +471,16 @@ export async function getFinancialOverview(organisationId: string): Promise<Fina
     monthMap.set(mKey, { revenue: 0, expenses: 0 });
   }
 
-  // Aggregate invoice revenue into months
+  // Aggregate invoice revenue into months (normalized to TZS, excluding cancelled)
   allInvoices.forEach((inv) => {
+    if (inv.status === "cancelled") return;
     if (inv.issued_at) {
       const d = new Date(inv.issued_at);
       const mKey = d.toLocaleString("default", { month: "short", year: "2-digit" });
       if (monthMap.has(mKey)) {
         const entry = monthMap.get(mKey)!;
-        entry.revenue += Number(inv.paid_amount || (inv.status === "paid" ? inv.total_amount : 0));
+        const revRaw = inv.status === "paid" ? Number(inv.total_amount || 0) : Number(inv.paid_amount || 0);
+        entry.revenue += convertToTzs(revRaw, inv.currency);
       }
     }
   });
@@ -427,8 +507,9 @@ export async function getFinancialOverview(organisationId: string): Promise<Fina
     }
   });
 
-  // Aggregate maintenance into months
+  // Aggregate maintenance into months (excluding cancelled receipts)
   (receipts || []).forEach((r: any) => {
+    if (r.status === "cancelled") return;
     if (r.payment_date) {
       const d = new Date(r.payment_date);
       const mKey = d.toLocaleString("default", { month: "short", year: "2-digit" });
@@ -563,6 +644,7 @@ export async function createFinanceInvoice(
         discount_amount: discount,
         total_amount: totalAmount,
         paid_amount: 0,
+        currency: payload.currency || "TZS",
         status: "sent",
         issued_at: payload.issued_at || new Date().toISOString().slice(0, 10),
         due_date: payload.due_date || new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10),
@@ -680,6 +762,7 @@ export async function createConsolidatedFinanceInvoice(
         discount_amount: discount,
         total_amount: totalAmount,
         paid_amount: 0,
+        currency: payload.currency || "TZS",
         status: "sent",
         issued_at: payload.issued_at || new Date().toISOString().slice(0, 10),
         due_date:
@@ -856,20 +939,41 @@ export async function getVehicleProfitability(organisationId: string): Promise<V
     { data: receipts },
     { data: tripExps },
     { data: trips },
+    { data: supplierBills },
   ] = await Promise.all([
-    (supabase as any).from("finance_invoices").select("machine_id, total_amount, paid_amount").eq("organisation_id", organisationId),
+    (supabase as any)
+      .from("finance_invoices")
+      .select("machine_id, trip_id, total_amount, paid_amount, currency, status, notes")
+      .eq("organisation_id", organisationId),
     fuelPromise,
-    (supabase as any).from("accountant_receipts").select("machine_id, amount").eq("organisation_id", organisationId),
-    (supabase as any).from("trip_expenses").select("machine_id, amount, currency").eq("organisation_id", organisationId),
-    (supabase as any).from("trips").select("id, machine_id, start_odo, end_odo, cost, cargo_description").eq("organisation_id", organisationId),
+    (supabase as any)
+      .from("accountant_receipts")
+      .select("machine_id, amount, currency, status")
+      .eq("organisation_id", organisationId),
+    (supabase as any)
+      .from("trip_expenses")
+      .select("machine_id, amount, currency")
+      .eq("organisation_id", organisationId),
+    (supabase as any)
+      .from("trips")
+      .select("id, machine_id, start_odo, end_odo, cost, cargo_description")
+      .eq("organisation_id", organisationId),
+    (supabase as any)
+      .from("finance_supplier_bills")
+      .select("machine_id, amount, currency, status, category, source_fuel_log_ids, source_requisition_ids")
+      .eq("organisation_id", organisationId),
   ]);
 
   const map = new Map<string, VehicleProfitability>();
   const tripKmMap = new Map<string, number>();
   const tripMetaExpenseMap = new Map<string, number>();
+  const tripToMachineMap = new Map<string, string>();
 
   // Calculate actual km driven and extract fallback cargo_description expenses
   (trips || []).forEach((tr: any) => {
+    if (tr.id && tr.machine_id) {
+      tripToMachineMap.set(tr.id, tr.machine_id);
+    }
     if (tr.machine_id) {
       if (tr.end_odo && tr.start_odo && Number(tr.end_odo) > Number(tr.start_odo)) {
         const diff = Number(tr.end_odo) - Number(tr.start_odo);
@@ -919,10 +1023,39 @@ export async function getVehicleProfitability(organisationId: string): Promise<V
     });
   });
 
-  // Aggregate invoice revenue
+  // Aggregate invoice revenue (normalized to TZS, excluding cancelled, supporting consolidated invoices)
   (invoices || []).forEach((inv: any) => {
-    if (inv.machine_id && map.has(inv.machine_id)) {
-      map.get(inv.machine_id)!.revenue += Number(inv.paid_amount || inv.total_amount || 0);
+    if (inv.status === "cancelled") return;
+    const revTzs = convertToTzs(Number(inv.total_amount || 0), inv.currency);
+    if (revTzs <= 0) return;
+
+    // Consolidated multi-trip invoice: distribute revenue across each trip's truck
+    if (inv.notes?.includes("[CONSOLIDATED_TRIPS:")) {
+      try {
+        const match = inv.notes.match(/\[CONSOLIDATED_TRIPS:(.*?)\]/);
+        if (match && match[1]) {
+          const tripIds = JSON.parse(match[1]);
+          if (Array.isArray(tripIds) && tripIds.length > 0) {
+            const matchedMachineIds = tripIds
+              .map((tid: string) => tripToMachineMap.get(tid))
+              .filter((mid): mid is string => Boolean(mid && map.has(mid)));
+            if (matchedMachineIds.length > 0) {
+              const share = revTzs / matchedMachineIds.length;
+              matchedMachineIds.forEach((mid) => {
+                map.get(mid)!.revenue += Math.round(share);
+              });
+              return;
+            }
+          }
+        }
+      } catch {
+        // fallback to machine_id / trip_id below
+      }
+    }
+
+    const resolvedMachineId = inv.machine_id || (inv.trip_id ? tripToMachineMap.get(inv.trip_id) : null);
+    if (resolvedMachineId && map.has(resolvedMachineId)) {
+      map.get(resolvedMachineId)!.revenue += revTzs;
     }
   });
 
@@ -933,10 +1066,19 @@ export async function getVehicleProfitability(organisationId: string): Promise<V
     }
   });
 
-  // Aggregate maintenance receipts
+  // Aggregate maintenance receipts (normalized to TZS, excluding cancelled)
   (receipts || []).forEach((r: any) => {
+    if (r.status === "cancelled") return;
     if (r.machine_id && map.has(r.machine_id)) {
-      map.get(r.machine_id)!.maintenanceCost += Number(r.amount || 0);
+      map.get(r.machine_id)!.maintenanceCost += convertToTzs(Number(r.amount || 0), r.currency);
+    }
+  });
+
+  // Aggregate non-fuel-linked supplier bills tied to a truck (excluding rejected)
+  (supplierBills || []).forEach((b: any) => {
+    if (b.status === "rejected" || isFuelBillLinkedToFuelLogs(b)) return;
+    if (b.machine_id && map.has(b.machine_id)) {
+      map.get(b.machine_id)!.maintenanceCost += convertToTzs(Number(b.amount || 0), b.currency);
     }
   });
 
@@ -986,14 +1128,16 @@ export async function getApArAging(organisationId: string): Promise<ApArAging> {
   const ap = { current: 0, days31to60: 0, days61to90: 0, days90Plus: 0, total: 0, bills: (bills || []) as FinanceSupplierBill[] };
 
   ar.invoices.forEach((inv) => {
-    const balance = Math.max(Number(inv.total_amount || 0) - Number(inv.paid_amount || 0), 0);
+    const totTzs = convertToTzs(Number(inv.total_amount || 0), inv.currency);
+    const paidTzs = convertToTzs(Number(inv.paid_amount || 0), inv.currency);
+    const balance = Math.max(totTzs - paidTzs, 0);
     const dueDate = new Date(inv.due_date).getTime();
-    const overdueDays = Math.floor((now - dueDate) / 86400000);
+    const overdueDays = Number.isFinite(dueDate) ? Math.floor((now - dueDate) / 86400000) : 0;
 
     ar.total += balance;
-    if (overdueDays <= 0) ar.current += balance;
-    else if (overdueDays <= 30) ar.days31to60 += balance;
-    else if (overdueDays <= 60) ar.days61to90 += balance;
+    if (overdueDays <= 30) ar.current += balance;
+    else if (overdueDays <= 60) ar.days31to60 += balance;
+    else if (overdueDays <= 90) ar.days61to90 += balance;
     else ar.days90Plus += balance;
   });
 
@@ -1002,12 +1146,12 @@ export async function getApArAging(organisationId: string): Promise<ApArAging> {
     const paidTzs = convertToTzs(Number(b.paid_amount || 0), b.currency);
     const balance = Math.max(amtTzs - paidTzs, 0);
     const dueDate = new Date(b.due_date).getTime();
-    const overdueDays = Math.floor((now - dueDate) / 86400000);
+    const overdueDays = Number.isFinite(dueDate) ? Math.floor((now - dueDate) / 86400000) : 0;
 
     ap.total += balance;
-    if (overdueDays <= 0) ap.current += balance;
-    else if (overdueDays <= 30) ap.days31to60 += balance;
-    else if (overdueDays <= 60) ap.days61to90 += balance;
+    if (overdueDays <= 30) ap.current += balance;
+    else if (overdueDays <= 60) ap.days31to60 += balance;
+    else if (overdueDays <= 90) ap.days61to90 += balance;
     else ap.days90Plus += balance;
   });
 

@@ -84,9 +84,42 @@ serve(async (req) => {
     const caller = userData.user;
     const { data: profile } = await supabase
       .from("profiles")
-      .select("id, full_name, organisation_id")
+      .select("id, full_name, organisation_id, role, email")
       .eq("id", caller.id)
       .maybeSingle();
+
+    const { data: platformAdminRow } = await supabase
+      .from("platform_admins")
+      .select("user_id")
+      .eq("user_id", caller.id)
+      .maybeSingle();
+    const isPlatformAdmin = Boolean(platformAdminRow?.user_id);
+
+    async function assertOrgManagerAccess(targetOrganisationId: string): Promise<{ ok: boolean; error?: string }> {
+      if (isPlatformAdmin) return { ok: true };
+      if (!targetOrganisationId) return { ok: false, error: "Forbidden: Target organisation could not be verified." };
+
+      const { data: membership } = await supabase
+        .from("user_organisations")
+        .select("role")
+        .eq("user_id", caller.id)
+        .eq("organisation_id", targetOrganisationId)
+        .maybeSingle();
+
+      const resolvedRole = String(
+        membership?.role ||
+          (profile?.organisation_id === targetOrganisationId ? profile?.role : "") ||
+          ""
+      ).toLowerCase();
+
+      if (!resolvedRole) {
+        return { ok: false, error: "Forbidden: You do not belong to this vehicle's organisation." };
+      }
+      if (!["owner", "admin", "manager", "supervisor", "engineer"].includes(resolvedRole)) {
+        return { ok: false, error: "Forbidden: Only Fleet Managers, Owners, or Engineers may dispatch GPS hardware commands." };
+      }
+      return { ok: true };
+    }
 
     const body = await req.json();
     const action = String(body?.action || "dispatch_command");
@@ -118,6 +151,14 @@ serve(async (req) => {
       if (!device) {
         return new Response(JSON.stringify({ error: "GPS device not found" }), {
           status: 404,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      const deviceAuth = await assertOrgManagerAccess(String(device.organisation_id || ""));
+      if (!deviceAuth.ok) {
+        return new Response(JSON.stringify({ error: deviceAuth.error }), {
+          status: 403,
           headers: { ...corsHeaders, "Content-Type": "application/json" },
         });
       }
@@ -199,6 +240,13 @@ serve(async (req) => {
     }
 
     const targetOrgId = vehicle.organisation_id || orgId;
+    const cmdAuth = await assertOrgManagerAccess(String(targetOrgId || ""));
+    if (!cmdAuth.ok) {
+      return new Response(JSON.stringify({ error: cmdAuth.error }), {
+        status: 403,
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
     const dev = (activeAssign as any)?.gps_devices || null;
     const currentSpeed = Number(pos?.speed_kmh || 0);
     const channel = dev?.connectivity_mode === "satellite" ? "satellite" : "traccar";

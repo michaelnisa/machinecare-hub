@@ -3,7 +3,7 @@ import { NavLink } from "@/components/NavLink";
 import { useAuth } from "@/contexts/AuthContext";
 import { useIndustry } from "@/hooks/useIndustry";
 import { useUserRole } from "@/hooks/useUserRole";
-import { resolveDepartmentScope } from "@/core/permissions/usePermissions";
+import { resolveDepartmentScope, getDefaultRouteForScope } from "@/core/permissions/usePermissions";
 import { isPlatformAdmin } from "@/lib/admin";
 import { isEnterpriseFleet } from "@/lib/fleetTiers";
 import { isLogistixwareAccount } from "@/services/customerService";
@@ -87,7 +87,7 @@ type NavGroup = { id: string; label: string; items: NavItem[] };
 export function Sidebar() {
   const { user, profile, organisation, signOut } = useAuth();
   const { isFleet, isGarage, isMixed } = useIndustry();
-  const { role, isManager, isOwner, isHr, isAccountant } = useUserRole();
+  const { role, isManager, isOwner, isHr, isAccountant, departmentScope } = useUserRole();
   const navigate = useNavigate();
   const { t } = useI18n();
 
@@ -706,13 +706,7 @@ export function Sidebar() {
       if (channel) supabase.removeChannel(channel);
     };
   }, [organisation?.id, profile?.organisation_id, isEnterpriseOrg]);
-  const deptScope = resolveDepartmentScope({
-    role,
-    department: dept,
-    isOwner,
-    isManager,
-    isAdmin,
-  });
+  const deptScope = departmentScope;
   const isFleetManagerRole = deptScope === "fleet_manager";
   const isSafetyDept = deptScope === "safety";
   const isHrRole = deptScope === "hr";
@@ -940,7 +934,6 @@ export function Sidebar() {
         label: "Overview",
         items: [
           { to: "/finance", label: "Financial Dashboard", icon: LayoutDashboard },
-          { to: "/dashboard", label: "Executive Summary", icon: Gauge },
           { to: "/notifications", label: t.nav.notifications, icon: Bell },
         ],
       },
@@ -948,7 +941,6 @@ export function Sidebar() {
         id: "accountant-finance",
         label: "Finance & Accounts",
         items: [
-          { to: "/finance", label: "Financial Dashboard", icon: LayoutDashboard },
           { to: "/finance/expenses", label: "Expense Vouchers", icon: Receipt },
           { to: "/finance/fuel", label: "Fuel Reconciliation", icon: Fuel },
           ...(isEnterpriseOrg
@@ -1569,7 +1561,7 @@ export function Sidebar() {
   return (
     <div className="flex h-full flex-col">
       <div className="flex items-center justify-between gap-2 px-5 py-5">
-        <Link to={isOwner || isAdmin ? "/settings" : "/dashboard"} className="flex items-center gap-2.5 min-w-0 group" title={isOwner || isAdmin ? "Account & Organization Settings" : "Dashboard"}>
+        <Link to={getDefaultRouteForScope(deptScope)} className="flex items-center gap-2.5 min-w-0 group" title="Home Dashboard">
           <div className="h-10 w-10 shrink-0">
             <CompanyBrandLogo
               logoUrl={organisation?.logo_url}

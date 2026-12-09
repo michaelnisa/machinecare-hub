@@ -58,7 +58,7 @@ export default function FinanceCashFlow() {
         ? Promise.resolve({ data: [] })
         : (supabase as any)
             .from("fuel_logs")
-            .select("id, fuel_cost, currency, station, recorded_at, machine_id, payment_mode, supplier_bill_id, transaction_id, receipt_number")
+            .select("id, fuel_cost, currency, station, recorded_at, machine_id, payment_mode, supplier_bill_id, requisition_id, transaction_id, receipt_number")
             .in("machine_id", machineIds)
             .gt("fuel_cost", 0);
 
@@ -71,14 +71,16 @@ export default function FinanceCashFlow() {
       ] = await Promise.all([
         (supabase as any)
           .from("finance_invoices")
-          .select("id, invoice_number, client_name, paid_amount, currency, payment_method, paid_at, issued_at")
+          .select("id, invoice_number, client_name, paid_amount, currency, payment_method, paid_at, issued_at, status")
           .eq("organisation_id", organisation.id)
+          .neq("status", "cancelled")
           .gt("paid_amount", 0),
 
         (supabase as any)
           .from("accountant_receipts")
-          .select("id, receipt_number, title, category, payee_name, amount, currency, payment_method, payment_date")
-          .eq("organisation_id", organisation.id),
+          .select("id, receipt_number, title, category, payee_name, amount, currency, payment_method, payment_date, status")
+          .eq("organisation_id", organisation.id)
+          .neq("status", "cancelled"),
 
         fuelPromise,
 
@@ -90,8 +92,9 @@ export default function FinanceCashFlow() {
 
         (supabase as any)
           .from("finance_supplier_bills")
-          .select("id, bill_number, supplier_name, category, paid_amount, currency, payment_method, updated_at, bill_date")
+          .select("id, bill_number, supplier_name, category, paid_amount, currency, payment_method, updated_at, bill_date, status")
           .eq("organisation_id", organisation.id)
+          .neq("status", "rejected")
           .gt("paid_amount", 0),
       ]);
 

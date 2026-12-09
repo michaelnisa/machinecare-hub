@@ -134,7 +134,8 @@ export default function FinanceSuppliers() {
     setCreatingFuelApKey(grp.stationKey);
     try {
       const slug = grp.station.replace(/[^A-Za-z0-9]/g, "").slice(0, 6).toUpperCase() || "FUEL";
-      const billNo = `AP-${slug}-${new Date().toISOString().slice(2, 10).replace(/-/g, "")}`;
+      const seq = String(Date.now()).slice(-4);
+      const billNo = `AP-${slug}-${new Date().toISOString().slice(2, 10).replace(/-/g, "")}-${seq}`;
       const res = await createStationApBillFromRequisitions(
         organisation.id,
         {
@@ -168,6 +169,7 @@ export default function FinanceSuppliers() {
     const now = Date.now();
 
     bills.forEach((b) => {
+      if (b.status === "rejected") return;
       const amt = convertToTzs(Number(b.amount || 0), b.currency);
       const paid = convertToTzs(Number(b.paid_amount || 0), b.currency);
       const balance = Math.max(amt - paid, 0);
@@ -181,13 +183,27 @@ export default function FinanceSuppliers() {
       }
     });
 
-    return { totalBilled, totalPaid, totalOutstanding, overdueCount, count: bills.length };
+    return {
+      totalBilled,
+      totalPaid,
+      totalOutstanding,
+      overdueCount,
+      count: bills.filter((b) => b.status !== "rejected").length,
+    };
   }, [bills]);
 
   const filteredBills = useMemo(() => {
+    const now = Date.now();
     return bills.filter((b) => {
       if (categoryFilter !== "all" && b.category !== categoryFilter) return false;
-      if (statusFilter !== "all" && b.status !== statusFilter) return false;
+      if (statusFilter === "overdue") {
+        const bal = Math.max(Number(b.amount || 0) - Number(b.paid_amount || 0), 0);
+        if (b.status === "rejected" || b.status === "paid" || bal <= 0 || new Date(b.due_date).getTime() >= now) {
+          return false;
+        }
+      } else if (statusFilter !== "all" && b.status !== statusFilter) {
+        return false;
+      }
       if (search.trim()) {
         const q = search.toLowerCase();
         const matchBillNum = b.bill_number.toLowerCase().includes(q);

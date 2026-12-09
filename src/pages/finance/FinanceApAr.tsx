@@ -241,13 +241,13 @@ export default function FinanceApAr() {
                             </span>
                           </td>
                           <td className="py-3.5 px-4 text-right font-medium text-foreground whitespace-nowrap">
-                            {formatMoney(inv.total_amount)}
+                            {formatMoney(inv.total_amount, inv.currency)}
                           </td>
                           <td className="py-3.5 px-4 text-right text-xs text-emerald-600 whitespace-nowrap">
-                            {formatMoney(inv.paid_amount || 0)}
+                            {formatMoney(inv.paid_amount || 0, inv.currency)}
                           </td>
                           <td className="py-3.5 px-4 text-right font-bold text-amber-600 whitespace-nowrap">
-                            {formatMoney(balance)}
+                            {formatMoney(balance, inv.currency)}
                           </td>
                           <td className="py-3.5 px-4 text-right whitespace-nowrap">
                             <Button size="sm" variant="outline" asChild className="h-7 text-xs">
@@ -309,13 +309,13 @@ export default function FinanceApAr() {
                             </span>
                           </td>
                           <td className="py-3.5 px-4 text-right font-medium text-foreground whitespace-nowrap">
-                            {formatMoney(b.amount)}
+                            {formatMoney(b.amount, b.currency)}
                           </td>
                           <td className="py-3.5 px-4 text-right text-xs text-emerald-600 whitespace-nowrap">
-                            {formatMoney(b.paid_amount || 0)}
+                            {formatMoney(b.paid_amount || 0, b.currency)}
                           </td>
                           <td className="py-3.5 px-4 text-right font-bold text-rose-600 whitespace-nowrap">
-                            {formatMoney(balance)}
+                            {formatMoney(balance, b.currency)}
                           </td>
                           <td className="py-3.5 px-4 text-right whitespace-nowrap">
                             <Button size="sm" variant="outline" asChild className="h-7 text-xs">

@@ -1,4 +1,29 @@
-import { pushOrgSharedStoreKey } from "@/services/orgCloudSyncService";
+import {
+  pushOrgSharedStoreKey,
+  getActiveCloudSyncOrgId,
+} from "@/services/orgCloudSyncService";
+
+function resolveScopedStorageKey(baseKey: string): string {
+  const orgId = getActiveCloudSyncOrgId();
+  return orgId ? `${baseKey}_${orgId}` : baseKey;
+}
+
+function readScopedStorageItem(baseKey: string): string | null {
+  if (typeof localStorage === "undefined") return null;
+  const scoped = resolveScopedStorageKey(baseKey);
+  const direct = localStorage.getItem(scoped);
+  if (direct !== null) return direct;
+  // Backward-compatible read of pre-scoping local data when active org has not synced yet
+  if (scoped !== baseKey) {
+    return localStorage.getItem(baseKey);
+  }
+  return null;
+}
+
+function writeScopedStorageItem(baseKey: string, value: string): void {
+  if (typeof localStorage === "undefined") return;
+  localStorage.setItem(resolveScopedStorageKey(baseKey), value);
+}
 
 /**
  * MachineCare Hub - Registered Customer Directory Service
@@ -123,7 +148,7 @@ export function normalizeLegacyFuelStationName(raw?: string | null): string {
 export function getCustomFuelCompanies(): string[] {
   try {
     if (typeof localStorage === "undefined") return [];
-    const raw = localStorage.getItem(CUSTOM_FUEL_COMPANIES_KEY);
+    const raw = readScopedStorageItem(CUSTOM_FUEL_COMPANIES_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
@@ -175,7 +200,7 @@ export function saveCustomFuelCompany(name: string): string {
   const nextCustom = [...getCustomFuelCompanies(), clean];
   try {
     if (typeof localStorage !== "undefined") {
-      localStorage.setItem(CUSTOM_FUEL_COMPANIES_KEY, JSON.stringify(nextCustom));
+      writeScopedStorageItem(CUSTOM_FUEL_COMPANIES_KEY, JSON.stringify(nextCustom));
     }
     pushOrgSharedStoreKey(null, "custom_fuel_companies", nextCustom);
     if (typeof window !== "undefined") {
@@ -292,7 +317,7 @@ export function doesStationBelongToCompany(
 export function getCustomFuelStations(): string[] {
   try {
     if (typeof localStorage === "undefined") return [];
-    const raw = localStorage.getItem(CUSTOM_FUEL_STATIONS_KEY);
+    const raw = readScopedStorageItem(CUSTOM_FUEL_STATIONS_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
@@ -408,7 +433,7 @@ export function saveCustomFuelStation(name: string): string {
   const nextCustom = [...getCustomFuelStations(), clean];
   try {
     if (typeof localStorage !== "undefined") {
-      localStorage.setItem(CUSTOM_FUEL_STATIONS_KEY, JSON.stringify(nextCustom));
+      writeScopedStorageItem(CUSTOM_FUEL_STATIONS_KEY, JSON.stringify(nextCustom));
     }
     pushOrgSharedStoreKey(null, "custom_fuel_stations", nextCustom);
     if (typeof window !== "undefined") {
@@ -430,7 +455,7 @@ export function deleteCustomFuelStation(name: string): void {
   const nextCustom = getCustomFuelStations().filter((s) => s.toLowerCase() !== target);
   try {
     if (typeof localStorage !== "undefined") {
-      localStorage.setItem(CUSTOM_FUEL_STATIONS_KEY, JSON.stringify(nextCustom));
+      writeScopedStorageItem(CUSTOM_FUEL_STATIONS_KEY, JSON.stringify(nextCustom));
     }
     pushOrgSharedStoreKey(null, "custom_fuel_stations", nextCustom);
     if (typeof window !== "undefined") {
@@ -531,7 +556,7 @@ const CUSTOM_CUSTOMERS_KEY = "mc_custom_registered_customers";
  */
 export function getCustomCustomers(): RegisteredCustomer[] {
   try {
-    const raw = localStorage.getItem(CUSTOM_CUSTOMERS_KEY);
+    const raw = readScopedStorageItem(CUSTOM_CUSTOMERS_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed : [];
@@ -563,7 +588,7 @@ export function saveCustomCustomer(
   }
 
   try {
-    localStorage.setItem(CUSTOM_CUSTOMERS_KEY, JSON.stringify(customList));
+    writeScopedStorageItem(CUSTOM_CUSTOMERS_KEY, JSON.stringify(customList));
     pushOrgSharedStoreKey(null, "custom_customers", customList);
     window.dispatchEvent(new CustomEvent("mc_customers_updated", { detail: newCustomer }));
   } catch (_e) {
@@ -579,7 +604,7 @@ export function saveCustomCustomer(
 export function deleteCustomCustomer(id: string): void {
   const customList = getCustomCustomers().filter((c) => c.id !== id);
   try {
-    localStorage.setItem(CUSTOM_CUSTOMERS_KEY, JSON.stringify(customList));
+    writeScopedStorageItem(CUSTOM_CUSTOMERS_KEY, JSON.stringify(customList));
     pushOrgSharedStoreKey(null, "custom_customers", customList);
     window.dispatchEvent(new CustomEvent("mc_customers_updated"));
   } catch (_e) {
@@ -602,12 +627,14 @@ export function isLogistixwareAccount(org?: { id?: string | null; name?: string 
  * deduplicated by normalized name so every account (including Logistixware) can pick directly.
  */
 export function getRegisteredCustomers(
-  _org?: { id?: string | null; name?: string | null } | null
+  org?: { id?: string | null; name?: string | null } | null
 ): RegisteredCustomer[] {
   const custom = getCustomCustomers();
+  const includeLogistixPresets = !org || isLogistixwareAccount(org);
+  const sourceList = includeLogistixPresets ? [...LOGISTIXWARE_CUSTOMERS, ...custom] : custom;
   const seen = new Set<string>();
   const combined: RegisteredCustomer[] = [];
-  for (const item of [...LOGISTIXWARE_CUSTOMERS, ...custom]) {
+  for (const item of sourceList) {
     const key = String(item?.name || "").trim().toLowerCase();
     if (!key || seen.has(key)) continue;
     seen.add(key);
@@ -625,7 +652,7 @@ export function purgeLogistixwareMockData(orgId?: string | null): void {
 
   try {
     // 1. HR Mock Employees, Leaves, Probation, and Loans
-    const mockEmpIds = new Set(["emp-001", "emp-002", "emp-003", "emp-004", "emp-005", "emp-006", "emp-007", "emp-008"]);
+    const mockEmpIds = new Set(["emp-001", "emp-002", "emp-003", "emp-004", "emp-005", "emp-006", "emp-007", "emp-008", "emp-009", "emp-010"]);
     const mockEmpNames = new Set([
       "Farida A. Mwaimu",
       "Rashid S. Mwinyi",
@@ -635,12 +662,14 @@ export function purgeLogistixwareMockData(orgId?: string | null): void {
       "Christopher Mtwoye",
       "Jumanne Khalfan",
       "Beatrice Lema",
+      "Jeremiah Mwakibete",
+      "Kelvin M. Mwita",
       "Mock Farida",
     ]);
     const mockLeaveAppIds = new Set(["lapp-001", "lapp-002", "lv-app-001", "lv-app-002"]);
     const mockProbationIds = new Set(["prb-001", "prb-002"]);
     const mockLoanIds = new Set(["loan-001", "loan-002"]);
-    const mockBalIds = new Set(["lb-001", "lb-002", "lb-003", "lb-004", "lb-005", "lb-006", "lb-007", "lb-008"]);
+    const mockBalIds = new Set(["lb-001", "lb-002", "lb-003", "lb-004", "lb-005", "lb-006", "lb-007", "lb-008", "lb-009"]);
 
     const hrEmpKey = `mc_hr_employees_${targetOrgId}`;
     const rawEmp = localStorage.getItem(hrEmpKey);

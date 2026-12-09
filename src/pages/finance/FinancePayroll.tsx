@@ -50,6 +50,7 @@ import {
 } from "@/components/ui/select";
 import { FinanceNavHeader } from "./FinanceNavHeader";
 import { cn } from "@/lib/utils";
+import { printDomElementCleanly } from "@/lib/longListPdf";
 
 export interface StaffWorker {
   id: string;
@@ -340,6 +341,8 @@ export function FinancePayroll() {
   const [selectedYear, setSelectedYear] = useState<number>(currentDate.getFullYear());
   const [payrollDeductions, setPayrollDeductions] = useState<Record<string, WorkerDeductionBreakdown | number>>({});
   const [payrollAllowances, setPayrollAllowances] = useState<Record<string, number>>({});
+  const [savedPayrollStatusMap, setSavedPayrollStatusMap] = useState<Record<string, "draft" | "approved" | "paid">>({});
+  const [savingPayrollRun, setSavingPayrollRun] = useState(false);
 
   // Itemized Deductions Modal
   const [deductionModalOpen, setDeductionModalOpen] = useState(false);
@@ -357,6 +360,7 @@ export function FinancePayroll() {
   const [payslipModalOpen, setPayslipModalOpen] = useState(false);
   const [activePayslip, setActivePayslip] = useState<PayrollRecord | null>(null);
   const payslipPrintRef = useRef<HTMLDivElement>(null);
+  const statutoryPrintRef = useRef<HTMLDivElement>(null);
 
   // Statutory Remittance Modal
   const [statutoryModalOpen, setStatutoryModalOpen] = useState(false);
@@ -557,7 +561,7 @@ export function FinancePayroll() {
               normal_hours: Number(d.normal_hours || 8),
               overtime_hours: Number(d.overtime_hours || 0),
               hourly_rate_tzs: Number(d.hourly_rate_tzs || 0),
-              multiplier: 1.5,
+              multiplier: Number(d.multiplier || 1.5),
               overtime_amount_tzs: Number(d.overtime_amount_tzs || 0),
               truck_no: d.truck_no || "--",
               job_reference: d.job_reference || "",
@@ -687,10 +691,11 @@ export function FinancePayroll() {
     const baseTzs = parseFloat(workerForm.base_salary_tzs) || 0;
     const baseUsd = parseFloat(workerForm.base_salary_usd) || 0;
 
-    // Auto compute overtime rate if empty: Base / (26 days * 8 hrs) * 1.5
+    // Auto compute base hourly rate if empty: Base / (26 days * 8 hrs).
+    // Multiplier (1.5x weekday / 2.0x Sunday/holiday) is applied once when logging overtime.
     let otRate = parseFloat(workerForm.overtime_rate_tzs);
     if (isNaN(otRate) || otRate <= 0) {
-      otRate = baseTzs > 0 ? Math.round((baseTzs / 208) * 1.5) : 5000;
+      otRate = baseTzs > 0 ? Math.round(baseTzs / 208) : 5000;
     }
     const poshoRate = parseFloat(workerForm.daily_posho_tzs) || 0;
 
@@ -889,18 +894,33 @@ export function FinancePayroll() {
     pushOrgSharedStoreKey(orgId, "staff_workers_cache", updated);
 
     if (orgId && !id.startsWith("w-")) {
-      supabase.from("staff_workers" as any).delete().eq("id", id).catch(console.warn);
+      void (supabase.from("staff_workers" as any).delete().eq("id", id) as any).then(
+        ({ error }: any) => {
+          if (error) console.warn("Failed to delete worker from Supabase:", error);
+        }
+      );
     }
     toast.success("Worker removed");
   };
 
-  // Quick Import from Drivers & Technicians
+  // Quick Import from Drivers & Technicians (strictly scoped to current organisation)
   const handleImportFleetCrew = async () => {
+    if (!orgId) {
+      toast.error("Active organisation not found");
+      return;
+    }
     try {
-      // 1. Fetch Drivers
-      const { data: drivers } = await supabase.from("drivers").select("id, full_name, phone").neq("status", "deleted");
-      // 2. Fetch Technicians / Team Profiles
-      const { data: profiles } = await supabase.from("profiles").select("id, full_name, role, department, position");
+      // 1. Fetch Drivers (org-scoped)
+      const { data: drivers } = await supabase
+        .from("drivers")
+        .select("id, full_name, phone")
+        .eq("organisation_id", orgId)
+        .neq("status", "deleted");
+      // 2. Fetch Technicians / Team Profiles (org-scoped)
+      const { data: profiles } = await supabase
+        .from("profiles")
+        .select("id, full_name, role, department, position")
+        .eq("organisation_id", orgId);
 
       let count = 0;
       const existingNames = new Set(workers.map((w) => String(w?.full_name || "").toLowerCase()).filter(Boolean));
@@ -1076,6 +1096,7 @@ export function FinancePayroll() {
             normal_hours: newLog.normal_hours,
             overtime_hours: newLog.overtime_hours,
             hourly_rate_tzs: newLog.hourly_rate_tzs,
+            multiplier: newLog.multiplier,
             overtime_amount_tzs: newLog.overtime_amount_tzs,
             truck_no: newLog.truck_no === "--" ? null : newLog.truck_no,
             job_reference: newLog.job_reference || null,
@@ -1126,11 +1147,14 @@ export function FinancePayroll() {
     pushOrgSharedStoreKey(orgId, "staff_overtime_cache", updated);
 
     if (orgId && !id.startsWith("ot-")) {
-      supabase
-        .from("staff_overtime_logs" as any)
-        .update({ status: newStatus, updated_at: new Date().toISOString() })
-        .eq("id", id)
-        .catch(console.warn);
+      void (
+        supabase
+          .from("staff_overtime_logs" as any)
+          .update({ status: newStatus, updated_at: new Date().toISOString() })
+          .eq("id", id) as any
+      ).then(({ error }: any) => {
+        if (error) console.warn("Failed to update overtime status in Supabase:", error);
+      });
     }
     toast.success(`Overtime claim marked as ${newStatus}`);
   };
@@ -1161,56 +1185,139 @@ export function FinancePayroll() {
     });
   }, [overtimeLogs, otSearch]);
 
-  // Aggregate Payroll for Month
-  const monthlyPayrollRegister: PayrollRecord[] = useMemo(() => {
-    return workers.map((worker) => {
-      // Find all approved overtime logs for this worker in selected month & year
-      const workerOtLogs = overtimeLogs.filter((l) => {
-        if (l.worker_id !== worker.id) return false;
-        if (l.status !== "approved") return false;
-        const [y, m] = String(l?.log_date || "").split("-").map(Number);
-        return y === selectedYear && m === selectedMonth;
+  // Load persisted monthly payroll statuses from staff_payroll_records
+  useEffect(() => {
+    if (!orgId) return;
+    let cancelled = false;
+    void (
+      supabase
+        .from("staff_payroll_records" as any)
+        .select("worker_id, payment_status, allowances_tzs")
+        .eq("organisation_id", orgId)
+        .eq("payroll_year", selectedYear)
+        .eq("payroll_month", selectedMonth) as any
+    ).then(({ data, error }: any) => {
+      if (cancelled || error || !Array.isArray(data)) return;
+      const statusMap: Record<string, "draft" | "approved" | "paid"> = {};
+      const loadedAllowances: Record<string, number> = {};
+      data.forEach((r: any) => {
+        if (r?.worker_id) {
+          const st = r.payment_status === "paid" ? "paid" : r.payment_status === "approved" ? "approved" : "draft";
+          statusMap[r.worker_id] = st;
+          if (r.allowances_tzs != null) loadedAllowances[r.worker_id] = Number(r.allowances_tzs);
+        }
       });
+      setSavedPayrollStatusMap(statusMap);
+      if (Object.keys(loadedAllowances).length > 0) {
+        setPayrollAllowances((prev) => ({ ...loadedAllowances, ...prev }));
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [orgId, selectedYear, selectedMonth]);
 
-      const totalOtHours = workerOtLogs.reduce((sum, l) => sum + (l.overtime_hours || 0), 0);
-      const totalOtPay = workerOtLogs.reduce((sum, l) => sum + (l.overtime_amount_tzs || 0), 0);
+  // Aggregate Payroll for Month (active staff only)
+  const monthlyPayrollRegister: PayrollRecord[] = useMemo(() => {
+    return workers
+      .filter((worker) => worker && worker.status === "active")
+      .map((worker) => {
+        // Find all approved overtime logs for this worker in selected month & year
+        const workerOtLogs = overtimeLogs.filter((l) => {
+          if (l.worker_id !== worker.id) return false;
+          if (l.status !== "approved") return false;
+          const [y, m] = String(l?.log_date || "").split("-").map(Number);
+          return y === selectedYear && m === selectedMonth;
+        });
 
-      const allowances = payrollAllowances[worker.id] ?? (worker.daily_posho_tzs > 0 ? worker.daily_posho_tzs * 4 : 0);
-      const deductionData = payrollDeductions[worker.id];
-      const fuelDeduction = typeof deductionData === "object" && deductionData !== null ? (deductionData.fuel_shortage_deduction_tzs || 0) : 0;
-      const fineDeduction = typeof deductionData === "object" && deductionData !== null ? (deductionData.traffic_fine_deduction_tzs || 0) : 0;
-      const advanceDeduction = typeof deductionData === "object" && deductionData !== null ? (deductionData.salary_advance_deduction_tzs || 0) : 0;
-      const statutoryDeduction = typeof deductionData === "object" && deductionData !== null ? (deductionData.statutory_deductions_tzs || 0) : 0;
-      const otherDeduction = typeof deductionData === "number" ? deductionData : (typeof deductionData === "object" && deductionData !== null ? (deductionData.other_deductions_tzs || 0) : 0);
-      const totalDeductions = fuelDeduction + fineDeduction + advanceDeduction + statutoryDeduction + otherDeduction;
+        const totalOtHours = workerOtLogs.reduce((sum, l) => sum + (l.overtime_hours || 0), 0);
+        const totalOtPay = workerOtLogs.reduce((sum, l) => sum + (l.overtime_amount_tzs || 0), 0);
 
-      const netPay = (worker.base_salary_tzs || 0) + totalOtPay + allowances - totalDeductions;
+        const allowances = payrollAllowances[worker.id] ?? 0;
+        const deductionData = payrollDeductions[worker.id];
+        const fuelDeduction = typeof deductionData === "object" && deductionData !== null ? (deductionData.fuel_shortage_deduction_tzs || 0) : 0;
+        const fineDeduction = typeof deductionData === "object" && deductionData !== null ? (deductionData.traffic_fine_deduction_tzs || 0) : 0;
+        const advanceDeduction = typeof deductionData === "object" && deductionData !== null ? (deductionData.salary_advance_deduction_tzs || 0) : 0;
+        const statutoryDeduction = typeof deductionData === "object" && deductionData !== null ? (deductionData.statutory_deductions_tzs || 0) : 0;
+        const otherDeduction = typeof deductionData === "number" ? deductionData : (typeof deductionData === "object" && deductionData !== null ? (deductionData.other_deductions_tzs || 0) : 0);
+        const totalDeductions = fuelDeduction + fineDeduction + advanceDeduction + statutoryDeduction + otherDeduction;
 
-      return {
-        id: `pay-${worker.id}-${selectedYear}-${selectedMonth}`,
-        worker_id: worker.id,
-        worker_name: worker.full_name,
-        employee_id: worker.employee_id,
-        department: worker.department,
-        designation: worker.designation,
+        const netPay = (worker.base_salary_tzs || 0) + totalOtPay + allowances - totalDeductions;
+
+        return {
+          id: `pay-${worker.id}-${selectedYear}-${selectedMonth}`,
+          worker_id: worker.id,
+          worker_name: worker.full_name,
+          employee_id: worker.employee_id,
+          department: worker.department,
+          designation: worker.designation,
+          payroll_month: selectedMonth,
+          payroll_year: selectedYear,
+          base_salary_tzs: worker.base_salary_tzs || 0,
+          overtime_hours_total: totalOtHours,
+          overtime_pay_tzs: totalOtPay,
+          allowances_tzs: allowances,
+          deductions_tzs: totalDeductions,
+          fuel_shortage_deduction_tzs: fuelDeduction,
+          traffic_fine_deduction_tzs: fineDeduction,
+          salary_advance_deduction_tzs: advanceDeduction,
+          statutory_deductions_tzs: statutoryDeduction,
+          other_deductions_tzs: otherDeduction,
+          net_salary_tzs: Math.max(0, netPay),
+          payment_status: savedPayrollStatusMap[worker.id] || "draft",
+          payment_method: worker.payment_method,
+        };
+      });
+  }, [workers, overtimeLogs, selectedMonth, selectedYear, payrollAllowances, payrollDeductions, savedPayrollStatusMap]);
+
+  const handleSaveMonthlyPayrollRun = async () => {
+    if (!orgId) {
+      toast.error("Active organisation not found");
+      return;
+    }
+    const cloudRows = monthlyPayrollRegister.filter(
+      (r) => r.worker_id && !r.worker_id.startsWith("w-")
+    );
+    if (cloudRows.length === 0) {
+      toast.info("No active cloud-registered workers to save for this payroll period.");
+      return;
+    }
+    setSavingPayrollRun(true);
+    try {
+      const payload = cloudRows.map((r) => ({
+        organisation_id: orgId,
+        worker_id: r.worker_id,
         payroll_month: selectedMonth,
         payroll_year: selectedYear,
-        base_salary_tzs: worker.base_salary_tzs || 0,
-        overtime_hours_total: totalOtHours,
-        overtime_pay_tzs: totalOtPay,
-        allowances_tzs: allowances,
-        deductions_tzs: totalDeductions,
-        fuel_shortage_deduction_tzs: fuelDeduction,
-        traffic_fine_deduction_tzs: fineDeduction,
-        salary_advance_deduction_tzs: advanceDeduction,
-        statutory_deductions_tzs: statutoryDeduction,
-        other_deductions_tzs: otherDeduction,
-        net_salary_tzs: Math.max(0, netPay),
+        base_salary_tzs: r.base_salary_tzs,
+        overtime_hours_total: r.overtime_hours_total,
+        overtime_pay_tzs: r.overtime_pay_tzs,
+        allowances_tzs: r.allowances_tzs,
+        deductions_tzs: r.deductions_tzs,
+        net_salary_tzs: r.net_salary_tzs,
+        currency: "TZS",
         payment_status: "approved",
-        payment_method: worker.payment_method,
-      };
-    });
-  }, [workers, overtimeLogs, selectedMonth, selectedYear, payrollAllowances, payrollDeductions]);
+        updated_at: new Date().toISOString(),
+      }));
+      const { error } = await (supabase.from("staff_payroll_records" as any) as any).upsert(
+        payload,
+        { onConflict: "organisation_id,worker_id,payroll_year,payroll_month" }
+      );
+      if (error) throw error;
+      const nextMap: Record<string, "draft" | "approved" | "paid"> = { ...savedPayrollStatusMap };
+      cloudRows.forEach((r) => {
+        nextMap[r.worker_id] = "approved";
+      });
+      setSavedPayrollStatusMap(nextMap);
+      toast.success(
+        `Saved ${cloudRows.length} payroll record${cloudRows.length === 1 ? "" : "s"} for ${MONTH_NAMES[selectedMonth - 1]} ${selectedYear}.`
+      );
+    } catch (err: any) {
+      toast.error(err?.message || "Failed to persist monthly payroll records");
+    } finally {
+      setSavingPayrollRun(false);
+    }
+  };
 
   // Payroll Totals
   const payrollTotals = useMemo(() => {
@@ -1238,8 +1345,12 @@ export function FinancePayroll() {
     const wcfTzs = Math.round(grossWages * 0.005);
     // Standard Employer NSSF (10% employer matching)
     const employerNssfTzs = Math.round(grossWages * 0.10);
-    // Standard Employee NSSF (10% portion)
-    const employeeNssfTzs = Math.round(grossWages * 0.10);
+    // Employee NSSF withheld (10% portion, capped at actual recorded statutory deductions so
+    // statutory remittance never claims employee withholding when 0 TZS was deducted)
+    const employeeNssfTzs =
+      payrollTotals.statutoryDeductions > 0
+        ? Math.min(Math.round(grossWages * 0.10), payrollTotals.statutoryDeductions)
+        : 0;
     // Estimated PAYE tax withheld from statutory deductions
     const estimatedPayeTzs = Math.max(0, payrollTotals.statutoryDeductions - employeeNssfTzs);
 
@@ -1830,6 +1941,15 @@ export function FinancePayroll() {
 
             <div className="flex items-center gap-2">
               <Button
+                size="sm"
+                onClick={handleSaveMonthlyPayrollRun}
+                disabled={savingPayrollRun || monthlyPayrollRegister.length === 0}
+                className="h-8 text-xs font-semibold gap-1.5"
+              >
+                <CheckCircle className="h-3.5 w-3.5" />
+                {savingPayrollRun ? "Saving..." : "Save Monthly Payroll"}
+              </Button>
+              <Button
                 variant="outline"
                 size="sm"
                 onClick={() => setStatutoryModalOpen(true)}
@@ -2126,11 +2246,11 @@ export function FinancePayroll() {
                   />
                 </div>
                 <div className="space-y-1">
-                  <Label className="text-[10px] font-bold">OT Rate (TZS/hr)</Label>
+                  <Label className="text-[10px] font-bold">Base Hourly Rate (TZS/hr)</Label>
                   <Input
                     type="number"
                     step="500"
-                    placeholder="6500"
+                    placeholder="4500"
                     value={workerForm.overtime_rate_tzs}
                     onChange={(e) => setWorkerForm({ ...workerForm, overtime_rate_tzs: e.target.value })}
                     className="text-xs font-mono"
@@ -2213,6 +2333,34 @@ export function FinancePayroll() {
                 />
               </div>
             )}
+
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <Label className="text-xs font-bold">Employment Status</Label>
+                <Select
+                  value={workerForm.status}
+                  onValueChange={(val: any) => setWorkerForm({ ...workerForm, status: val })}
+                >
+                  <SelectTrigger className="text-xs">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="active">Active (Included in Payroll)</SelectItem>
+                    <SelectItem value="suspended">Suspended (Excluded from Payroll)</SelectItem>
+                    <SelectItem value="terminated">Terminated (Excluded from Payroll)</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1.5">
+                <Label className="text-xs font-bold">National ID (NIDA)</Label>
+                <Input
+                  placeholder="Optional NIDA number"
+                  value={workerForm.national_id}
+                  onChange={(e) => setWorkerForm({ ...workerForm, national_id: e.target.value })}
+                  className="text-xs font-mono"
+                />
+              </div>
+            </div>
 
             <DialogFooter className="pt-2">
               <Button type="button" variant="outline" size="sm" onClick={() => setWorkerModalOpen(false)}>
@@ -2353,7 +2501,7 @@ export function FinancePayroll() {
               <div className="flex justify-between items-start border-b border-border pb-3">
                 <div>
                   <h3 className="font-extrabold text-base tracking-wide text-foreground uppercase">
-                    LOGISTIXWARE / MACHINECARE HUB
+                    {organisation?.name || "Company Payroll"}
                   </h3>
                   <p className="text-xs text-muted-foreground">Confidential Employee Salary Voucher</p>
                 </div>
@@ -2498,7 +2646,12 @@ export function FinancePayroll() {
             </Button>
             <Button
               size="sm"
-              onClick={() => window.print()}
+              onClick={() =>
+                printDomElementCleanly(payslipPrintRef.current, {
+                  title: `Payslip - ${activePayslip?.worker_name || "Employee"} (${MONTH_NAMES[selectedMonth - 1]} ${selectedYear})`,
+                  orientation: "portrait",
+                })
+              }
               className="bg-primary text-primary-foreground font-bold gap-1.5"
             >
               <Printer className="h-3.5 w-3.5" />
@@ -2713,7 +2866,7 @@ export function FinancePayroll() {
             </DialogDescription>
           </DialogHeader>
 
-          <div className="space-y-4 py-2 text-xs">
+          <div ref={statutoryPrintRef} className="space-y-4 py-2 text-xs">
             {/* Total Company Payroll Cost */}
             <div className="rounded-lg bg-purple-50 dark:bg-purple-950/40 border border-purple-200 dark:border-purple-900/50 p-3 space-y-1">
               <div className="flex justify-between items-center text-purple-900 dark:text-purple-200 font-extrabold text-sm">
@@ -2823,7 +2976,12 @@ export function FinancePayroll() {
             </Button>
             <Button
               size="sm"
-              onClick={() => window.print()}
+              onClick={() =>
+                printDomElementCleanly(statutoryPrintRef.current, {
+                  title: `Statutory Remittance Schedule - ${MONTH_NAMES[selectedMonth - 1]} ${selectedYear}`,
+                  orientation: "portrait",
+                })
+              }
               className="bg-purple-700 hover:bg-purple-800 text-white font-bold gap-1.5"
             >
               <Printer className="h-3.5 w-3.5" />

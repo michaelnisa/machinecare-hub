@@ -150,17 +150,23 @@ export function resolveDepartmentScope(params: {
   const dept = String(params.department || "").toLowerCase().trim();
 
   if (isAdmin || isOwner || role === "owner") return "executive";
-  if (isManager || role === "manager") return "fleet_manager";
 
-  // Dedicated department scopes always take priority over generic DB fallback roles ('technician'/'viewer')
+  // Dedicated non-fleet department scopes take priority even when assigned role === "manager"
+  // so HR Manager, Finance Manager, Procurement Manager, Stores Manager, Safety Manager, and Fuel Officer
+  // are never trapped inside fleet_manager (which blocks /hr, /finance, /inventory, /fleet/procurement).
   if (role === "hr" || dept === "hr" || dept.includes("human resource")) return "hr";
   if (role === "accountant" || dept === "finance" || dept === "accounting" || dept.includes("account")) return "finance";
   if (dept === "safety" || dept.includes("safety") || dept.includes("journey management") || dept.includes("ehs")) return "safety";
   if (dept === "stores" || dept === "inventory" || dept.includes("spare part") || dept.includes("store")) return "stores";
   if (dept.includes("procurement") || dept.includes("sourcing") || dept.includes("purchas")) return "procurement";
   if (dept.includes("fuel")) return "fuel_requisition";
+
+  if (isManager || role === "manager") return "fleet_manager";
+
+  // Check explicit Workshop department BEFORE generic viewer role so Workshop viewers aren't misrouted to Dispatch
+  if (dept.includes("workshop") || dept.includes("mechanic") || dept.includes("maintenance")) return "workshop";
   if (dept.includes("dispatch") || dept.includes("fleet operation") || dept === "fleet" || role === "viewer") return "fleet_operations";
-  if (role === "technician" || role === "engineer" || dept.includes("workshop") || dept.includes("mechanic") || dept.includes("maintenance")) return "workshop";
+  if (role === "technician" || role === "engineer") return "workshop";
 
   return "general";
 }
@@ -194,20 +200,32 @@ export function isRouteAllowedForScope(pathname: string, scope: DepartmentScope)
   const path = String(pathname || "/").toLowerCase();
   if (scope === "executive" || scope === "general") return true;
 
+  const matchesAny = (prefixes: string[]) =>
+    prefixes.some((prefix) => path === prefix || path.startsWith(`${prefix}/`));
+
+  // Platform / org-governance routes are restricted to Executive/Owner/Admin across ALL department scopes
+  const execOnlyPrefixes = ["/admin", "/blog/manage", "/team", "/integrations"];
+  if (matchesAny(execOnlyPrefixes)) return false;
+
   if (scope === "fleet_manager") {
-    const blockedPrefixes = [
-      "/finance",
-      "/hr",
-      "/accounting",
-      "/team",
-      "/integrations",
-      "/fleet/procurement",
-      "/inventory",
-      "/vendors",
-      "/admin",
-      "/blog/manage",
-    ];
-    return !blockedPrefixes.some((prefix) => path === prefix || path.startsWith(`${prefix}/`));
+    return !matchesAny(["/finance", "/hr", "/accounting", "/fleet/procurement", "/inventory", "/vendors"]);
+  }
+
+  if (scope === "finance") {
+    // Finance has full access to /finance, /accounting, /hr (loans/print), /fleet/trips, /fleet/approvals, /fleet/fuel-*, /inventory/purchase-*
+    return true;
+  }
+
+  if (scope === "hr") {
+    return !matchesAny(["/finance", "/accounting", "/fleet/procurement", "/inventory", "/vendors"]);
+  }
+
+  if (scope === "fuel_requisition" || scope === "fleet_operations" || scope === "workshop" || scope === "safety") {
+    return !matchesAny(["/finance", "/hr", "/accounting", "/fleet/procurement"]);
+  }
+
+  if (scope === "stores" || scope === "procurement") {
+    return !matchesAny(["/finance", "/hr"]);
   }
 
   return true;
@@ -484,10 +502,18 @@ export function usePermissions() {
     deptLower.includes("dispatch") ||
     deptLower.includes("fleet operation") ||
     deptLower === "fleet" ||
+    deptLower.includes("fuel") ||
+    deptLower.includes("logistics") ||
+    deptLower.includes("operation") ||
     deptLower.includes("stores") ||
+    deptLower.includes("inventory") ||
     deptLower.includes("spare part") ||
     deptLower.includes("procurement") ||
-    deptLower.includes("safety");
+    deptLower.includes("purchas") ||
+    deptLower.includes("sourcing") ||
+    deptLower.includes("safety") ||
+    deptLower.includes("ehs") ||
+    deptLower.includes("journey");
   const canAuthorTemplates = role === "owner" || role === "engineer";
   const canWrite =
     role === "owner" ||

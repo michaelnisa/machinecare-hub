@@ -352,29 +352,30 @@ export async function getSmartSpares(
 ): Promise<CommercialSparePart[]> {
   let catalog: CommercialSparePart[] = [];
 
-  // 1. Prioritize live inventory items from Supabase
+  // 1. Prioritize live inventory items from Supabase (real schema columns)
   try {
-    const { data: dbItems } = await supabase
+    const { data: dbItems } = await (supabase as any)
       .from("inventory_items")
-      .select("id, name, part_number, category, min_quantity, unit, unit_cost, bin_location, status")
+      .select("id, name, part_number, category, quantity, reorder_level, max_stock, unit, unit_cost, location, supplier, status")
+      .eq("organisation_id", orgId)
       .eq("status", "active")
       .order("name");
 
     if (Array.isArray(dbItems) && dbItems.length > 0) {
-      const liveParts: CommercialSparePart[] = dbItems.map((item) => ({
+      const liveParts: CommercialSparePart[] = dbItems.map((item: any) => ({
         id: item.id,
         organisation_id: orgId,
-        part_number: item.part_number || `PART-${item.id.slice(0, 6)}`,
+        part_number: item.part_number || `PART-${String(item.id).slice(0, 6)}`,
         name: item.name,
         system_category: (item.category as any) || "General Spares",
         compatible_makes: ["Universal", "Scania", "Howo", "Actros", "Trailer"],
         compatible_models: ["Universal", "R500", "Howo 371", "Actros 3340"],
-        bin_location: (item as any).bin_location || "MAIN-STORE",
-        stock_quantity: 10,
-        min_reorder_level: item.min_quantity || 2,
-        max_capacity: 50,
-        unit_price_tzs: Number(item.unit_cost || 150000),
-        supplier_name: "Stores Depot",
+        bin_location: item.location || "MAIN-STORE",
+        stock_quantity: Number(item.quantity ?? 0),
+        min_reorder_level: Number(item.reorder_level ?? 2),
+        max_capacity: Number(item.max_stock ?? 50),
+        unit_price_tzs: Number(item.unit_cost || 0),
+        supplier_name: item.supplier || "Stores Depot",
       }));
       catalog = liveParts;
     }
@@ -440,8 +441,46 @@ export async function issuePartToJobCard(
       };
     }
 
-    // Decrement stock
-    targetPart.stock_quantity -= issuance.quantity;
+    // Decrement stock in Supabase real inventory ledger when part is a real DB UUID
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(targetPart.id);
+    if (isUuid) {
+      try {
+        const { data: locRows } = await (supabase as any)
+          .from("stock_locations")
+          .select("id")
+          .eq("organisation_id", orgId)
+          .order("is_default", { ascending: false })
+          .limit(1);
+        const defaultLocId = locRows?.[0]?.id || null;
+        if (defaultLocId) {
+          const { error: rpcErr } = await (supabase as any).rpc("record_stock_transaction", {
+            _item_id: targetPart.id,
+            _location_id: defaultLocId,
+            _transaction_type: "issue",
+            _quantity: -Math.abs(issuance.quantity),
+            _reason: `Issued to Job Card (${issuance.vehicle_plate})`,
+            _reference: issuance.job_card_id || null,
+          });
+          if (rpcErr) {
+            // Fallback direct denormalized quantity update if stock_balances row was not yet initialized
+            await (supabase as any)
+              .from("inventory_items")
+              .update({ quantity: Math.max(0, targetPart.stock_quantity - issuance.quantity) })
+              .eq("id", targetPart.id);
+          }
+        } else {
+          await (supabase as any)
+            .from("inventory_items")
+            .update({ quantity: Math.max(0, targetPart.stock_quantity - issuance.quantity) })
+            .eq("id", targetPart.id);
+        }
+      } catch {
+        // non-fatal fallback to local cache below
+      }
+    }
+
+    // Decrement stock in cache
+    targetPart.stock_quantity = Math.max(0, targetPart.stock_quantity - issuance.quantity);
     localStorage.setItem(`${STORAGE_SPARES_KEY}${orgId}`, JSON.stringify(catalog));
     pushOrgSharedStoreKey(orgId, "smart_parts_catalog", catalog);
 

@@ -270,10 +270,10 @@ export default function WorkshopDashboard() {
                 Repair Backlog
               </div>
               <div className="mt-1.5 text-2xl font-bold tracking-tight text-amber-600 dark:text-amber-400">
-                {waitingPartsWos.length + 2} Jobs
+                {waitingPartsWos.length} Jobs
               </div>
               <div className="mt-0.5 text-[11px] text-muted-foreground">
-                {waitingPartsWos.length} awaiting parts · 2 awaiting bay
+                {waitingPartsWos.length} awaiting parts · {openWos.filter((w) => w.status === "open").length} awaiting bay
               </div>
             </div>
             <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-amber-500/10 text-amber-600 dark:text-amber-400">
@@ -289,10 +289,12 @@ export default function WorkshopDashboard() {
                 Tech Utilization
               </div>
               <div className="mt-1.5 text-2xl font-bold tracking-tight text-indigo-600 dark:text-indigo-400">
-                88.4%
+                {mechanics.length > 0
+                  ? `${Math.min(100, Math.round((inProgressWos.length / mechanics.length) * 100))}%`
+                  : "—"}
               </div>
-              <div className="mt-0.5 text-[11px] text-emerald-600 font-medium">
-                142h booked / 160h shift
+              <div className="mt-0.5 text-[11px] text-muted-foreground font-medium">
+                {inProgressWos.length} active job{inProgressWos.length === 1 ? "" : "s"} · {mechanics.length} tech{mechanics.length === 1 ? "" : "s"}
               </div>
             </div>
             <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-indigo-500/10 text-indigo-600 dark:text-indigo-400">
@@ -308,10 +310,12 @@ export default function WorkshopDashboard() {
                 Turnaround SLA (TAT)
               </div>
               <div className="mt-1.5 text-2xl font-bold tracking-tight text-emerald-600 dark:text-emerald-400">
-                16.8 hrs
+                {workOrders.length > 0
+                  ? `${Math.round((completedTodayWos.length / workOrders.length) * 100)}%`
+                  : "—"}
               </div>
-              <div className="mt-0.5 text-[11px] text-emerald-600 font-medium">
-                94.8% SLA on-time dispatch
+              <div className="mt-0.5 text-[11px] text-muted-foreground font-medium">
+                {completedTodayWos.length} of {workOrders.length} job cards completed
               </div>
             </div>
             <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
@@ -465,13 +469,19 @@ export default function WorkshopDashboard() {
               ))}
             </div>
 
-            <div className="rounded-lg border border-amber-500/20 bg-amber-500/5 p-3 flex items-start gap-2 text-xs text-amber-800 dark:text-amber-300">
-              <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" />
-              <div className="leading-relaxed">
-                <span className="font-semibold">Recurring Failure Trend Detected: </span>
-                Brake System & Suspension comprise 35% of all workshop job interventions on 6x4 haulage tractors. Inspect lining wear during next PM cycle.
-              </div>
-            </div>
+            {workOrders.length > 0 && (() => {
+              const topSys = [...subsystemBreakdown].sort((a, b) => b.count - a.count)[0];
+              if (!topSys || topSys.count === 0) return null;
+              return (
+                <div className="rounded-lg border border-amber-500/20 bg-amber-500/5 p-3 flex items-start gap-2 text-xs text-amber-800 dark:text-amber-300">
+                  <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" />
+                  <div className="leading-relaxed">
+                    <span className="font-semibold">Top Workshop Subsystem: </span>
+                    {topSys.label} accounts for {topSys.count} job{topSys.count === 1 ? "" : "s"} ({topSys.percentage}%) of recorded repairs.
+                  </div>
+                </div>
+              );
+            })()}
           </div>
         </div>
 
@@ -554,8 +564,8 @@ export default function WorkshopDashboard() {
                         {plant.plate_number || plant.category}
                       </div>
                     </div>
-                    <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-emerald-500/10 text-emerald-700 dark:text-emerald-300">
-                      Operational
+                    <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-muted text-foreground">
+                      {String(plant.status || "active").replace(/_/g, " ")}
                     </span>
                   </div>
                 ))}

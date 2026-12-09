@@ -3,6 +3,7 @@ import { Link, Navigate, useSearchParams } from "react-router-dom";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
 import { useUserRole } from "@/hooks/useUserRole";
+import { isRouteAllowedForScope } from "@/core/permissions/usePermissions";
 import { useIndustry } from "@/hooks/useIndustry";
 import { isLogistixwareAccount } from "@/services/customerService";
 import { Button } from "@/components/ui/button";
@@ -224,6 +225,8 @@ export default function FleetApprovals() {
   const isEnterprise = isEnterpriseFleet(organisation);
   const isMultiDepartment = isEnterprise;
   const canReview = isManager || isOwner || isAdmin || role === "engineer" || role === "accountant";
+  const canDisburse = isManager || isOwner || isAdmin || role === "accountant";
+  const canApproveHr = isManager || isOwner || isAdmin || departmentScope === "hr";
   const canApproveBudget = canManageBudgetApprovals({
     isOwner,
     isManager,
@@ -335,9 +338,9 @@ export default function FleetApprovals() {
 
   const orgId = organisation?.id || profile?.organisation_id || "";
 
-  const loadData = async () => {
+  const loadData = async (silent = false) => {
     if (!orgId) return;
-    setLoading(true);
+    if (!silent) setLoading(true);
     try {
       const [appData, { data: vData }, fuelReqs, budgetRows] = await Promise.all([
         getFleetApprovalRequests(orgId, isMultiDepartment),
@@ -424,7 +427,7 @@ export default function FleetApprovals() {
   useEffect(() => {
     loadData();
     if (!orgId) return;
-    const onFuelSync = () => void loadData();
+    const onFuelSync = () => void loadData(true);
     window.addEventListener("mc_fuel_updated", onFuelSync);
     window.addEventListener("mc_budget_approval_updated", onFuelSync);
     let channel: any = null;
@@ -439,7 +442,7 @@ export default function FleetApprovals() {
             table: "fuel_requisitions",
             filter: `organisation_id=eq.${orgId}`,
           },
-          () => void loadData()
+          () => void loadData(true)
         );
       }
       ch.on(
@@ -450,7 +453,7 @@ export default function FleetApprovals() {
           table: "finance_daily_budget_entries",
           filter: `organisation_id=eq.${orgId}`,
         },
-        () => void loadData()
+        () => void loadData(true)
       );
       channel = ch.subscribe();
     } catch {
@@ -755,6 +758,10 @@ export default function FleetApprovals() {
     decision: "approved" | "rejected",
     note?: string,
   ) => {
+    if (!canApproveHr) {
+      toast.error("Only authorized Management or HR officers can review HR requests.");
+      return;
+    }
     const reviewerName = profile?.full_name || "Management";
     const today = new Date().toISOString().slice(0, 10);
     const sig = reviewerName
@@ -864,6 +871,10 @@ export default function FleetApprovals() {
   // Handle Review Step (Approve or Reject)
   const handleReviewStep = async (decision: "approved" | "rejected" | "info_requested") => {
     if (!selectedRequest || !profile) return;
+    if (!canReview) {
+      toast.error("You are not authorized to approve or reject requisitions.");
+      return;
+    }
     setReviewing(true);
     try {
       const updated = await reviewFleetApprovalStep(
@@ -904,6 +915,10 @@ export default function FleetApprovals() {
   // Direct 1-click Quick Review from cards
   const handleQuickReview = async (req: FleetApprovalRequest, decision: "approved" | "rejected") => {
     if (!profile) return;
+    if (!canReview) {
+      toast.error("You are not authorized to approve or reject requisitions.");
+      return;
+    }
     try {
       const updated = await reviewFleetApprovalStep(
         orgId,
@@ -929,6 +944,10 @@ export default function FleetApprovals() {
   // Handle Disbursement
   const handleDisbursement = async () => {
     if (!selectedRequest || !profile) return;
+    if (!canDisburse) {
+      toast.error("Only authorized Finance or Management officers can disburse funds.");
+      return;
+    }
     if (!disburseRef.trim()) {
       return toast.error("Enter a payment reference number (e.g. Receipt #, TXN ID, or Voucher #)");
     }
@@ -1379,11 +1398,13 @@ export default function FleetApprovals() {
                       <Eye className="h-3.5 w-3.5" />
                       {canApproveBudget ? "Review & Decide What to Pay" : "View Budget Decisions"}
                     </Button>
-                    <Button variant="ghost" size="sm" asChild className="gap-1 text-xs h-8">
-                      <Link to="/finance/budgeting">
-                        <ArrowRight className="h-3.5 w-3.5" /> Budget Ledger
-                      </Link>
-                    </Button>
+                    {isRouteAllowedForScope("/finance/budgeting", departmentScope) && (
+                      <Button variant="ghost" size="sm" asChild className="gap-1 text-xs h-8">
+                        <Link to="/finance/budgeting">
+                          <ArrowRight className="h-3.5 w-3.5" /> Budget Ledger
+                        </Link>
+                      </Button>
+                    )}
                   </div>
                 </div>
               </div>
@@ -1698,7 +1719,7 @@ export default function FleetApprovals() {
                   </span>
 
                   <div className="flex flex-wrap items-center gap-2">
-                    {isPending && (
+                    {isPending && canApproveHr && (
                       <>
                         <Button
                           size="sm"
@@ -1728,11 +1749,13 @@ export default function FleetApprovals() {
                     >
                       <Eye className="h-3.5 w-3.5" /> Review Dossier
                     </Button>
-                    <Button variant="ghost" size="sm" asChild className="gap-1 text-xs h-8">
-                      <Link to={hrItem.printPath}>
-                        <Printer className="h-3.5 w-3.5" /> Print Form
-                      </Link>
-                    </Button>
+                    {isRouteAllowedForScope("/hr", departmentScope) && (
+                      <Button variant="ghost" size="sm" asChild className="gap-1 text-xs h-8">
+                        <Link to={hrItem.printPath}>
+                          <Printer className="h-3.5 w-3.5" /> Print Form
+                        </Link>
+                      </Button>
+                    )}
                   </div>
                 </div>
               </div>
@@ -1850,7 +1873,7 @@ export default function FleetApprovals() {
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2">
-                      {req.status.startsWith("pending") && (
+                      {req.status.startsWith("pending") && canReview && (
                         <>
                           <Button
                             size="sm"
@@ -1883,7 +1906,7 @@ export default function FleetApprovals() {
                       >
                         <Eye className="h-3.5 w-3.5" /> View Dossier &amp; Review
                       </Button>
-                      {req.status === "approved" && (
+                      {req.status === "approved" && canDisburse && (
                         <Button
                           size="sm"
                           onClick={() => {
@@ -2162,8 +2185,8 @@ export default function FleetApprovals() {
                 </div>
               )}
 
-              {/* Active Review Action Form (if pending) */}
-              {selectedRequest.status.startsWith("pending") && (
+              {/* Active Review Action Form (if pending & reviewer is authorized) */}
+              {selectedRequest.status.startsWith("pending") && canReview && (
                 <div className="rounded-xl border border-primary/20 bg-primary/5 p-4 space-y-3">
                   <div className="flex items-center justify-between">
                     <p className="text-xs font-bold text-primary flex items-center gap-1.5">
@@ -2277,7 +2300,7 @@ export default function FleetApprovals() {
                 )}
               </div>
 
-              {selectedHrRequest.status === "pending" && (
+              {selectedHrRequest.status === "pending" && canApproveHr && (
                 <div className="space-y-2 rounded-xl border border-primary/20 bg-primary/5 p-3.5">
                   <Label className="text-xs font-semibold text-primary">
                     Management Decision Remarks (Optional)
@@ -2311,11 +2334,15 @@ export default function FleetApprovals() {
             </div>
 
             <DialogFooter className="flex items-center justify-between sm:justify-between w-full">
-              <Button variant="outline" size="sm" asChild className="gap-1.5 text-xs">
-                <Link to={selectedHrRequest.printPath}>
-                  <Printer className="h-3.5 w-3.5" /> Print Official HR Form
-                </Link>
-              </Button>
+              {isRouteAllowedForScope("/hr", departmentScope) ? (
+                <Button variant="outline" size="sm" asChild className="gap-1.5 text-xs">
+                  <Link to={selectedHrRequest.printPath}>
+                    <Printer className="h-3.5 w-3.5" /> Print Official HR Form
+                  </Link>
+                </Button>
+              ) : (
+                <span />
+              )}
               <Button variant="outline" onClick={() => setSelectedHrRequest(null)}>
                 Close
               </Button>

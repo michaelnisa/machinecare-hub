@@ -1,6 +1,8 @@
 import React, { useEffect, useRef, useState } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { useAuth } from "@/contexts/AuthContext";
+import { useUserRole } from "@/hooks/useUserRole";
+import { isRouteAllowedForScope } from "@/core/permissions/usePermissions";
 import { syncHrDataFromCloud, getStaffLoans, type StaffLoanRecord } from "@/services/hrService";
 import { Button } from "@/components/ui/button";
 import { Printer, ArrowLeft, CheckCircle2 } from "lucide-react";
@@ -10,6 +12,7 @@ export default function HrLoanApplicationPrint() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const { organisation, user, profile } = useAuth();
+  const { departmentScope } = useUserRole();
   const orgId = organisation?.id || profile?.organisation_id || "";
   const sheetRef = useRef<HTMLDivElement>(null);
   const [, setSyncTick] = useState(0);
@@ -25,10 +28,18 @@ export default function HrLoanApplicationPrint() {
     };
   }, [orgId]);
 
+  if (!isRouteAllowedForScope("/hr", departmentScope)) {
+    return (
+      <div className="p-8 text-center text-muted-foreground">
+        Access denied: you do not have permission to view confidential HR documents.
+      </div>
+    );
+  }
+
   const loans = getStaffLoans(orgId);
-  const loan: StaffLoanRecord | undefined = loans.find(
-    (l) => l.id === id || l.loan_reference === id
-  ) || loans[0];
+  const loan: StaffLoanRecord | undefined = id
+    ? loans.find((l) => l.id === id || l.loan_reference === id)
+    : undefined;
 
   const companyName =
     organisation?.name && organisation.name !== "MachineCare" && organisation.name !== "My Company"

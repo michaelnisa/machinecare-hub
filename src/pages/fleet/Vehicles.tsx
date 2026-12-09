@@ -183,6 +183,24 @@ export default function Vehicles() {
   const [status, setStatus] = useState<string>("all");
   const initialView = searchParams.get("view") === "live" ? "live" : searchParams.get("view") === "table" ? "table" : "cards";
   const [viewMode, setViewMode] = useState<"table" | "cards" | "live">(initialView);
+
+  // Keep assetTab & viewMode synchronized when navigating via sidebar query params (?tab=plant, ?view=live, etc.)
+  useEffect(() => {
+    const tabP = searchParams.get("tab");
+    if (tabP === "plant" || tabP === "workshop" || tabP === "workshop_assets") {
+      setAssetTab("workshop_assets");
+    } else if (tabP === "trailers" || tabP === "trailer") {
+      setAssetTab("trailers");
+    } else if (tabP === "vehicles" || tabP === "trucks") {
+      setAssetTab("vehicles");
+    } else {
+      setAssetTab("all");
+    }
+    const viewP = searchParams.get("view");
+    if (viewP === "live" || viewP === "table" || viewP === "cards") {
+      setViewMode(viewP);
+    }
+  }, [searchParams]);
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<FleetVehicle | null>(null);
   const [initialCategory, setInitialCategory] = useState<string>("Vehicle");

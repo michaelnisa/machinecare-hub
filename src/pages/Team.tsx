@@ -830,8 +830,12 @@ function InviteDialog({
   const [positionTouched, setPositionTouched] = useState(false);
   const [role, setRole] = useState<Role>(initialDefaultRole);
   const [department, setDepartment] = useState(initialDefaultDept);
+  const generateTempPassword = () => {
+    const num = Math.floor(1000 + Math.random() * 9000);
+    return `Fleet#${num}Km`;
+  };
   const [provisionMode, setProvisionMode] = useState<"direct_password" | "invite_link">("direct_password");
-  const [initialPassword, setInitialPassword] = useState("Logistix@2026");
+  const [initialPassword, setInitialPassword] = useState(() => generateTempPassword());
   const [showInitialPassword, setShowInitialPassword] = useState(true);
   const [directError, setDirectError] = useState<string | null>(null);
   const [directBackupLink, setDirectBackupLink] = useState<string | null>(null);
@@ -863,7 +867,7 @@ function InviteDialog({
     setPositionTouched(false);
     setDepartment(initialDefaultDept);
     setProvisionMode("direct_password");
-    setInitialPassword("Logistix@2026");
+    setInitialPassword(generateTempPassword());
     setShowInitialPassword(true);
     setDirectError(null);
     setDirectBackupLink(null);
@@ -900,6 +904,9 @@ function InviteDialog({
     } else if (lower.includes("finance") || lower.includes("account")) {
       setRole("accountant");
       if (!positionTouched) setPosition(isFleetMode ? "Fleet Financial Controller" : "Senior Accountant");
+    } else if (lower.includes("fuel")) {
+      setRole("viewer");
+      if (!positionTouched) setPosition("Fuel Requisition Officer");
     } else if (lower.includes("dispatch") || lower.includes("fleet operation")) {
       if (role !== "manager") setRole("viewer");
       if (!positionTouched) setPosition("Fleet Dispatcher");
@@ -1855,7 +1862,7 @@ function LinkExistingMemberDialog({
     const normalizedEmail = email.trim().toLowerCase();
     const res = await linkExistingMemberByEmail({
       organisationId: profile.organisation_id,
-      organisationName: organisation?.name || "Logistixware",
+      organisationName: organisation?.name || "Your Organisation",
       invitedBy: profile.id,
       email: normalizedEmail,
       role,
@@ -1960,7 +1967,7 @@ function LinkExistingMemberDialog({
                 setEmail(e.target.value);
                 if (errorMsg) setErrorMsg(null);
               }}
-              placeholder="farida.mwaimu@logistixware.co.tz"
+              placeholder="member@company.com"
             />
           </div>
 
@@ -1970,7 +1977,7 @@ function LinkExistingMemberDialog({
               id="link_name"
               value={fullName}
               onChange={(e) => setFullName(e.target.value)}
-              placeholder="e.g. Farida A. Mwaimu"
+              placeholder="e.g. Amina Hassan"
             />
           </div>
 

@@ -1380,10 +1380,10 @@ Deno.serve(async (req) => {
         );
       }
 
-      // 2. Fetch active vehicles for this organisation in MachineCare
+      // 2. Fetch active vehicles for this organisation in MachineCare (include home_depot so sync never overwrites configured depot)
       const { data: rawMachines, error: mErr } = await supabase
         .from("machines")
-        .select("id, name, plate_number, current_odometer_km, current_hours, status, notes")
+        .select("id, name, plate_number, current_odometer_km, current_hours, status, home_depot, notes")
         .eq("organisation_id", targetOrgId);
 
       if (mErr) {
@@ -1723,7 +1723,8 @@ Deno.serve(async (req) => {
           }
         }
 
-        if (location && (!match.home_depot || match.home_depot === "LOGISTIXWARE Depot")) {
+        // Never overwrite a truck's configured home_depot with a transient roadside GPS address!
+        if (location && !match.home_depot) {
           baseUpdatePayload.home_depot = location;
         }
 

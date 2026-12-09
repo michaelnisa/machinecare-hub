@@ -2,6 +2,8 @@ import { useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
+import { useUserRole } from "@/hooks/useUserRole";
+import { isRouteAllowedForScope } from "@/core/permissions/usePermissions";
 import { isEnterpriseFleet } from "@/lib/fleetTiers";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -43,6 +45,7 @@ type AccountTab = "truck" | "trip" | "audit";
 
 export default function FuelAccounts() {
   const { organisation, profile } = useAuth();
+  const { departmentScope } = useUserRole();
   const [searchParams, setSearchParams] = useSearchParams();
   const activeOrgId = organisation?.id || profile?.organisation_id || "";
   const isEnterprise = isEnterpriseFleet(organisation);
@@ -471,9 +474,11 @@ export default function FuelAccounts() {
           <Link to="/fuel" className="text-primary font-semibold hover:underline inline-flex items-center gap-1">
             Fuel &amp; Bowser Logs <ArrowRight className="h-3 w-3" />
           </Link>
-          <Link to="/finance/fuel" className="text-primary font-semibold hover:underline inline-flex items-center gap-1">
-            Fuel Reconciliation <ArrowRight className="h-3 w-3" />
-          </Link>
+          {isRouteAllowedForScope("/finance/fuel", departmentScope) && (
+            <Link to="/finance/fuel" className="text-primary font-semibold hover:underline inline-flex items-center gap-1">
+              Fuel Reconciliation <ArrowRight className="h-3 w-3" />
+            </Link>
+          )}
         </div>
       </div>
 

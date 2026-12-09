@@ -381,6 +381,7 @@ export default function Tyres() {
       }
 
       const brandKey = t.brand?.trim() || "Commercial OEM";
+      const unitPrice = Number((t as any).purchase_cost || (t as any).unit_cost || 0);
       if (!brandMap[brandKey]) {
         brandMap[brandKey] = {
           brand: brandKey,
@@ -388,30 +389,51 @@ export default function Tyres() {
           count: 0,
           totalTread: 0,
           totalKm: 0,
-          price: 1150000,
-        };
+          kmCount: 0,
+          priceSum: 0,
+          priceCount: 0,
+          treadWornSum: 0,
+        } as any;
       }
-      brandMap[brandKey].count++;
-      brandMap[brandKey].totalTread += t.current_tread_mm ?? 12;
-      brandMap[brandKey].totalKm += kmRun > 0 ? kmRun : 100000;
+      const bm: any = brandMap[brandKey];
+      bm.count++;
+      if (t.current_tread_mm != null) bm.totalTread += Number(t.current_tread_mm);
+      if (kmRun > 0) {
+        bm.totalKm += kmRun;
+        bm.kmCount++;
+        if (t.current_tread_mm != null) {
+          const initialTread = Number((t as any).initial_tread_mm || 16);
+          const worn = Math.max(0, initialTread - Number(t.current_tread_mm));
+          if (worn > 0) bm.treadWornSum += worn;
+        }
+      }
+      if (unitPrice > 0) {
+        bm.priceSum += unitPrice;
+        bm.priceCount++;
+      }
     });
 
     const avgLifespanKm = countWithKm > 0 ? Math.round(totalKmRun / countWithKm) : 0;
-    const avgCpk = avgLifespanKm > 0 ? `TZS ${(1150000 / avgLifespanKm).toFixed(2)} / km` : "—";
+    const totalPriced = Object.values(brandMap).reduce((s, b: any) => s + (b.priceSum || 0), 0);
+    const totalPriceCount = Object.values(brandMap).reduce((s, b: any) => s + (b.priceCount || 0), 0);
+    const avgUnitPrice = totalPriceCount > 0 ? totalPriced / totalPriceCount : 0;
+    const avgCpk = avgLifespanKm > 0 && avgUnitPrice > 0 ? `TZS ${(avgUnitPrice / avgLifespanKm).toFixed(2)} / km` : "—";
     const retreadFeasibilityPct = treadCount > 0 ? Math.round((retreadCount / treadCount) * 100) : 0;
     const scrapRatePct = tyres.length > 0 ? Math.round((scrapCount / tyres.length) * 100) : 0;
 
-    const brandStats = Object.values(brandMap).map((b) => {
-      const avgKm = Math.round(b.totalKm / b.count);
-      const cpkVal = avgKm > 0 ? (b.price / avgKm).toFixed(2) : "0.00";
+    const brandStats = Object.values(brandMap).map((b: any) => {
+      const avgKm = b.kmCount > 0 ? Math.round(b.totalKm / b.kmCount) : 0;
+      const avgBrandPrice = b.priceCount > 0 ? Math.round(b.priceSum / b.priceCount) : 0;
+      const cpkNum = avgKm > 0 && avgBrandPrice > 0 ? avgBrandPrice / avgKm : 0;
+      const wearPer1k = b.totalKm > 0 && b.treadWornSum > 0 ? (b.treadWornSum / (b.totalKm / 1000)).toFixed(2) : null;
       return {
         brand: b.brand,
         pattern: b.pattern,
-        price: b.price,
+        price: avgBrandPrice,
         achievedMileage: avgKm,
-        wearRate: "0.10 mm / 1,000 km",
-        cpk: `TZS ${cpkVal} / km`,
-        rating: Number(cpkVal) < 9.0 ? "Top Performer" : "Standard Performer",
+        wearRate: wearPer1k ? `${wearPer1k} mm / 1,000 km` : "—",
+        cpk: cpkNum > 0 ? `TZS ${cpkNum.toFixed(2)} / km` : "—",
+        rating: cpkNum === 0 ? "Tracked" : cpkNum < 9.0 ? "Top Performer" : "Standard Performer",
       };
     });
 

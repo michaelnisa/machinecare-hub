@@ -384,14 +384,18 @@ export default function Settings() {
   const saveProfile = async () => {
     if (!profile) return;
     setSavingProfile(true);
-    // department column added by migration 20260629000100; cast until types are regenerated
+    // Only managers/owners/admins are permitted by trg_guard_profiles_sensitive_columns to alter department;
+    // omitting department for non-managers lets regular staff safely update their name and phone.
+    const patch: Record<string, any> = {
+      full_name: fullName.trim(),
+      phone: phone.trim() || null,
+    };
+    if (canEditOrgSettings || isManager) {
+      patch.department = department.trim() || null;
+    }
     const { error } = await supabase
       .from("profiles")
-      .update({
-        full_name: fullName.trim(),
-        department: department.trim() || null,
-        phone: phone.trim() || null,
-      } as any)
+      .update(patch as any)
       .eq("id", profile.id);
     setSavingProfile(false);
     if (error) toast.error(error.message);
@@ -873,19 +877,46 @@ export default function Settings() {
             <Label>
               Department{" "}
               <span className="text-xs text-muted-foreground">
-                (scopes your machine view and Production access)
+                {canEditOrgSettings || isManager
+                  ? "(scopes dashboard & department access)"
+                  : "(managed by your Organisation Owner / Manager)"}
               </span>
             </Label>
             <Select
               value={department || "unassigned"}
               onValueChange={(v) => setDepartment(v === "unassigned" ? "" : v)}
+              disabled={!canEditOrgSettings && !isManager}
             >
               <SelectTrigger>
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="unassigned">Unassigned (see everything)</SelectItem>
+                <SelectItem value="unassigned">Unassigned (General)</SelectItem>
+                <SelectItem value="Executive Management">Executive Management</SelectItem>
+                <SelectItem value="Fleet Operations & Dispatch">Fleet Operations &amp; Dispatch</SelectItem>
+                <SelectItem value="Fuel Requisition">Fuel Requisition</SelectItem>
+                <SelectItem value="Finance & Accounts">Finance &amp; Accounts</SelectItem>
+                <SelectItem value="Human Resources & Administration">Human Resources &amp; Administration</SelectItem>
+                <SelectItem value="Workshop & Maintenance">Workshop &amp; Maintenance</SelectItem>
+                <SelectItem value="Stores & Spare Parts">Stores &amp; Spare Parts</SelectItem>
+                <SelectItem value="Procurement & Sourcing">Procurement &amp; Sourcing</SelectItem>
+                <SelectItem value="Safety & Journey Management">Safety &amp; Journey Management</SelectItem>
                 <SelectItem value="production">Production</SelectItem>
+                {department &&
+                  ![
+                    "Executive Management",
+                    "Fleet Operations & Dispatch",
+                    "Fuel Requisition",
+                    "Finance & Accounts",
+                    "Human Resources & Administration",
+                    "Workshop & Maintenance",
+                    "Stores & Spare Parts",
+                    "Procurement & Sourcing",
+                    "Safety & Journey Management",
+                    "production",
+                  ].includes(department) && (
+                    <SelectItem value={department}>{department}</SelectItem>
+                  )}
               </SelectContent>
             </Select>
           </div>
@@ -955,62 +986,64 @@ export default function Settings() {
         </div>
       </Section>
 
-      <Section title="Plan">
-        <p className="mb-4 text-sm text-muted-foreground">
-          Switch between full-featured and simplified mode. You can change this
-          anytime.
-        </p>
-        <div className="grid gap-3 sm:grid-cols-2">
-          {[
-            {
-              value: "lite" as const,
-              label: "Simple",
-              badge: "Small fleet",
-              desc: "Machines, work orders, inventory, fuel and documents. No manufacturing modules. Perfect for 1–10 machines.",
-            },
-            {
-              value: "standard" as const,
-              label: "Standard",
-              badge: "All features",
-              desc: "Full access: OEE, production, safety, induction, analytics, vendors and more.",
-            },
-          ].map((p) => {
-            const active = (organisation?.plan ?? "standard") === p.value;
-            return (
-              <button
-                key={p.value}
-                onClick={() => {
-                  if (!active) switchPlan(p.value);
-                }}
-                className={[
-                  "rounded-xl border p-4 text-left transition-all",
-                  active
-                    ? "border-primary bg-primary/5 ring-1 ring-primary"
-                    : "border-border hover:border-primary/40",
-                ].join(" ")}
-              >
-                <div className="flex items-center justify-between">
-                  <span className="font-semibold">{p.label}</span>
-                  <span
-                    className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${active ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground"}`}
-                  >
-                    {active ? "Current" : p.badge}
-                  </span>
-                </div>
-                <p className="mt-1.5 text-xs text-muted-foreground">{p.desc}</p>
-              </button>
-            );
-          })}
-        </div>
-      </Section>
+      {canEditOrgSettings && (
+        <Section title="Plan">
+          <p className="mb-4 text-sm text-muted-foreground">
+            Switch between full-featured and simplified mode. You can change this
+            anytime.
+          </p>
+          <div className="grid gap-3 sm:grid-cols-2">
+            {[
+              {
+                value: "lite" as const,
+                label: "Simple",
+                badge: "Small fleet",
+                desc: "Machines, work orders, inventory, fuel and documents. No manufacturing modules. Perfect for 1–10 machines.",
+              },
+              {
+                value: "standard" as const,
+                label: "Standard",
+                badge: "All features",
+                desc: "Full access: OEE, production, safety, induction, analytics, vendors and more.",
+              },
+            ].map((p) => {
+              const active = (organisation?.plan ?? "standard") === p.value;
+              return (
+                <button
+                  key={p.value}
+                  onClick={() => {
+                    if (!active) switchPlan(p.value);
+                  }}
+                  className={[
+                    "rounded-xl border p-4 text-left transition-all",
+                    active
+                      ? "border-primary bg-primary/5 ring-1 ring-primary"
+                      : "border-border hover:border-primary/40",
+                  ].join(" ")}
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold">{p.label}</span>
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${active ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground"}`}
+                    >
+                      {active ? "Current" : p.badge}
+                    </span>
+                  </div>
+                  <p className="mt-1.5 text-xs text-muted-foreground">{p.desc}</p>
+                </button>
+              );
+            })}
+          </div>
+        </Section>
+      )}
 
       <LiveTvSection />
 
-      <NotificationsSection orgId={organisation?.id} />
+      {canEditOrgSettings && <NotificationsSection orgId={organisation?.id} />}
 
-      <ProductionSettingsSection orgId={organisation?.id} />
+      {canEditOrgSettings && <ProductionSettingsSection orgId={organisation?.id} />}
 
-      <TrakzeeTelematicsSection orgId={organisation?.id} />
+      {canEditOrgSettings && <TrakzeeTelematicsSection orgId={organisation?.id} />}
 
       <Section title="Team members">
         <div className="overflow-hidden rounded-lg border border-border">
@@ -1662,7 +1695,7 @@ function TrakzeeTelematicsSection({ orgId }: { orgId?: string }) {
       </div>
 
       <p className="mb-5 text-sm text-muted-foreground">
-        Live integration with Trakzee telematics platform for LOGISTIXWARE Tanzania. Automatically syncs vehicle odometers, speeds, ignition status, and battery health to trigger preventive maintenance schedules without manual entries.
+        Live integration with Trakzee telematics platform. Automatically syncs vehicle odometers, speeds, ignition status, and battery health to trigger preventive maintenance schedules without manual entries.
       </p>
 
       <div className="space-y-4">
@@ -1703,11 +1736,11 @@ function TrakzeeTelematicsSection({ orgId }: { orgId?: string }) {
             <Input
               value={cfg.trakzee_company_name}
               onChange={(e) => setCfg({ ...cfg, trakzee_company_name: e.target.value })}
-              placeholder="LOGISTIXWARE"
+              placeholder="Registered Company Name"
               className="mt-1 text-xs"
             />
             <p className="text-[11px] text-muted-foreground mt-1">
-              Exact registered company name (e.g. LOGISTIXWARE).
+              Exact registered company name in your Trakzee account.
             </p>
           </div>
 

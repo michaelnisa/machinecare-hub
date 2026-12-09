@@ -449,75 +449,23 @@ export default function FleetVehicleDetail() {
     );
   }, [complaints, workOrders, vehicle]);
 
-  // Slide 20: Asset & Vehicle OEM Warranty Status Radar
+  // Asset & Vehicle OEM Warranty Status (strictly from live vehicle DB metadata)
   const vehicleWarranty = useMemo(() => {
-    if (!vehicle) return null;
-    const warrantyRegistry = [
-      {
-        unit: "T 412 DFB",
-        name: "Scania R500 Prime Mover",
-        category: "Road Commercial Tractor",
-        provider: "Scania Tanzania Ltd (Vingunguti)",
-        startDate: "2024-11-20",
-        expiryDate: "2026-11-20",
-        coverage: "Drivetrain, Engine Block & Opticruise Transmission",
-      },
-      {
-        unit: "T 884 DHE",
-        name: "Sinotruk Howo 371 6x4 Tipper",
-        category: "Road Commercial Hauler",
-        provider: "Sinotruk Authorized Tanzania Depot",
-        startDate: "2025-06-15",
-        expiryDate: "2027-06-15",
-        coverage: "Chassis Frame, Axles & WD615 Engine",
-      },
-      {
-        unit: "GEN-01",
-        name: "Cummins 500kVA Standby Generator",
-        category: "Workshop Plant",
-        provider: "Cummins Tanzania Ltd",
-        startDate: "2024-03-01",
-        expiryDate: "2026-03-01",
-        coverage: "Alternator, ECM & Fuel Injection Pump",
-      },
-      {
-        unit: "COMP-02",
-        name: "Atlas Copco GA-75 Air Compressor",
-        category: "Workshop Plant",
-        provider: "Atlas Copco Eastern Africa",
-        startDate: "2024-08-10",
-        expiryDate: "2026-08-10",
-        coverage: "Air End Screw Element & Cooler Pack",
-      },
-      {
-        unit: "FL-03",
-        name: "Toyota 3.0T Diesel Forklift",
-        category: "Warehouse Logistics Plant",
-        provider: "Toyota Industrial Equipment East Africa",
-        startDate: "2025-01-10",
-        expiryDate: "2027-01-10",
-        coverage: "Hydraulic Mast, Drive Axle & Transmission",
-      },
-    ];
-
-    const match = warrantyRegistry.find(
-      (w) =>
-        (vehicle.plate_number && w.unit.toLowerCase() === vehicle.plate_number.toLowerCase()) ||
-        (vehicle.vehicle_code && w.unit.toLowerCase() === vehicle.vehicle_code.toLowerCase()) ||
-        (vehicle.name && w.name.toLowerCase().includes(vehicle.name.toLowerCase()))
-    );
-
-    if (match) {
-      const now = new Date();
-      const expiry = new Date(match.expiryDate);
-      const daysLeft = Math.ceil((expiry.getTime() - now.getTime()) / (1000 * 60 * 60 * 24));
-      return {
-        ...match,
-        daysRemaining: daysLeft,
-        status: daysLeft < 0 ? "expired" : daysLeft <= 30 ? "expiring_soon" : "active",
-      };
-    }
-    return null;
+    if (!vehicle || !vehicle.warranty_expiry) return null;
+    const expiry = new Date(vehicle.warranty_expiry);
+    if (Number.isNaN(expiry.getTime())) return null;
+    const daysLeft = Math.ceil((expiry.getTime() - Date.now()) / (1000 * 60 * 60 * 24));
+    return {
+      unit: vehicle.plate_number || vehicle.vehicle_code || vehicle.name,
+      name: `${vehicle.make || ""} ${vehicle.model || ""}`.trim() || vehicle.name,
+      category: vehicle.category || "Commercial Vehicle",
+      provider: vehicle.warranty_provider || "OEM Authorized Dealer",
+      startDate: vehicle.purchase_date || "Registered",
+      expiryDate: vehicle.warranty_expiry,
+      coverage: "OEM Vehicle & Component Warranty",
+      daysRemaining: daysLeft,
+      status: daysLeft < 0 ? "expired" : daysLeft <= 30 ? "expiring_soon" : "active",
+    };
   }, [vehicle]);
 
   const handleConvertComplaint = async (c: DriverComplaintRecord) => {
@@ -2298,7 +2246,7 @@ export default function FleetVehicleDetail() {
                   <AlertTriangle className="h-4 w-4 text-amber-500" /> Driver Complaints, Defect Radar & Spares Compatibility
                 </h3>
                 <p className="text-xs text-muted-foreground mt-0.5">
-                  Mega Beverages Slides 10, 11, 14 & 20: Defect reporting, 11-subsystem failure detection, stores compatibility, and warranty protection.
+                  Defect reporting, 11-subsystem failure detection, stores compatibility, and OEM warranty tracking.
                 </p>
               </div>
 

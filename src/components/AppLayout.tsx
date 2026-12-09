@@ -27,7 +27,7 @@ import { CompanyBrandLogo } from "@/components/CompanyBrandLogo";
 
 export default function AppLayout() {
   const { user, profile, loading, organisation, refresh } = useAuth();
-  const { role, isOwner, isManager, loading: roleLoading } = useUserRole();
+  const { role, isOwner, isManager, departmentScope: healedScope, loading: roleLoading } = useUserRole();
   const navigate = useNavigate();
   const location = useLocation();
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -35,14 +35,7 @@ export default function AppLayout() {
   const [qrOpen, setQrOpen] = useState(false);
 
   const isAdmin = isPlatformAdmin(user?.email);
-  const dept = (profile?.department || (user?.user_metadata?.department as string) || "").toLowerCase().trim();
-  const deptScope = resolveDepartmentScope({
-    role,
-    department: dept,
-    isOwner,
-    isManager,
-    isAdmin,
-  });
+  const deptScope = healedScope;
   const activeOrgId = organisation?.id || profile?.organisation_id || "";
   const companyDisplayName =
     (organisation?.name && organisation.name !== "MachineCare" && organisation.name !== "My Company")
@@ -144,13 +137,13 @@ export default function AppLayout() {
     <div className="flex min-h-screen w-full bg-background">
       <ForcePasswordChangeModal />
       {/* Desktop sidebar */}
-      <aside className="hidden w-64 shrink-0 border-r border-sidebar-border bg-sidebar md:block">
+      <aside className="hidden w-64 shrink-0 border-r border-sidebar-border bg-sidebar md:block print:hidden">
         <Sidebar />
       </aside>
 
       {/* Mobile sidebar */}
       {mobileOpen && (
-        <div className="fixed inset-0 z-40 md:hidden">
+        <div className="fixed inset-0 z-40 md:hidden print:hidden">
           <div className="absolute inset-0 bg-black/40" onClick={() => setMobileOpen(false)} />
           <aside className="absolute left-0 top-0 h-full w-64 border-r border-sidebar-border bg-sidebar">
             <Sidebar />
@@ -164,7 +157,7 @@ export default function AppLayout() {
 
       <div className="flex min-w-0 flex-1 flex-col">
         {/* Mobile header */}
-        <header className="flex h-14 items-center gap-2 border-b border-border bg-background px-4 md:hidden">
+        <header className="flex h-14 items-center gap-2 border-b border-border bg-background px-4 md:hidden print:hidden">
           <Button variant="ghost" size="icon" onClick={() => setMobileOpen((o) => !o)}>
             {mobileOpen ? <X className="h-5 w-5 text-foreground" /> : <Menu className="h-5 w-5 text-foreground" />}
           </Button>
@@ -209,7 +202,7 @@ export default function AppLayout() {
         </header>
 
         {/* Desktop header */}
-        <header className="hidden h-14 items-center justify-between border-b border-border bg-background px-6 md:flex">
+        <header className="hidden h-14 items-center justify-between border-b border-border bg-background px-6 md:flex print:hidden">
           {/* Spotlight search trigger */}
           <Button
             variant="outline"

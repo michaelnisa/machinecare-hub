@@ -208,7 +208,7 @@ export default function HrDashboard() {
   const [employeeForm, setEmployeeForm] = useState({
     employee_id: "",
     full_name: "",
-    department: "Administration & Management",
+    department: "Administration & HR",
     designation: "",
     employment_type: "permanent" as EmploymentType,
     location: "Dar-es-salaam",
@@ -460,7 +460,7 @@ export default function HrDashboard() {
     setEmployeeForm({
       employee_id: nextCode,
       full_name: "",
-      department: "Administration & Management",
+      department: "Administration & HR",
       designation: "",
       employment_type: "permanent",
       location: "Dar-es-salaam",

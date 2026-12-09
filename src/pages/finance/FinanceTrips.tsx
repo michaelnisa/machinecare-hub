@@ -104,6 +104,7 @@ export default function FinanceTrips() {
   const [selectedTripIds, setSelectedTripIds] = useState<string[]>([]);
   const [consolidatedModalOpen, setConsolidatedModalOpen] = useState(false);
   const [rawTrips, setRawTrips] = useState<any[]>([]);
+  const [activeInvoices, setActiveInvoices] = useState<any[]>([]);
 
   // Safari Float Surrender Dialog state
   const [surrenderTrip, setSurrenderTrip] = useState<Trip | null>(null);
@@ -164,7 +165,7 @@ export default function FinanceTrips() {
 
         (supabase as any)
           .from("finance_invoices")
-          .select("trip_id, total_amount, paid_amount, notes")
+          .select("id, invoice_number, trip_id, total_amount, paid_amount, currency, status, notes")
           .eq("organisation_id", organisation.id),
 
         supabase
@@ -234,24 +235,39 @@ export default function FinanceTrips() {
 
       setRawTrips(trips || []);
 
-      // Map invoice revenues linked to trips
+      // Map invoice revenues linked to trips (normalized to TZS, excluding cancelled, splitting consolidated invoices)
+      const activeInvoicesList = (invoices || []).filter((inv: any) => inv && inv.status !== "cancelled");
+      setActiveInvoices(activeInvoicesList);
       const invoiceRevMap = new Map<string, number>();
       const invoicedTripSet = new Set<string>();
-      (invoices || []).forEach((inv: any) => {
-        if (inv.trip_id) {
-          invoicedTripSet.add(inv.trip_id);
-          invoiceRevMap.set(inv.trip_id, (invoiceRevMap.get(inv.trip_id) || 0) + Number(inv.total_amount || 0));
-        }
+      const activeInvoiceIds = new Set<string>();
+      const activeInvoiceNumbers = new Set<string>();
+      activeInvoicesList.forEach((inv: any) => {
+        if (inv.id) activeInvoiceIds.add(String(inv.id));
+        if (inv.invoice_number) activeInvoiceNumbers.add(String(inv.invoice_number).trim().toUpperCase());
+        const invTotalTzs = convertToTzs(Number(inv.total_amount || 0), inv.currency);
+
         if (inv.notes?.includes("[CONSOLIDATED_TRIPS:")) {
           try {
             const match = inv.notes.match(/\[CONSOLIDATED_TRIPS:(.*?)\]/);
             if (match && match[1]) {
               const ids = JSON.parse(match[1]);
-              if (Array.isArray(ids)) ids.forEach((id: string) => invoicedTripSet.add(id));
+              if (Array.isArray(ids) && ids.length > 0) {
+                const perTripShare = Math.round(invTotalTzs / ids.length);
+                ids.forEach((id: string) => {
+                  invoicedTripSet.add(id);
+                  invoiceRevMap.set(id, (invoiceRevMap.get(id) || 0) + perTripShare);
+                });
+                return;
+              }
             }
           } catch {
             // Ignore malformed consolidated trip metadata
           }
+        }
+        if (inv.trip_id) {
+          invoicedTripSet.add(inv.trip_id);
+          invoiceRevMap.set(inv.trip_id, (invoiceRevMap.get(inv.trip_id) || 0) + invTotalTzs);
         }
       });
 
@@ -350,7 +366,11 @@ export default function FinanceTrips() {
           netMargin,
           marginPct,
           kmDriven: km,
-          isInvoiced: invoicedTripSet.has(t.id) || !!meta?.invoice_id || !!meta?.invoice_number,
+          isInvoiced:
+            invoicedTripSet.has(t.id) ||
+            (Boolean(meta?.invoice_id) && activeInvoiceIds.has(String(meta.invoice_id))) ||
+            (Boolean(meta?.invoice_number) &&
+              activeInvoiceNumbers.has(String(meta.invoice_number).trim().toUpperCase())),
           paymentTerms: paymentPlan.rawTerms,
           paymentPlan,
           safariFloat: sFloat || (t as any).safari_float || null,
@@ -925,6 +945,7 @@ export default function FinanceTrips() {
         open={consolidatedModalOpen}
         onOpenChange={setConsolidatedModalOpen}
         availableTrips={rawTrips}
+        existingInvoices={activeInvoices}
         onInvoiceCreated={() => {
           setSelectedTripIds([]);
           loadData();

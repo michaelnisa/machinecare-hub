@@ -4,6 +4,7 @@
  */
 
 import { supabase } from "@/integrations/supabase/client";
+import { convertToTzs } from "@/services/crossBorderCorridors";
 
 export type ReceiptType = "spare_part" | "maintenance_service" | "other_service";
 export type PaymentMethod = "cash" | "bank_transfer" | "mobile_money" | "cheque" | "card" | "selcom";
@@ -355,7 +356,7 @@ export async function getAccountingMetrics(orgId: string): Promise<AccountingMet
 
   for (const r of receipts) {
     if (r.status === "cancelled") continue;
-    const amount = Number(r.amount || 0);
+    const amount = convertToTzs(Number(r.amount || 0), r.currency);
     const dateMs = new Date(r.payment_date).getTime();
 
     if (dateMs >= startOfMonth) {

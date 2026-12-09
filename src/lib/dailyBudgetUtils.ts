@@ -466,6 +466,7 @@ export function buildDailyBudgetPeriodSummary(
   const range = getDailyBudgetReportRange(options.period, options);
   const filtered = (allEntries || [])
     .filter((e) => {
+      if (String(e.approval_status || "").toLowerCase() === "rejected") return false;
       const d = String(e.budget_date || "").slice(0, 10);
       return Boolean(d) && d >= range.startDate && d <= range.endDate;
     })
@@ -688,9 +689,11 @@ export function computeBudgetRollupOverview(
     yearValue: yearVal,
   });
 
-  // Daily stats for exact selectedDate
+  // Daily stats for exact selectedDate (excluding Management-rejected "Do Not Pay" lines)
   const dayRows = (allYearEntries || []).filter(
-    (e) => String(e.budget_date || "").slice(0, 10) === safeDate
+    (e) =>
+      String(e.approval_status || "").toLowerCase() !== "rejected" &&
+      String(e.budget_date || "").slice(0, 10) === safeDate
   );
   let dAmtTzs = 0, dPaidTzs = 0, dBalTzs = 0;
   let dAmtUsd = 0, dPaidUsd = 0, dBalUsd = 0;

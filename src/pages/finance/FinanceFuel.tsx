@@ -139,7 +139,8 @@ export default function FinanceFuel() {
   const openGenerateApModal = (grp: UnbilledStationCreditGroup) => {
     setApGroup(grp);
     const slug = grp.station.replace(/[^A-Za-z0-9]/g, "").slice(0, 6).toUpperCase() || "FUEL";
-    setApBillNumber(`AP-${slug}-${new Date().toISOString().slice(2, 10).replace(/-/g, "")}`);
+    const seq = String(Date.now()).slice(-4);
+    setApBillNumber(`AP-${slug}-${new Date().toISOString().slice(2, 10).replace(/-/g, "")}-${seq}`);
     setApBillDate(new Date().toISOString().slice(0, 10));
     setApDueDate(new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10));
     setApNotes("");

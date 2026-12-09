@@ -40,9 +40,9 @@ export function ExecutiveReportDocument({
   onExportCsv,
 }: ExecutiveReportDocumentProps) {
   const totalFleetKm = vehicles.reduce((acc, v) => acc + (Number(v.current_odometer_km) || 0), 0);
-  const avgCpk = totalFleetKm > 0 ? Math.round(totalFleetCost.total / totalFleetKm) : 1850;
+  const avgCpk = totalFleetKm > 0 ? Math.round(totalFleetCost.total / totalFleetKm) : 0;
   const operationalCount = vehicles.filter((v) => v.status === "active" || v.status === "operational").length;
-  const operationalPct = vehicles.length > 0 ? Math.round((operationalCount / vehicles.length) * 100) : 100;
+  const operationalPct = vehicles.length > 0 ? Math.round((operationalCount / vehicles.length) * 100) : 0;
 
   return (
     <ReportDocumentWrapper
@@ -93,10 +93,10 @@ export function ExecutiveReportDocument({
               Fleet Average CPK
             </div>
             <div className="text-lg font-black text-emerald-600 print:text-slate-900">
-              TZS {avgCpk.toLocaleString()} / km
+              {avgCpk > 0 ? `TZS ${avgCpk.toLocaleString()} / km` : "—"}
             </div>
             <div className="text-[10px] text-muted-foreground print:text-slate-500">
-              Benchmark: TZS 1,850/km
+              {totalFleetKm > 0 ? `Across ${totalFleetKm.toLocaleString()} km` : "Awaiting mileage & cost records"}
             </div>
           </div>
 

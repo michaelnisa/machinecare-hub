@@ -43,18 +43,36 @@ export default function FinanceBudgeting() {
 
     try {
       if (orgId) {
-        const { data, error } = await (supabase as any)
-          .from("finance_daily_budget_entries")
-          .select(
-            "id, budget_date, description, expenses_for, expenses_code, requested_by, category, truck_no, amount_tzs, paid_tzs, balance_tzs, amount_usd, paid_usd, balance_usd, received_by, approval_status, rejection_reason"
-          )
-          .eq("organisation_id", orgId)
-          .gte("budget_date", startDate)
-          .lte("budget_date", endDate)
-          .order("budget_date", { ascending: true });
+        // Paginate past PostgREST's 1,000-row default limit so full-year totals never truncate
+        const PAGE_SIZE = 1000;
+        let offset = 0;
+        const allData: any[] = [];
+        let queryError: any = null;
+        while (offset < 25000) {
+          const { data: chunk, error } = await (supabase as any)
+            .from("finance_daily_budget_entries")
+            .select(
+              "id, budget_date, description, expenses_for, expenses_code, requested_by, category, truck_no, amount_tzs, paid_tzs, balance_tzs, amount_usd, paid_usd, balance_usd, received_by, approval_status, rejection_reason"
+            )
+            .eq("organisation_id", orgId)
+            .gte("budget_date", startDate)
+            .lte("budget_date", endDate)
+            .order("budget_date", { ascending: true })
+            .order("id", { ascending: true })
+            .range(offset, offset + PAGE_SIZE - 1);
 
-        if (!error && Array.isArray(data)) {
-          for (const d of data) {
+          if (error) {
+            queryError = error;
+            break;
+          }
+          if (!Array.isArray(chunk) || chunk.length === 0) break;
+          allData.push(...chunk);
+          if (chunk.length < PAGE_SIZE) break;
+          offset += PAGE_SIZE;
+        }
+
+        if (!queryError && allData.length > 0) {
+          for (const d of allData) {
             byId.set(d.id, {
               id: d.id,
               budget_date: d.budget_date,

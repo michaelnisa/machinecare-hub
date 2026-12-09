@@ -16,6 +16,8 @@ import {
   CommandSeparator,
 } from "@/components/ui/command";
 import { useAuth } from "@/contexts/AuthContext";
+import { useUserRole } from "@/hooks/useUserRole";
+import { isRouteAllowedForScope } from "@/core/permissions/usePermissions";
 import { useFeatureFlags } from "@/platform/feature_flags/useFeatureFlags";
 import { isLogistixwareAccount } from "@/services/customerService";
 import { supabase } from "@/integrations/supabase/client";
@@ -49,6 +51,7 @@ interface CommandPaletteProps {
 }
 
 export function CommandPalette({ open: extOpen, onOpenChange: setExtOpen }: CommandPaletteProps) {
+  const { departmentScope } = useUserRole();
   const [internalOpen, setInternalOpen] = useState(false);
   const isControlled = extOpen !== undefined;
   const isOpen = isControlled ? extOpen : internalOpen;
@@ -299,24 +302,24 @@ export function CommandPalette({ open: extOpen, onOpenChange: setExtOpen }: Comm
           )}
           {isFeatureEnabled("connected_data") && (
             <>
-              <CommandItem onSelect={() => runCommand(() => navigate("/integrations/connected"))}>
-                <Cpu className="mr-2 h-4 w-4" />
-                <span>Connected Devices & IoT</span>
-              </CommandItem>
               <CommandItem onSelect={() => runCommand(() => navigate("/maintenance/meter-readings"))}>
                 <Activity className="mr-2 h-4 w-4" />
                 <span>Telemetry & Meter Readings</span>
               </CommandItem>
             </>
           )}
-          <CommandItem onSelect={() => runCommand(() => navigate("/team"))}>
-            <Users className="mr-2 h-4 w-4" />
-            <span>Team & User Roles</span>
-          </CommandItem>
-          <CommandItem onSelect={() => runCommand(() => navigate("/integrations"))}>
-            <Layers className="mr-2 h-4 w-4" />
-            <span>Integrations & ERP Connectors</span>
-          </CommandItem>
+          {isRouteAllowedForScope("/team", departmentScope) && (
+            <CommandItem onSelect={() => runCommand(() => navigate("/team"))}>
+              <Users className="mr-2 h-4 w-4" />
+              <span>Team & User Roles</span>
+            </CommandItem>
+          )}
+          {isRouteAllowedForScope("/integrations", departmentScope) && (
+            <CommandItem onSelect={() => runCommand(() => navigate("/integrations"))}>
+              <Layers className="mr-2 h-4 w-4" />
+              <span>Integrations & ERP Connectors</span>
+            </CommandItem>
+          )}
           <CommandItem onSelect={() => runCommand(() => navigate("/settings"))}>
             <Settings className="mr-2 h-4 w-4" />
             <span>Settings</span>

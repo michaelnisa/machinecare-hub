@@ -801,8 +801,8 @@ describe("Direct Password Team Member Provisioning", () => {
     try {
       const ok = await syncAllOrgDataFromCloud(orgId);
       expect(ok).toBe(true);
-      // Invited account receives cloud fleet_approvals
-      const hydratedApprovals = JSON.parse(localStorage.getItem(`mc_fleet_approvals_${orgId}`) || "[]");
+      // Invited account receives cloud fleet_approvals (canonical fleetApprovalService key)
+      const hydratedApprovals = JSON.parse(localStorage.getItem(`machinecare_fleet_approvals_v1_${orgId}`) || "[]");
       expect(hydratedApprovals).toHaveLength(1);
       expect(hydratedApprovals[0].id).toBe("app-live-1");
       // GM's pre-existing local company_budgets gets uploaded to cloud automatically
@@ -825,7 +825,7 @@ describe("Direct Password Team Member Provisioning", () => {
     localStorage.setItem(`mc_payroll_deductions_${orgId}_2026_12`, JSON.stringify({ "old-w-1": 50000 }));
 
     // Non-Finance operational caches that MUST remain untouched
-    localStorage.setItem(`mc_fleet_approvals_${orgId}`, JSON.stringify([{ id: "app-keep-1", title: "Keep Approval" }]));
+    localStorage.setItem(`machinecare_fleet_approvals_v1_${orgId}`, JSON.stringify([{ id: "app-keep-1", title: "Keep Approval" }]));
     localStorage.setItem(`mc_hr_employees_${orgId}`, JSON.stringify([{ id: "hr-keep-1", full_name: "Keep HR Staff" }]));
     localStorage.setItem(`machinecare_driver_complaints_${orgId}`, JSON.stringify([{ id: "cmp-keep-1" }]));
     localStorage.setItem("fleet_corridor_bank_settings", JSON.stringify({ bankName: "CRDB" }));
@@ -891,7 +891,7 @@ describe("Direct Password Team Member Provisioning", () => {
       expect(allUploadedKeys.some((k: string) => k.startsWith("payroll_deductions:"))).toBe(false);
 
       // Non-Finance operational caches remain completely intact
-      expect(JSON.parse(localStorage.getItem(`mc_fleet_approvals_${orgId}`) || "[]")).toHaveLength(1);
+      expect(JSON.parse(localStorage.getItem(`machinecare_fleet_approvals_v1_${orgId}`) || "[]")).toHaveLength(1);
       expect(JSON.parse(localStorage.getItem(`mc_hr_employees_${orgId}`) || "[]")).toHaveLength(1);
       expect(JSON.parse(localStorage.getItem(`machinecare_driver_complaints_${orgId}`) || "[]")).toHaveLength(1);
       expect(JSON.parse(localStorage.getItem("fleet_corridor_bank_settings") || "{}").bankName).toBe("CRDB");
@@ -967,7 +967,7 @@ describe("Direct Password Team Member Provisioning", () => {
     const orgId = "df6b0c4b-e56b-4694-838a-0381eb480043";
     localStorage.setItem(`mc_org_store_seeded_${orgId}`, "1");
     localStorage.setItem(
-      `mc_fleet_approvals_${orgId}`,
+      `machinecare_fleet_approvals_v1_${orgId}`,
       JSON.stringify([{ id: "app-deleted-1", title: "Old Requisition" }]),
     );
 
@@ -1007,7 +1007,7 @@ describe("Direct Password Team Member Provisioning", () => {
     try {
       const ok = await syncAllOrgDataFromCloud(orgId);
       expect(ok).toBe(true);
-      const approvals = JSON.parse(localStorage.getItem(`mc_fleet_approvals_${orgId}`) || "[]");
+      const approvals = JSON.parse(localStorage.getItem(`machinecare_fleet_approvals_v1_${orgId}`) || "[]");
       expect(approvals).toHaveLength(0);
       expect(upsertSpy).not.toHaveBeenCalled();
     } finally {

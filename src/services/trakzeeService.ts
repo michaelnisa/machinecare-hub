@@ -503,9 +503,9 @@ export async function getTrakzeeSettings(organisationId: string): Promise<Trakze
         .select("trakzee_enabled, trakzee_server_url, trakzee_username, trakzee_company_name, trakzee_project_id, trakzee_last_synced_at")
         .eq("id", organisationId)
         .maybeSingle(),
-      (supabase as any)
-        .rpc("get_organisation_secret_status", { _org_id: organisationId })
-        .catch(() => ({ data: null })),
+      Promise.resolve(
+        (supabase as any).rpc("get_organisation_secret_status", { _org_id: organisationId })
+      ).catch(() => ({ data: null })),
     ]);
 
     if (error || !data) {

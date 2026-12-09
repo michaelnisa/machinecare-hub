@@ -130,8 +130,25 @@ export default function DriverPortal() {
         q = q.eq("organisation_id", organisation.id);
       }
       const { data, error } = await q;
-      if (error) throw error;
-      const parsedDrivers = (data || []).map((raw, idx) => parseDriver(raw, idx));
+      let rawDriverRows: any[] = !error && Array.isArray(data) ? data : [];
+
+      // Public /driver portal fallback: when driver opens /driver on mobile without a staff Supabase Auth session,
+      // look up ONLY the matching phone via SECURITY DEFINER RPC so RLS never blocks driver sign-in.
+      if (rawDriverRows.length === 0 && inlinePhone.trim()) {
+        const { data: rpcRows, error: rpcErr } = await (supabase as any).rpc(
+          "lookup_driver_for_portal_by_phone",
+          { _phone: inlinePhone.trim() }
+        );
+        if (!rpcErr && Array.isArray(rpcRows)) {
+          rawDriverRows = rpcRows;
+        } else if (error) {
+          throw error;
+        }
+      } else if (error) {
+        throw error;
+      }
+
+      const parsedDrivers = rawDriverRows.map((raw, idx) => parseDriver(raw, idx));
       const res = await validateDriverLogin(parsedDrivers, inlinePhone, inlinePin, isSwahili ? "sw" : "en");
 
       if (res.needsSetup && res.driver) {
@@ -229,14 +246,23 @@ export default function DriverPortal() {
     e.preventDefault();
     if (!activeDriver) return;
 
-    // Security check: verify current PIN against hashed or legacy stored PIN
-    const savedPin = typeof window !== "undefined" ? localStorage.getItem(`fleet_driver_pin_${activeDriver.id}`) : null;
-    if (savedPin) {
-      const check = await verifyDriverPin(activeDriver.id, currentPin, savedPin);
-      if (!check.valid) {
-        toast.error(isSwahili ? "PIN ya sasa uliyoweka siyo sahihi." : "Current PIN is incorrect.");
-        return;
-      }
+    // Security check: ALWAYS verify current PIN before allowing change (even on a fresh device)
+    const savedPin =
+      (typeof window !== "undefined" ? localStorage.getItem(`fleet_driver_pin_${activeDriver.id}`) : null) ||
+      activeDriver.login_pin ||
+      null;
+    if (!savedPin) {
+      toast.error(
+        isSwahili
+          ? "Tafadhali tumia 'Nimesahau PIN' kuthibitisha utambulisho wako kwenye kifaa kipya."
+          : "Current PIN could not be verified on this device. Please use 'Forgot PIN' to reset securely."
+      );
+      return;
+    }
+    const check = await verifyDriverPin(activeDriver.id, currentPin, savedPin);
+    if (!check.valid) {
+      toast.error(isSwahili ? "PIN ya sasa uliyoweka siyo sahihi." : "Current PIN is incorrect.");
+      return;
     }
 
     const p = changeNewPin.trim();
@@ -314,7 +340,7 @@ export default function DriverPortal() {
         // Fallback: search by active trips for this driver
         const { data: trips } = await supabase
           .from("trips")
-          .select("id, machine_id, driver_id, status, start_at, end_at, start_odo, origin, destination, cargo_description, machines(id, name, plate_number, make, model, current_odometer_km, current_hours, status)")
+          .select("id, machine_id, driver_id, status, start_at, end_at, start_odo, origin, destination, purpose, cargo_description, machines(id, name, plate_number, make, model, current_odometer_km, current_hours, status)")
           .eq("driver_id", activeDriver.id)
           .in("status", ["active", "in_progress", "pending"])
           .order("start_at", { ascending: false })
@@ -341,12 +367,12 @@ export default function DriverPortal() {
             vehicleData = trip.machines;
           }
 
-          // Fetch expenses for active trip
+          // Fetch expenses for active trip (real columns: occurred_at, expense_type, title)
           const { data: exps } = await (supabase as any)
             .from("trip_expenses")
-            .select("*")
+            .select("id, trip_id, expense_type, title, amount, currency, occurred_at, notes")
             .eq("trip_id", trip.id)
-            .order("expense_date", { ascending: false })
+            .order("occurred_at", { ascending: false })
             .limit(6);
           setRecentExpenses(exps || []);
         } else {
@@ -357,7 +383,36 @@ export default function DriverPortal() {
         if (vehicleData) {
           setAssignedVehicle(parseMachine(vehicleData));
         } else {
-          setAssignedVehicle(null);
+          // Public /driver portal fallback when unauthenticated mobile driver hits RLS on machines/trips
+          const { data: ctxData } = await (supabase as any).rpc("get_driver_portal_context", {
+            _driver_id: activeDriver.id,
+          });
+          if (ctxData && typeof ctxData === "object") {
+            if (ctxData.vehicle) {
+              setAssignedVehicle(parseMachine(ctxData.vehicle));
+            } else {
+              setAssignedVehicle(null);
+            }
+            if (ctxData.trip) {
+              const tr = ctxData.trip;
+              const parsedCargo = tr.cargo_description ? parseCargoMeta(tr.cargo_description) : null;
+              const rawClient =
+                parsedCargo?.client ||
+                (tr.purpose?.startsWith("Client:") ? tr.purpose.replace(/^Client:\s*/i, "") : null);
+              setActiveTrip({
+                ...tr,
+                client_name: rawClient ? rawClient.replace(/^[,\s]+|[,\s]+$/g, "").trim() : null,
+                clean_cargo: extractCleanCargo(tr.cargo_description, tr.purpose),
+                origin: tr.origin ? tr.origin.replace(/^[,\s]+|[,\s]+$/g, "").trim() : null,
+                destination: tr.destination ? tr.destination.replace(/^[,\s]+|[,\s]+$/g, "").trim() : null,
+              });
+            }
+            if (Array.isArray(ctxData.expenses)) {
+              setRecentExpenses(ctxData.expenses);
+            }
+          } else {
+            setAssignedVehicle(null);
+          }
         }
       } catch (err) {
         console.error("Failed to load driver portal data:", err);
@@ -1047,10 +1102,10 @@ export default function DriverPortal() {
                 <div key={exp.id} className="pt-2 flex items-center justify-between text-xs">
                   <div className="space-y-0.5">
                     <div className="font-semibold text-foreground capitalize">
-                      {exp.category?.replace("_", " ") || "Expense"}
+                      {exp.title || String(exp.expense_type || "Expense").replace(/_/g, " ")}
                     </div>
                     <div className="text-[11px] text-muted-foreground">
-                      {formatDate(exp.expense_date)} {exp.vendor ? `· ${exp.vendor}` : ""}
+                      {formatDate(exp.occurred_at || exp.created_at)}
                     </div>
                   </div>
                   <div className="font-mono font-bold text-slate-900 dark:text-slate-100">
@@ -1075,15 +1130,16 @@ export default function DriverPortal() {
         lang={lang as any}
       />
 
-      {/* Slide 10: Driver Complaint & Breakdown Modal */}
+      {/* Driver Complaint & Breakdown Modal */}
       <DriverComplaintModal
         open={complaintDialogOpen}
         onOpenChange={setComplaintDialogOpen}
+        organisationId={organisation?.id || activeDriver?.organisation_id || ""}
         vehicles={assignedVehicle ? [{ id: assignedVehicle.id, name: assignedVehicle.name, plate_number: assignedVehicle.plate_number }] : []}
         defaultVehicleId={assignedVehicle?.id}
         defaultReporterName={activeDriver?.name || activeDriver?.full_name || ""}
-        defaultReporterPhone={activeDriver?.phone_number || ""}
-        onCreated={() => {
+        defaultReporterPhone={activeDriver?.phone || (activeDriver as any)?.phone_number || ""}
+        onComplaintSubmitted={() => {
           toast.success(isSwahili ? "Taarifa ya hitilafu imetumwa kwa karakana" : "Complaint & breakdown report dispatched to workshop");
         }}
       />
@@ -1093,9 +1149,9 @@ export default function DriverPortal() {
         <QuickFuelDialog
           open={fuelDialogOpen}
           onOpenChange={setFuelDialogOpen}
-          machine={assignedVehicle}
-          activeTripId={activeTrip?.id}
-          onLogged={() => {
+          machineId={assignedVehicle.id}
+          initialTripId={activeTrip?.id}
+          onSaved={() => {
             toast.success(isSwahili ? "Mafuta yamerekodiwa kikamilifu" : "Fuel logged successfully");
           }}
         />

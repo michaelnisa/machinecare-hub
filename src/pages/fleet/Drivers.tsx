@@ -166,9 +166,9 @@ export default function Drivers() {
     }
   };
 
-  const load = async () => {
+  const load = async (silent = false) => {
     if (!profile) return;
-    setLoading(true);
+    if (!silent) setLoading(true);
 
     try {
       const orgId = profile.organisation_id || "";
@@ -338,7 +338,7 @@ export default function Drivers() {
     if (orgId) {
       syncTrakzeeDrivers(orgId).then((res) => {
         if (res.success && res.drivers_imported > 0) {
-          load();
+          void load(true);
         }
       }).catch(() => {});
     }
@@ -357,7 +357,7 @@ export default function Drivers() {
               filter: `organisation_id=eq.${orgId}`,
             },
             () => {
-              void load();
+              void load(true);
             },
           )
           .subscribe();
@@ -367,7 +367,7 @@ export default function Drivers() {
     }
 
     const handleFocus = () => {
-      void load();
+      void load(true);
     };
     window.addEventListener("focus", handleFocus);
 

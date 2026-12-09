@@ -48,14 +48,43 @@ export default function ProcurementDashboard() {
     setLoading(true);
     try {
       const orgId = organisation?.id || profile.organisation_id || "";
-      const [reqs, { data: sups }, spares] = await Promise.all([
+      const [reqs, { data: sups }, { data: invSups }, spares] = await Promise.all([
         getFleetApprovalRequests(orgId),
-        supabase.from("vendors").select("id, name, vendor_type, status, contact_person, phone, email").limit(50),
+        supabase
+          .from("vendors")
+          .select("id, name, category, active, contact_name, phone, email")
+          .eq("organisation_id", orgId)
+          .limit(50),
+        (supabase as any)
+          .from("suppliers")
+          .select("id, name, contact_person, phone, email, status")
+          .eq("organisation_id", orgId)
+          .limit(50),
         getSmartSpares(orgId),
       ]);
 
       setRequisitions(reqs);
-      setSuppliers(sups || []);
+      const mergedSups = [
+        ...(sups || []).map((v: any) => ({
+          id: v.id,
+          name: v.name,
+          vendor_type: v.category || "Vendor",
+          status: v.active === false ? "inactive" : "active",
+          contact_person: v.contact_name || "",
+          phone: v.phone || "",
+          email: v.email || "",
+        })),
+        ...(invSups || []).map((s: any) => ({
+          id: s.id,
+          name: s.name,
+          vendor_type: "Supplier",
+          status: s.status || "active",
+          contact_person: s.contact_person || "",
+          phone: s.phone || "",
+          email: s.email || "",
+        })),
+      ];
+      setSuppliers(mergedSups);
       setSmartSpares(spares);
     } catch (err: any) {
       console.error("Failed to load procurement data:", err);
@@ -262,8 +291,12 @@ export default function ProcurementDashboard() {
                     {/* 3-Quote Side-by-Side Comparison Grid */}
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                       {req.tender_quotes?.map((quote, idx) => {
+                        const getQuoteAmount = (q: any) =>
+                          Number(q?.quoted_amount ?? q?.total_price ?? q?.unit_price ?? 0);
+                        const quoteAmt = getQuoteAmount(quote);
+                        const minAmt = Math.min(...(req.tender_quotes || []).map(getQuoteAmount));
                         const isWinning = req.selected_tender_vendor === quote.vendor_name;
-                        const isLowest = quote.quoted_amount === Math.min(...(req.tender_quotes || []).map((q) => q.quoted_amount));
+                        const isLowest = quoteAmt === minAmt;
 
                         return (
                           <div
@@ -289,12 +322,12 @@ export default function ProcurementDashboard() {
                               ) : null}
                             </div>
                             <div className="text-sm font-bold text-foreground font-mono mt-1">
-                              TZS {quote.quoted_amount.toLocaleString()}
+                              TZS {quoteAmt.toLocaleString()}
                             </div>
                             <div className="text-[11px] text-muted-foreground mt-1 space-y-0.5">
                               <div>Lead: {quote.delivery_days} days</div>
                               <div>Warranty: {quote.warranty_months} mos</div>
-                              <div>Terms: {quote.payment_terms || "30 Days"}</div>
+                              <div>Terms: {(quote as any).payment_terms || quote.notes || "30 Days"}</div>
                             </div>
                           </div>
                         );

@@ -773,7 +773,7 @@ export async function fetchLatestGpsOdometerForMachine(
     const { data } = await (supabase as any)
       .from("latest_vehicle_positions")
       .select("odometer_km, recorded_at")
-      .eq("machine_id", machineId)
+      .eq("vehicle_id", machineId)
       .maybeSingle();
     if (data && data.odometer_km != null && Number(data.odometer_km) > 0) {
       return { odometer_km: Number(data.odometer_km), recorded_at: data.recorded_at || null };
@@ -1319,32 +1319,61 @@ export async function confirmFuelIssued(
   const fuelLogNotes = `[Fuel Order: ${req.requisition_number} | Tx: ${transactionId} | Receipt: ${input.receipt_number.trim()}] ${tripHeader}${input.note?.trim() ? ` · ${input.note.trim()}` : ""}`;
 
   // 1. UPDATE TRUCK FUEL ACCOUNT — Post confirmed litres & cost ONCE against Truck ID
-  const { data: insertedLog, error: logErr } = await (supabase as any)
+  //    Idempotent recovery: if a prior confirmation inserted fuel_logs before failing later,
+  //    reuse that existing fuel_logs row instead of hitting idx_fuel_logs_requisition_unique.
+  let insertedLogId: string | null = null;
+  const { data: priorLog } = await (supabase as any)
     .from("fuel_logs")
-    .insert({
-      machine_id: req.machine_id,
-      recorded_at: recordedDate,
-      fuel_litres: actualLitres,
-      fuel_cost: actualAmount,
-      currency: req.currency || "TZS",
-      odometer: input.actual_odometer_km ?? req.odometer_km ?? null,
-      station: cleanStation,
-      notes: fuelLogNotes,
-      created_by: actor.userId ?? null,
-      trip_id: validTrip?.id ?? null,
-      requisition_id: req.id,
-      transaction_id: transactionId,
-      receipt_number: input.receipt_number.trim(),
-      fuel_type: req.fuel_type || "Diesel",
-      driver_id: req.driver_id || null,
-      payment_mode: paymentMode,
-    })
     .select("id")
-    .single();
+    .eq("requisition_id", req.id)
+    .maybeSingle();
 
-  if (logErr || !insertedLog?.id) {
-    throw new Error(logErr?.message || "Failed to post fuel transaction to Truck Fuel Account.");
+  if (priorLog?.id) {
+    insertedLogId = priorLog.id;
+    await (supabase as any)
+      .from("fuel_logs")
+      .update({
+        recorded_at: recordedDate,
+        fuel_litres: actualLitres,
+        fuel_cost: actualAmount,
+        odometer: input.actual_odometer_km ?? req.odometer_km ?? null,
+        station: cleanStation,
+        notes: fuelLogNotes,
+        trip_id: validTrip?.id ?? null,
+        receipt_number: input.receipt_number.trim(),
+        payment_mode: paymentMode,
+      })
+      .eq("id", priorLog.id);
+  } else {
+    const { data: insertedLog, error: logErr } = await (supabase as any)
+      .from("fuel_logs")
+      .insert({
+        machine_id: req.machine_id,
+        recorded_at: recordedDate,
+        fuel_litres: actualLitres,
+        fuel_cost: actualAmount,
+        currency: req.currency || "TZS",
+        odometer: input.actual_odometer_km ?? req.odometer_km ?? null,
+        station: cleanStation,
+        notes: fuelLogNotes,
+        created_by: actor.userId ?? null,
+        trip_id: validTrip?.id ?? null,
+        requisition_id: req.id,
+        transaction_id: transactionId,
+        receipt_number: input.receipt_number.trim(),
+        fuel_type: req.fuel_type || "Diesel",
+        driver_id: req.driver_id || null,
+        payment_mode: paymentMode,
+      })
+      .select("id")
+      .single();
+
+    if (logErr || !insertedLog?.id) {
+      throw new Error(logErr?.message || "Failed to post fuel transaction to Truck Fuel Account.");
+    }
+    insertedLogId = insertedLog.id;
   }
+  const insertedLog = { id: insertedLogId };
 
   // Update vehicle odometer if provided & higher + record canonical meter_readings entry
   const finalOdo = input.actual_odometer_km ?? req.odometer_km;
@@ -1393,6 +1422,7 @@ export async function confirmFuelIssued(
           : paymentMode === "fuel_card"
           ? "card"
           : "cash";
+      const nowIso = new Date().toISOString();
       const { data: budgetRow, error: budgetErr } = await (supabase as any)
         .from("finance_daily_budget_entries")
         .insert({
@@ -1400,7 +1430,7 @@ export async function confirmFuelIssued(
           budget_date: recordedDate,
           description: `Fuel ${req.fuel_type || "Diesel"} ${actualLitres}L — ${cleanStation} (${req.requisition_number} · Receipt #${input.receipt_number.trim()})`,
           expenses_for: `Truck ${req.truck_registration}${validTrip ? ` (${validTrip.origin || "Origin"} → ${validTrip.destination || "Destination"})` : ""}`,
-          expenses_code: "FUE",
+          expenses_code: "EXP-FUEL",
           requested_by: req.created_by_name || actor.name,
           category: "Fuel & Lubricants",
           truck_no: req.truck_registration,
@@ -1417,6 +1447,10 @@ export async function confirmFuelIssued(
           voucher_no: transactionId,
           fuel_requisition_id: req.id,
           fuel_log_id: insertedLog.id,
+          approval_status: "approved",
+          reviewed_at: req.approved_at || nowIso,
+          reviewed_by: req.approved_by || actor.userId || null,
+          reviewed_by_name: req.approved_by_name || actor.name,
           notes: fuelLogNotes,
           created_by: actor.userId ?? null,
         })
@@ -1594,13 +1628,16 @@ export async function allocateRequisitionToTrip(
 
   const { data: tripRow, error: tripErr } = await (supabase as any)
     .from("trips")
-    .select("id, origin, destination, status, client_order_no, cargo_description")
+    .select("id, machine_id, origin, destination, status, client_order_no, cargo_description")
     .eq("id", tripId)
     .eq("organisation_id", req.organisation_id)
     .maybeSingle();
 
   if (tripErr || !isTripEligibleForAllocation(tripRow)) {
     throw new Error("Selected trip is not valid or has been cancelled.");
+  }
+  if (tripRow.machine_id && req.machine_id && tripRow.machine_id !== req.machine_id) {
+    throw new Error("Cross-truck allocation blocked: selected trip belongs to a different vehicle.");
   }
 
   // Update the EXISTING fuel_logs row in-place — strictly NO duplicate posting!
@@ -1831,14 +1868,29 @@ export async function adjustConfirmedFuelRequisition(
     await syncTripFuelAccount(req.allocated_trip_id);
   }
 
-  // Keep linked Finance Daily Budget entry synchronized if present
-  if (req.daily_budget_entry_id) {
+  // Keep linked Finance Daily Budget entry synchronized (including payment mode switches)
+  let nextDailyBudgetEntryId: string | null = req.daily_budget_entry_id || null;
+  const modePostsToDailyBudget = getFuelPaymentModeMeta(nextPaymentMode).defaultPostToDailyBudget;
+  if (req.daily_budget_entry_id && !modePostsToDailyBudget) {
+    // Switched from cash/mobile to station_credit -> remove auto-posted Daily Budget entry to prevent double-counting
+    try {
+      await (supabase as any)
+        .from("finance_daily_budget_entries")
+        .delete()
+        .eq("id", req.daily_budget_entry_id)
+        .eq("fuel_requisition_id", req.id);
+      nextDailyBudgetEntryId = null;
+    } catch {
+      // non-fatal
+    }
+  } else if (req.daily_budget_entry_id) {
     try {
       const isUsd = String(req.currency || "TZS").toUpperCase() === "USD";
       await (supabase as any)
         .from("finance_daily_budget_entries")
         .update({
           description: `Fuel ${req.fuel_type || "Diesel"} ${nextLitres}L — ${req.filling_station} (${req.requisition_number} · Receipt #${nextReceipt})`,
+          expenses_code: "EXP-FUEL",
           amount_usd: isUsd ? nextAmount : 0,
           paid_usd: isUsd ? nextAmount : 0,
           balance_usd: 0,
@@ -1847,6 +1899,80 @@ export async function adjustConfirmedFuelRequisition(
           balance_tzs: 0,
         })
         .eq("id", req.daily_budget_entry_id);
+    } catch {
+      // non-fatal
+    }
+  } else if (modePostsToDailyBudget && !req.supplier_bill_id) {
+    // Switched from station_credit to immediate cash/mobile -> post canonical Daily Budget entry
+    try {
+      const isUsd = String(req.currency || "TZS").toUpperCase() === "USD";
+      const budgetPaymentMethod =
+        nextPaymentMode === "mobile_money"
+          ? "mpesa"
+          : nextPaymentMode === "bank_transfer"
+          ? "bank_transfer"
+          : nextPaymentMode === "fuel_card"
+          ? "card"
+          : "cash";
+      const { data: createdBudget } = await (supabase as any)
+        .from("finance_daily_budget_entries")
+        .insert({
+          organisation_id: req.organisation_id,
+          budget_date: (req.confirmed_at || req.created_at || new Date().toISOString()).slice(0, 10),
+          description: `Fuel ${req.fuel_type || "Diesel"} ${nextLitres}L — ${req.filling_station} (${req.requisition_number} · Receipt #${nextReceipt})`,
+          expenses_for: `Truck ${req.truck_registration}`,
+          expenses_code: "EXP-FUEL",
+          requested_by: req.created_by_name || actor.name,
+          category: "Fuel & Lubricants",
+          truck_no: req.truck_registration,
+          vehicle_id: req.machine_id,
+          trip_id: req.allocated_trip_id ?? null,
+          amount_usd: isUsd ? nextAmount : 0,
+          paid_usd: isUsd ? nextAmount : 0,
+          balance_usd: 0,
+          amount_tzs: isUsd ? 0 : nextAmountTzs,
+          paid_tzs: isUsd ? 0 : nextAmountTzs,
+          balance_tzs: 0,
+          received_by: req.driver_name,
+          payment_method: budgetPaymentMethod,
+          voucher_no: req.transaction_id || req.requisition_number,
+          fuel_requisition_id: req.id,
+          fuel_log_id: req.fuel_log_id,
+          approval_status: "approved",
+          reviewed_at: req.approved_at || new Date().toISOString(),
+          reviewed_by: req.approved_by || actor.userId || null,
+          reviewed_by_name: req.approved_by_name || actor.name,
+          created_by: actor.userId ?? null,
+        })
+        .select("id")
+        .maybeSingle();
+      if (createdBudget?.id) nextDailyBudgetEntryId = createdBudget.id;
+    } catch {
+      // non-fatal
+    }
+  }
+
+  // Keep linked Supplier AP Bill amount synchronized if this requisition was already billed
+  if (req.supplier_bill_id) {
+    try {
+      const { data: siblingReqs } = await (supabase as any)
+        .from("fuel_requisitions")
+        .select("id, actual_amount, actual_amount_tzs, currency")
+        .eq("supplier_bill_id", req.supplier_bill_id);
+      if (Array.isArray(siblingReqs) && siblingReqs.length > 0) {
+        const recalculatedBillTzs = siblingReqs.reduce((sum: number, r: any) => {
+          if (r.id === req.id) return sum + nextAmountTzs;
+          const tzs =
+            r.actual_amount_tzs != null && Number(r.actual_amount_tzs) > 0
+              ? Number(r.actual_amount_tzs)
+              : convertToTzs(Number(r.actual_amount || 0), r.currency);
+          return sum + tzs;
+        }, 0);
+        await (supabase as any)
+          .from("finance_supplier_bills")
+          .update({ amount: Math.round(recalculatedBillTzs), updated_at: new Date().toISOString() })
+          .eq("id", req.supplier_bill_id);
+      }
     } catch {
       // non-fatal
     }
@@ -1874,6 +2000,7 @@ export async function adjustConfirmedFuelRequisition(
       receipt_number: nextReceipt,
       actual_odometer_km: nextOdo,
       payment_mode: nextPaymentMode,
+      daily_budget_entry_id: nextDailyBudgetEntryId,
       audit_trail: nextAudit,
     })
     .eq("id", req.id)
@@ -1912,13 +2039,16 @@ export async function reallocateRequisitionTrip(
 
   const { data: newTrip, error: tripErr } = await (supabase as any)
     .from("trips")
-    .select("id, origin, destination, status, client_order_no, cargo_description")
+    .select("id, machine_id, origin, destination, status, client_order_no, cargo_description")
     .eq("id", newTripId)
     .eq("organisation_id", req.organisation_id)
     .maybeSingle();
 
   if (tripErr || !isTripEligibleForAllocation(newTrip)) {
     throw new Error("Target trip is invalid or has been cancelled.");
+  }
+  if (newTrip.machine_id && req.machine_id && newTrip.machine_id !== req.machine_id) {
+    throw new Error("Cross-truck reallocation blocked: selected trip belongs to a different vehicle.");
   }
 
   const oldTripId = req.allocated_trip_id;
@@ -2080,15 +2210,20 @@ export async function createStationApBillFromRequisitions(
     throw new Error(billErr?.message || "Failed to create Fuel Station AP bill.");
   }
 
-  // Stamp supplier_bill_id onto canonical fuel_logs rows
+  // Stamp supplier_bill_id onto canonical fuel_logs rows (fail loudly if stamping fails)
   if (logIds.length > 0) {
-    await (supabase as any)
+    const { error: logStampErr } = await (supabase as any)
       .from("fuel_logs")
       .update({ supplier_bill_id: bill.id })
       .in("id", logIds);
+    if (logStampErr) {
+      await (supabase as any).from("finance_supplier_bills").delete().eq("id", bill.id);
+      throw new Error(`Failed to link fuel logs to AP bill: ${logStampErr.message}`);
+    }
   }
 
   // Stamp supplier_bill_id & append audit trail on each linked requisition
+  const stampErrors: string[] = [];
   await Promise.all(
     eligible.map(async (r) => {
       const nextAudit = [
@@ -2102,15 +2237,38 @@ export async function createStationApBillFromRequisitions(
           note: `Linked to Supplier Bill #${params.billNumber.trim()} (${cleanStation} · TZS ${totalAmountTzs.toLocaleString()})`,
         }),
       ];
-      await (supabase as any)
+      const { error: reqStampErr } = await (supabase as any)
         .from("fuel_requisitions")
         .update({ supplier_bill_id: bill.id, audit_trail: nextAudit })
         .eq("id", r.id);
+      if (reqStampErr) stampErrors.push(reqStampErr.message);
     })
   );
+  if (stampErrors.length > 0) {
+    throw new Error(`AP bill created, but linking requisitions failed: ${stampErrors[0]}`);
+  }
 
   window.dispatchEvent(new Event("mc_fuel_updated"));
   return { billId: bill.id, totalAmountTzs, count: eligible.length };
+}
+
+/**
+ * Unlinks fuel_requisitions & fuel_logs when a Fuel Station AP bill is rejected/voided
+ * so those station credit orders can be re-billed cleanly.
+ */
+export async function unlinkFuelRecordsFromRejectedApBill(billId: string): Promise<void> {
+  if (!billId) return;
+  await Promise.all([
+    (supabase as any)
+      .from("fuel_requisitions")
+      .update({ supplier_bill_id: null })
+      .eq("supplier_bill_id", billId),
+    (supabase as any)
+      .from("fuel_logs")
+      .update({ supplier_bill_id: null })
+      .eq("supplier_bill_id", billId),
+  ]);
+  window.dispatchEvent(new Event("mc_fuel_updated"));
 }
 
 /**

@@ -948,7 +948,7 @@ async function fallbackDirectCreateViaSignUp(
       );
       if (!confirmErr && confirmRes?.success) {
         rpcLinkedAll = true;
-        rpcConfirmedEmail = Boolean(confirmRes.confirmed);
+        rpcConfirmedEmail = Boolean(confirmRes.email_confirmed ?? confirmRes.confirmed);
       }
     } catch {
       // Migration may not be applied yet; continue with legacy GM-side linking below
@@ -1005,7 +1005,7 @@ async function fallbackDirectCreateViaSignUp(
       signUpData.session || rpcConfirmedEmail || (signUpData.user as any)?.email_confirmed_at
     );
 
-    // Record credentials cache for same-browser fallback login & department/position resolution
+    // Record non-sensitive member metadata cache for department/position resolution (never store plaintext passwords)
     if (typeof window !== "undefined") {
       try {
         const credsRaw = localStorage.getItem("mc_invited_user_credentials") || "{}";
@@ -1013,7 +1013,6 @@ async function fallbackDirectCreateViaSignUp(
         credsMap[normalizedEmail] = {
           userId: newUserId,
           email: normalizedEmail,
-          password,
           fullName: effectiveFullName,
           orgId,
           orgName,
@@ -2145,7 +2144,7 @@ export async function acceptOrgInviteWithPassword(
         }
       }
 
-      // Store registered credentials for subsequent Login.tsx logins and role lookups
+      // Store non-sensitive member metadata (never persist plaintext passwords in localStorage)
       if (typeof window !== "undefined") {
         try {
           const credsRaw = localStorage.getItem("mc_invited_user_credentials") || "{}";
@@ -2153,7 +2152,6 @@ export async function acceptOrgInviteWithPassword(
           credsMap[normalizedEmail] = {
             userId: authUser.id,
             email: normalizedEmail,
-            password: trimmedPassword,
             fullName: effectiveName,
             orgId,
             orgName,

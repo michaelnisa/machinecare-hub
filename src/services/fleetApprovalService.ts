@@ -151,7 +151,7 @@ export function buildApprovalChain(
       {
         stage: "fleet_manager",
         stage_label: "Operations Manager Approval",
-        roleRequired: "manager",
+        role_required: "manager",
         status: "pending",
       },
     ];
@@ -162,13 +162,13 @@ export function buildApprovalChain(
     {
       stage: "supervisor",
       stage_label: STAGE_CONFIG.supervisor.label,
-      roleRequired: STAGE_CONFIG.supervisor.roleRequired,
+      role_required: STAGE_CONFIG.supervisor.roleRequired,
       status: "pending",
     },
     {
       stage: "fleet_manager",
       stage_label: STAGE_CONFIG.fleet_manager.label,
-      roleRequired: STAGE_CONFIG.fleet_manager.roleRequired,
+      role_required: STAGE_CONFIG.fleet_manager.roleRequired,
       status: "pending",
     },
   ];
@@ -183,7 +183,7 @@ export function buildApprovalChain(
     chain.push({
       stage: "procurement",
       stage_label: STAGE_CONFIG.procurement.label,
-      roleRequired: STAGE_CONFIG.procurement.roleRequired,
+      role_required: STAGE_CONFIG.procurement.roleRequired,
       status: "pending",
     });
   }
@@ -192,7 +192,7 @@ export function buildApprovalChain(
   chain.push({
     stage: "finance",
     stage_label: STAGE_CONFIG.finance.label,
-    roleRequired: STAGE_CONFIG.finance.roleRequired,
+    role_required: STAGE_CONFIG.finance.roleRequired,
     status: "pending",
   });
 
@@ -201,7 +201,7 @@ export function buildApprovalChain(
     chain.push({
       stage: "management",
       stage_label: STAGE_CONFIG.management.label,
-      roleRequired: STAGE_CONFIG.management.roleRequired,
+      role_required: STAGE_CONFIG.management.roleRequired,
       status: "pending",
     });
   }
@@ -274,8 +274,13 @@ export async function createFleetApprovalRequest(
   payload: Omit<FleetApprovalRequest, "id" | "request_number" | "created_at" | "updated_at">
 ): Promise<FleetApprovalRequest> {
   const existing = getLocalStore(payload.organisation_id);
-  const nextNum = existing.length + 1;
-  const request_number = `REQ-2026-${String(nextNum).padStart(4, "0")}`;
+  const yr = new Date().getFullYear();
+  const maxSeq = existing.reduce((max, r) => {
+    const m = String(r?.request_number || "").match(/REQ-\d{4}-(\d+)/);
+    return m ? Math.max(max, Number(m[1]) || 0) : max;
+  }, 0);
+  const uniq = Math.random().toString(36).slice(2, 5).toUpperCase();
+  const request_number = `REQ-${yr}-${String(maxSeq + 1).padStart(4, "0")}-${uniq}`;
   const now = new Date().toISOString();
 
   const newRecord: FleetApprovalRequest = {

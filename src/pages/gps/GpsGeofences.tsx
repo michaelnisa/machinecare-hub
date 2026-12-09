@@ -72,9 +72,9 @@ export default function GpsGeofences() {
     drawingPolygonRef.current = drawingPolygon;
   }, [drawingPolygon]);
 
-  const loadData = async () => {
+  const loadData = async (silent = false) => {
     if (!orgId) return;
-    setLoading(true);
+    if (!silent) setLoading(true);
     try {
       const data = await getGeofences(orgId);
       setGeofences(data);
@@ -89,9 +89,9 @@ export default function GpsGeofences() {
     void loadData();
   }, [orgId]);
 
-  // Initialize Map
+  // Initialize Map once PageLoader clears and container mounts
   useEffect(() => {
-    if (!mapContainerRef.current || mapInstanceRef.current) return;
+    if (loading || !mapContainerRef.current || mapInstanceRef.current) return;
 
     const map = L.map(mapContainerRef.current, {
       center: [-6.369028, 34.888822],
@@ -116,10 +116,15 @@ export default function GpsGeofences() {
     });
 
     mapInstanceRef.current = map;
+    setTimeout(() => map.invalidateSize(), 100);
+  }, [loading]);
 
+  useEffect(() => {
     return () => {
-      map.remove();
-      mapInstanceRef.current = null;
+      if (mapInstanceRef.current) {
+        mapInstanceRef.current.remove();
+        mapInstanceRef.current = null;
+      }
     };
   }, []);
 
@@ -221,7 +226,7 @@ export default function GpsGeofences() {
     const res = await updateGeofence(g.id, { active: !g.active });
     if (res.success) {
       toast.success(`Geofence '${g.name}' ${!g.active ? "activated" : "paused"}`);
-      void loadData();
+      void loadData(true);
     } else {
       toast.error(res.error || "Failed to update geofence");
     }
@@ -276,7 +281,7 @@ export default function GpsGeofences() {
       setName("");
       setDescription("");
       setSpeedLimit("");
-      void loadData();
+      void loadData(true);
     } catch (err: any) {
       toast.error(err.message || "Failed to create geofence");
     } finally {
@@ -290,7 +295,7 @@ export default function GpsGeofences() {
       const res = await deleteGeofence(id);
       if (!res.success) throw new Error(res.error || "Failed to delete");
       toast.success("Geofence removed");
-      loadData();
+      void loadData(true);
     } catch (err: any) {
       toast.error(err.message || "Failed to delete geofence");
     }

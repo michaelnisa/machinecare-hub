@@ -855,7 +855,7 @@ export const DEFAULT_STAFF_LOANS: StaffLoanRecord[] = [
 // Data Access & Synchronization APIs
 // -------------------------------------------------------------
 
-export const MOCK_HR_EMP_IDS = new Set(["emp-001", "emp-002", "emp-003", "emp-004", "emp-005", "emp-006", "emp-007", "emp-008"]);
+export const MOCK_HR_EMP_IDS = new Set(["emp-001", "emp-002", "emp-003", "emp-004", "emp-005", "emp-006", "emp-007", "emp-008", "emp-009", "emp-010"]);
 export const MOCK_HR_EMP_NAMES = new Set([
   "Farida A. Mwaimu",
   "Rashid S. Mwinyi",
@@ -865,13 +865,15 @@ export const MOCK_HR_EMP_NAMES = new Set([
   "Christopher Mtwoye",
   "Jumanne Khalfan",
   "Beatrice Lema",
+  "Jeremiah Mwakibete",
+  "Kelvin M. Mwita",
   "Mock Farida",
 ]);
 
 export const MOCK_LEAVE_APP_IDS = new Set(["lapp-001", "lapp-002", "lv-app-001", "lv-app-002"]);
 export const MOCK_PROBATION_IDS = new Set(["prb-001", "prb-002"]);
 export const MOCK_LOAN_IDS = new Set(["loan-001", "loan-002"]);
-export const MOCK_BAL_IDS = new Set(["lb-001", "lb-002", "lb-003", "lb-004", "lb-005", "lb-006", "lb-007", "lb-008"]);
+export const MOCK_BAL_IDS = new Set(["lb-001", "lb-002", "lb-003", "lb-004", "lb-005", "lb-006", "lb-007", "lb-008", "lb-009"]);
 
 export function isLogistixwareOrg(orgId?: string | null): boolean {
   if (!orgId) return false;

@@ -350,13 +350,15 @@ export function DailyBudgetLedger({
   const [importParsing, setImportParsing] = useState(false);
   const [importSaving, setImportSaving] = useState(false);
 
-  // Load Vehicles for dropdown
+  // Load Vehicles for dropdown (strictly org-scoped)
   useEffect(() => {
     async function fetchVehicles() {
+      if (!orgId) return;
       try {
         const { data, error } = await supabase
           .from("machines")
           .select("id, plate_number, name")
+          .eq("organisation_id", orgId)
           .order("name");
         if (!error && data) {
           setVehicles(
@@ -372,7 +374,7 @@ export function DailyBudgetLedger({
       }
     }
     fetchVehicles();
-  }, []);
+  }, [orgId]);
 
   // Load Active Trips for linking
   useEffect(() => {
@@ -565,7 +567,9 @@ export function DailyBudgetLedger({
     if (isNaN(paidTzs)) {
       paidTzs = formData.wht_applicable ? netDisbursedTzs : 0;
     }
-    const balTzs = amtTzs - paidTzs;
+    // When WHT applies, supplier payable is netDisbursedTzs (gross minus TRA withheld tax),
+    // so withheld TRA tax is never counted as an unpaid supplier balance.
+    const balTzs = Math.max(0, netDisbursedTzs - paidTzs);
 
     let finalNotes = formData.notes.trim();
     if (formData.wht_applicable && whtAmount > 0 && !finalNotes.includes("WHT Withheld")) {
@@ -638,39 +642,43 @@ export function DailyBudgetLedger({
       setEntries(updatedList);
       localStorage.setItem(storageKey, JSON.stringify(updatedList));
 
-      // Attempt Supabase sync
+      // Attempt Supabase sync (surface real errors instead of silently losing edits)
       if (orgId && !isLocalBudgetId(editingId)) {
-        try {
-          await supabase
-            .from("finance_daily_budget_entries" as any)
-            .update({
-              description: formData.description.trim(),
-              expenses_for: resolvedExpensesFor || null,
-              expenses_code: resolvedExpensesCode,
-              requested_by: resolvedRequestedBy === "--" ? null : resolvedRequestedBy,
-              category: formData.category,
-              truck_no: formData.truck_no.trim() || null,
-              trip_id: formData.trip_id.trim() || null,
-              amount_usd: amtUsd,
-              paid_usd: paidUsd,
-              balance_usd: balUsd,
-              amount_tzs: amtTzs,
-              paid_tzs: paidTzs,
-              balance_tzs: balTzs,
-              received_by: formData.received_by.trim() || null,
-              payment_method: formData.payment_method,
-              voucher_no: formData.voucher_no.trim() || null,
-              notes: finalNotes || null,
-              approval_status: nextApprovalStatus,
-              submitted_for_approval_at: nextSubmittedAt,
-              submitted_by: nextSubmittedBy,
-              submitted_by_name: nextSubmittedByName,
-              rejection_reason: nextRejectionReason,
-              updated_at: nowIso,
-            })
-            .eq("id", editingId);
-        } catch (err) {
-          console.warn("Could not sync update to Supabase:", err);
+        const { error: updErr } = await supabase
+          .from("finance_daily_budget_entries" as any)
+          .update({
+            description: formData.description.trim(),
+            expenses_for: resolvedExpensesFor || null,
+            expenses_code: resolvedExpensesCode,
+            requested_by: resolvedRequestedBy === "--" ? null : resolvedRequestedBy,
+            category: formData.category,
+            truck_no: formData.truck_no.trim() || null,
+            trip_id: formData.trip_id.trim() || null,
+            amount_usd: amtUsd,
+            paid_usd: paidUsd,
+            balance_usd: balUsd,
+            amount_tzs: amtTzs,
+            paid_tzs: paidTzs,
+            balance_tzs: balTzs,
+            received_by: formData.received_by.trim() || null,
+            payment_method: formData.payment_method,
+            voucher_no: formData.voucher_no.trim() || null,
+            wht_applicable: formData.wht_applicable,
+            wht_rate_pct: whtRate,
+            wht_amount_tzs: whtAmount,
+            gross_amount_tzs: amtTzs,
+            notes: finalNotes || null,
+            approval_status: nextApprovalStatus,
+            submitted_for_approval_at: nextSubmittedAt,
+            submitted_by: nextSubmittedBy,
+            submitted_by_name: nextSubmittedByName,
+            rejection_reason: nextRejectionReason,
+            updated_at: nowIso,
+          })
+          .eq("id", editingId);
+        if (updErr) {
+          toast.error(`Could not save budget update to cloud: ${updErr.message}`);
+          return;
         }
       }
 
@@ -721,44 +729,48 @@ export function DailyBudgetLedger({
         rejection_reason: null,
       };
 
-      // Try Supabase insert
+      // Persist to Supabase and surface any error instead of silently losing rows on reload
       if (orgId) {
-        try {
-          const { data, error } = await supabase
-            .from("finance_daily_budget_entries" as any)
-            .insert({
-              organisation_id: orgId,
-              budget_date: date,
-              description: newEntry.description,
-              expenses_for: newEntry.expenses_for || null,
-              expenses_code: newEntry.expenses_code,
-              requested_by: newEntry.requested_by === "--" ? null : newEntry.requested_by,
-              category: newEntry.category,
-              truck_no: newEntry.truck_no === "--" ? null : newEntry.truck_no,
-              trip_id: newEntry.trip_id,
-              amount_usd: newEntry.amount_usd,
-              paid_usd: newEntry.paid_usd,
-              balance_usd: newEntry.balance_usd,
-              amount_tzs: newEntry.amount_tzs,
-              paid_tzs: newEntry.paid_tzs,
-              balance_tzs: newEntry.balance_tzs,
-              received_by: newEntry.received_by === "--" ? null : newEntry.received_by,
-              payment_method: newEntry.payment_method,
-              voucher_no: newEntry.voucher_no || null,
-              notes: newEntry.notes || null,
-              approval_status: initialApprovalStatus,
-              submitted_for_approval_at: newEntry.submitted_for_approval_at,
-              submitted_by: newEntry.submitted_by,
-              submitted_by_name: newEntry.submitted_by_name,
-            })
-            .select()
-            .single();
+        const { data, error } = await supabase
+          .from("finance_daily_budget_entries" as any)
+          .insert({
+            organisation_id: orgId,
+            budget_date: date,
+            description: newEntry.description,
+            expenses_for: newEntry.expenses_for || null,
+            expenses_code: newEntry.expenses_code,
+            requested_by: newEntry.requested_by === "--" ? null : newEntry.requested_by,
+            category: newEntry.category,
+            truck_no: newEntry.truck_no === "--" ? null : newEntry.truck_no,
+            trip_id: newEntry.trip_id,
+            amount_usd: newEntry.amount_usd,
+            paid_usd: newEntry.paid_usd,
+            balance_usd: newEntry.balance_usd,
+            amount_tzs: newEntry.amount_tzs,
+            paid_tzs: newEntry.paid_tzs,
+            balance_tzs: newEntry.balance_tzs,
+            received_by: newEntry.received_by === "--" ? null : newEntry.received_by,
+            payment_method: newEntry.payment_method,
+            voucher_no: newEntry.voucher_no || null,
+            wht_applicable: newEntry.wht_applicable,
+            wht_rate_pct: newEntry.wht_rate_pct ?? 0,
+            wht_amount_tzs: newEntry.wht_amount_tzs ?? 0,
+            gross_amount_tzs: newEntry.gross_amount_tzs ?? newEntry.amount_tzs,
+            notes: newEntry.notes || null,
+            approval_status: initialApprovalStatus,
+            submitted_for_approval_at: newEntry.submitted_for_approval_at,
+            submitted_by: newEntry.submitted_by,
+            submitted_by_name: newEntry.submitted_by_name,
+          })
+          .select()
+          .single();
 
-          if (!error && data) {
-            newEntry.id = data.id;
-          }
-        } catch (err) {
-          console.warn("Supabase insert fallback to local:", err);
+        if (error) {
+          toast.error(`Failed to save budget entry to database: ${error.message}`);
+          return;
+        }
+        if (data?.id) {
+          newEntry.id = data.id;
         }
       }
 
@@ -1066,38 +1078,38 @@ export function DailyBudgetLedger({
     }
 
     if (orgId) {
-      try {
-        const payload = newItems.map((n) => ({
-          organisation_id: orgId,
-          budget_date: date,
-          description: n.description,
-          expenses_code: n.expenses_code,
-          requested_by: n.requested_by,
-          category: n.category,
-          truck_no: n.truck_no === "--" ? null : n.truck_no,
-          trip_id: n.trip_id,
-          amount_usd: n.amount_usd,
-          paid_usd: n.paid_usd,
-          balance_usd: n.balance_usd,
-          amount_tzs: n.amount_tzs,
-          paid_tzs: n.paid_tzs,
-          balance_tzs: n.balance_tzs,
-          received_by: n.received_by === "--" ? null : n.received_by,
-          payment_method: n.payment_method,
-          voucher_no: n.voucher_no || null,
-          notes: n.notes || null,
-        }));
-        const { data: insertedRows } = await (supabase as any)
-          .from("finance_daily_budget_entries")
-          .insert(payload)
-          .select();
-        if (Array.isArray(insertedRows) && insertedRows.length === newItems.length) {
-          insertedRows.forEach((row: any, i: number) => {
-            newItems[i].id = row.id;
-          });
-        }
-      } catch (err) {
-        console.warn("Could not batch insert to Supabase:", err);
+      const payload = newItems.map((n) => ({
+        organisation_id: orgId,
+        budget_date: date,
+        description: n.description,
+        expenses_code: n.expenses_code,
+        requested_by: n.requested_by,
+        category: n.category,
+        truck_no: n.truck_no === "--" ? null : n.truck_no,
+        trip_id: n.trip_id,
+        amount_usd: n.amount_usd,
+        paid_usd: n.paid_usd,
+        balance_usd: n.balance_usd,
+        amount_tzs: n.amount_tzs,
+        paid_tzs: n.paid_tzs,
+        balance_tzs: n.balance_tzs,
+        received_by: n.received_by === "--" ? null : n.received_by,
+        payment_method: n.payment_method,
+        voucher_no: n.voucher_no || null,
+        notes: n.notes || null,
+      }));
+      const { data: insertedRows, error: batchErr } = await (supabase as any)
+        .from("finance_daily_budget_entries")
+        .insert(payload)
+        .select();
+      if (batchErr) {
+        toast.error(`Failed to save corridor budget items to database: ${batchErr.message}`);
+        return;
+      }
+      if (Array.isArray(insertedRows) && insertedRows.length === newItems.length) {
+        insertedRows.forEach((row: any, i: number) => {
+          newItems[i].id = row.id;
+        });
       }
     }
 
@@ -1171,10 +1183,16 @@ export function DailyBudgetLedger({
     pagination.pageItems.length > 0 &&
     pagination.pageItems.every((r) => Boolean(selectedIds[r.id]));
 
-  // Aggregate Totals (over filtered rows)
+  // Aggregate Totals (exclude Management-rejected "Do Not Pay" rows unless explicitly viewing Rejected)
   const totals = useMemo(() => {
     return filteredEntries.reduce(
       (acc, cur) => {
+        if (
+          approvalFilter !== "rejected" &&
+          normalizeBudgetApprovalStatus(cur.approval_status) === "rejected"
+        ) {
+          return acc;
+        }
         acc.amount_usd += cur.amount_usd || 0;
         acc.paid_usd += cur.paid_usd || 0;
         acc.balance_usd += cur.balance_usd || 0;
@@ -1192,7 +1210,7 @@ export function DailyBudgetLedger({
         balance_tzs: 0,
       }
     );
-  }, [filteredEntries]);
+  }, [filteredEntries, approvalFilter]);
 
   // Download Real Excel (.xlsx) in Budget Request Details format (includes all manual & imported lines)
   const exportToExcel = () => {
@@ -1364,12 +1382,13 @@ export function DailyBudgetLedger({
           .from("finance_daily_budget_entries")
           .insert(payload)
           .select();
-        if (!insertErr && Array.isArray(insertedRows) && insertedRows.length === newEntries.length) {
+        if (insertErr) {
+          throw new Error(`Database import failed: ${insertErr.message}`);
+        }
+        if (Array.isArray(insertedRows) && insertedRows.length === newEntries.length) {
           insertedRows.forEach((dbRow: any, i: number) => {
             newEntries[i].id = dbRow.id;
           });
-        } else if (insertErr) {
-          console.warn("Could not batch insert Daily Budget Excel rows to Supabase:", insertErr.message);
         }
       }
 

@@ -223,7 +223,7 @@ Deno.serve(async (req) => {
           user_metadata: {
             ...(targetUser.user_metadata || {}),
             organisation_id: profile.organisation_id,
-            organisation_name: orgInfo?.name || targetUser.user_metadata?.organisation_name || 'Logistixware',
+            organisation_name: orgInfo?.name || targetUser.user_metadata?.organisation_name || 'Your Organisation',
             role: requestedRole,
             department: targetDept,
             ...(targetPosition !== undefined ? { position: targetPosition || null } : {}),
@@ -400,7 +400,7 @@ Deno.serve(async (req) => {
         user_metadata: {
           ...(foundUser.user_metadata || {}),
           organisation_id: profile.organisation_id,
-          organisation_name: orgInfo?.name || 'Logistixware',
+          organisation_name: orgInfo?.name || 'Your Organisation',
           full_name: effectiveName,
           role: requestedRole,
           department: targetDept,

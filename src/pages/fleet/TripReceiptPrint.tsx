@@ -68,9 +68,14 @@ export default function TripReceiptPrint() {
 
   const [paymentAccounts] = useState<PaymentAccountSettings>(() => {
     try {
-      const saved = localStorage.getItem("trip_receipt_payment_settings");
+      const orgId = authOrg?.id;
+      const saved =
+        (orgId ? localStorage.getItem(`trip_receipt_payment_settings_${orgId}`) : null) ||
+        localStorage.getItem("trip_receipt_payment_settings");
       if (saved) return JSON.parse(saved);
-      const fleetBank = localStorage.getItem("fleet_corridor_bank_settings");
+      const fleetBank =
+        (orgId ? localStorage.getItem(`fleet_corridor_bank_settings_${orgId}`) : null) ||
+        localStorage.getItem("fleet_corridor_bank_settings");
       if (fleetBank) {
         const b = JSON.parse(fleetBank);
         return {
@@ -81,7 +86,7 @@ export default function TripReceiptPrint() {
           accountNumberUsd: b.accountNumberUsd || DEFAULT_PAYMENT_ACCOUNTS.accountNumberUsd,
           swiftCode: b.swiftCode || DEFAULT_PAYMENT_ACCOUNTS.swiftCode,
           branch: b.branch || DEFAULT_PAYMENT_ACCOUNTS.branch,
-          mobileMoneyNumber: b.lipaNumber || DEFAULT_PAYMENT_ACCOUNTS.mobileMoneyNumber,
+          mobileMoneyNumber: b.mobileMoneyNumber || b.lipaNumber || DEFAULT_PAYMENT_ACCOUNTS.mobileMoneyNumber,
         };
       }
     } catch (_err) {
@@ -270,11 +275,13 @@ export default function TripReceiptPrint() {
     ? (trip.client_order_no.toUpperCase().startsWith("INV-") ? trip.client_order_no.toUpperCase() : `INV-${trip.client_order_no.toUpperCase()}`)
     : `INV-${trip.id.slice(0, 8).toUpperCase()}`;
 
-  const companyName = org?.name || authOrg?.name || "LOGISTIXWARE LOGISTICS LIMITED";
-  const companyPhone = org?.phone || authOrg?.phone || "+255 754 123 456 / +255 22 286 1900";
-  const companyAddress = org?.address || authOrg?.address || "Kurasini Depot, Nelson Mandela Road, Dar es Salaam, Tanzania";
+  const companyName = org?.name || authOrg?.name || "Company Freight Operations";
+  const companyPhone = org?.phone || authOrg?.phone || "";
+  const companyAddress = org?.address || authOrg?.address || "";
   const companyLogo = trip?.custom_logo_url || org?.logo_url || authOrg?.logo_url;
-  const companyTin = "TIN: 142-990-811 / VRN: 40-029188";
+  const orgTin = (org as any)?.tin_number || (authOrg as any)?.tin_number;
+  const orgVrn = (org as any)?.vrn_number || (authOrg as any)?.vrn_number;
+  const companyTin = [orgTin ? `TIN: ${orgTin}` : "", orgVrn ? `VRN: ${orgVrn}` : ""].filter(Boolean).join(" / ");
   const isLogistix = isLogistixwareAccount(org || authOrg) || (companyName || "").toLowerCase().includes("logistix");
 
   return (

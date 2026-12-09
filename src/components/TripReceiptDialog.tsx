@@ -45,6 +45,8 @@ import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { PaymentTermsInput } from "@/components/fleet/PaymentTermsInput";
 import { isLogistixwareAccount } from "@/services/customerService";
+import { pushOrgSharedStoreKey } from "@/services/orgCloudSyncService";
+import { printDomElementCleanly } from "@/lib/longListPdf";
 import {
   parsePaymentTerms,
   buildPaymentPlanMetadata,
@@ -129,12 +131,15 @@ export function TripReceiptDialog({
   const [companyName, setCompanyName] = useState<string>("");
   const [companyPhone, setCompanyPhone] = useState<string>("");
   const [companyAddress, setCompanyAddress] = useState<string>("");
-  const [companyTin, setCompanyTin] = useState<string>("TIN: 142-990-811 / VRN: 40-029188");
+  const [companyTin, setCompanyTin] = useState<string>("");
 
-  // Payment accounts
+  // Payment accounts (org-scoped + cloud-synced via org_shared_store)
   const [paymentAccounts, setPaymentAccounts] = useState<PaymentAccountSettings>(() => {
     try {
-      const saved = localStorage.getItem("trip_receipt_payment_settings");
+      const scopedKey = org?.id ? `trip_receipt_payment_settings_${org.id}` : "trip_receipt_payment_settings";
+      const saved =
+        localStorage.getItem(scopedKey) ||
+        localStorage.getItem("trip_receipt_payment_settings");
       if (saved) return JSON.parse(saved);
     } catch {
       // Ignore storage read errors
@@ -158,10 +163,15 @@ export function TripReceiptDialog({
     if (parsedMeta.include_statutory_tolls != null) setIncludeStatutoryTolls(Boolean(parsedMeta.include_statutory_tolls));
     if (parsedMeta.custom_logo_url || trip.custom_logo_url) setCustomLogoUrl(parsedMeta.custom_logo_url || trip.custom_logo_url);
 
-    // Company branding
-    setCompanyName(org?.name || "LOGISTIXWARE LOGISTICS LIMITED");
-    setCompanyPhone(org?.phone || "+255 754 123 456 / +255 22 286 1900");
-    setCompanyAddress(org?.address || "Kurasini Depot, Nelson Mandela Road, Dar es Salaam, Tanzania");
+    // Company branding (real organisation metadata only, no fabricated phone/TIN/address)
+    setCompanyName(org?.name || "Company Freight Operations");
+    setCompanyPhone(org?.phone || "");
+    setCompanyAddress(org?.address || "");
+    const orgTin = (org as any)?.tin_number;
+    const orgVrn = (org as any)?.vrn_number;
+    setCompanyTin(
+      [orgTin ? `TIN: ${orgTin}` : "", orgVrn ? `VRN: ${orgVrn}` : ""].filter(Boolean).join(" / ")
+    );
     if (!parsedMeta.custom_logo_url && org?.logo_url) setCustomLogoUrl(org.logo_url);
   }, [open, trip, org]);
 
@@ -229,8 +239,10 @@ export function TripReceiptDialog({
         })
         .eq("id", trip.id);
 
-      // Save payment account preferences locally
-      localStorage.setItem("trip_receipt_payment_settings", JSON.stringify(paymentAccounts));
+      // Save payment account preferences org-scoped + push to org_shared_store so all staff stay synced
+      const scopedKey = org?.id ? `trip_receipt_payment_settings_${org.id}` : "trip_receipt_payment_settings";
+      localStorage.setItem(scopedKey, JSON.stringify(paymentAccounts));
+      pushOrgSharedStoreKey(org?.id || null, "receipt_payment_settings", paymentAccounts);
 
       toast.success("Receipt details and payment terms saved");
       setEditingSettings(false);
@@ -385,7 +397,12 @@ export function TripReceiptDialog({
 
             <Button
               size="sm"
-              onClick={() => window.print()}
+              onClick={() =>
+                printDomElementCleanly(sheetRef.current, {
+                  title: `${docMode === "waybill" ? "Waybill" : "Invoice"} ${activeRef}`,
+                  orientation: "portrait",
+                })
+              }
               className="text-xs gap-1.5 h-8.5 shadow-xs"
             >
               <Printer className="h-3.5 w-3.5" />

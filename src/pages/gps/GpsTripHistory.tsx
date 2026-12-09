@@ -82,9 +82,9 @@ export default function GpsTripHistory() {
     });
   }, [organisation?.id, searchParams]);
 
-  // 2. Initialize Leaflet Map
+  // 2. Initialize Leaflet Map once PageLoader clears and container mounts
   useEffect(() => {
-    if (!mapContainerRef.current || mapInstanceRef.current) return;
+    if (loading || !mapContainerRef.current || mapInstanceRef.current) return;
 
     const map = L.map(mapContainerRef.current, {
       center: [-6.369028, 34.888822],
@@ -97,10 +97,15 @@ export default function GpsTripHistory() {
     }).addTo(map);
 
     mapInstanceRef.current = map;
+    setTimeout(() => map.invalidateSize(), 100);
+  }, [loading]);
 
+  useEffect(() => {
     return () => {
-      map.remove();
-      mapInstanceRef.current = null;
+      if (mapInstanceRef.current) {
+        mapInstanceRef.current.remove();
+        mapInstanceRef.current = null;
+      }
     };
   }, []);
 

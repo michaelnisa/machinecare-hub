@@ -1,4 +1,7 @@
-import { pushOrgSharedStoreKey } from "@/services/orgCloudSyncService";
+import {
+  pushOrgSharedStoreKey,
+  getActiveCloudSyncOrgId,
+} from "@/services/orgCloudSyncService";
 
 export interface CorridorExpenseItem {
   id: string;
@@ -785,12 +788,20 @@ export const CROSS_BORDER_CORRIDORS: CrossBorderCorridor[] = [
 
 const CUSTOM_CORRIDORS_KEY = "mc_custom_cross_border_corridors";
 
+function getScopedCorridorsKey(): string {
+  const orgId = getActiveCloudSyncOrgId();
+  return orgId ? `${CUSTOM_CORRIDORS_KEY}_${orgId}` : CUSTOM_CORRIDORS_KEY;
+}
+
 /**
- * Retrieves user-created custom cross-border corridors from localStorage.
+ * Retrieves user-created custom cross-border corridors from org-scoped localStorage.
  */
 export function getCustomCorridors(): CrossBorderCorridor[] {
   try {
-    const raw = localStorage.getItem(CUSTOM_CORRIDORS_KEY);
+    const scopedKey = getScopedCorridorsKey();
+    const raw =
+      localStorage.getItem(scopedKey) ??
+      (scopedKey !== CUSTOM_CORRIDORS_KEY ? localStorage.getItem(CUSTOM_CORRIDORS_KEY) : null);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed : [];
@@ -811,7 +822,7 @@ export function saveCustomCorridor(corridor: CrossBorderCorridor): CrossBorderCo
     list.unshift(corridor);
   }
   try {
-    localStorage.setItem(CUSTOM_CORRIDORS_KEY, JSON.stringify(list));
+    localStorage.setItem(getScopedCorridorsKey(), JSON.stringify(list));
     pushOrgSharedStoreKey(null, "custom_corridors", list);
     window.dispatchEvent(new CustomEvent("mc_corridors_updated", { detail: corridor }));
   } catch {
@@ -826,7 +837,7 @@ export function saveCustomCorridor(corridor: CrossBorderCorridor): CrossBorderCo
 export function deleteCustomCorridor(id: string): void {
   const list = getCustomCorridors().filter((c) => c.id !== id);
   try {
-    localStorage.setItem(CUSTOM_CORRIDORS_KEY, JSON.stringify(list));
+    localStorage.setItem(getScopedCorridorsKey(), JSON.stringify(list));
     pushOrgSharedStoreKey(null, "custom_corridors", list);
     window.dispatchEvent(new CustomEvent("mc_corridors_updated"));
   } catch {

@@ -3,6 +3,7 @@ import { useSearchParams, useNavigate } from "react-router-dom";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
 import { useUserRole } from "@/hooks/useUserRole";
+import { isRouteAllowedForScope } from "@/core/permissions/usePermissions";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -262,6 +263,7 @@ export function parseTripRecord(raw: any): Trip {
 
   return {
     ...raw,
+    raw_cargo_description: raw.cargo_description ?? null,
     client_name,
     client_order_no,
     roundtrip_hours_est,
@@ -342,7 +344,11 @@ export default function Trips() {
   const navigate = useNavigate();
   const preselectVehicleId = searchParams.get("vehicle") || searchParams.get("machine");
   const editTripParamId = searchParams.get("edit");
-  const autoOpenNew = searchParams.get("new") === "1" || Boolean(preselectVehicleId);
+  const autoOpenNew =
+    searchParams.get("new") === "1" ||
+    searchParams.get("action") === "new" ||
+    Boolean(preselectVehicleId);
+  const floatsOnlyParam = searchParams.get("tab") === "floats";
 
   const [loading, setLoading] = useState(true);
   const [trips, setTrips] = useState<Trip[]>([]);
@@ -353,6 +359,12 @@ export default function Trips() {
   const [viewMode, setViewMode] = useState<"cards" | "table">("cards");
   const [newOpen, setNewOpen] = useState(false);
   const [editingTrip, setEditingTrip] = useState<Trip | null>(null);
+
+  useEffect(() => {
+    if (floatsOnlyParam) {
+      setTab("in_progress");
+    }
+  }, [floatsOnlyParam]);
 
   useEffect(() => {
     if (autoOpenNew && machines.length > 0 && !editTripParamId) {
@@ -1144,15 +1156,17 @@ export default function Trips() {
                       <span>Waybill</span>
                     </Button>
 
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      className="h-8 px-2.5 text-xs gap-1.5 font-semibold"
-                      onClick={() => navigate(`/finance/invoices?tripId=${t.id}`)}
-                    >
-                      <Receipt className="h-3.5 w-3.5 text-muted-foreground" />
-                      <span>Invoice</span>
-                    </Button>
+                    {isRouteAllowedForScope("/finance/invoices", departmentScope) && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="h-8 px-2.5 text-xs gap-1.5 font-semibold"
+                        onClick={() => navigate(`/finance/invoices?tripId=${t.id}`)}
+                      >
+                        <Receipt className="h-3.5 w-3.5 text-muted-foreground" />
+                        <span>Invoice</span>
+                      </Button>
+                    )}
 
                     <Button
                       variant="outline"
@@ -1431,14 +1445,16 @@ export default function Trips() {
                             Waybill
                           </Button>
 
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            className="h-7 px-2 text-xs font-semibold"
-                            onClick={() => navigate(`/finance/invoices?tripId=${t.id}`)}
-                          >
-                            Invoice
-                          </Button>
+                          {isRouteAllowedForScope("/finance/invoices", departmentScope) && (
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              className="h-7 px-2 text-xs font-semibold"
+                              onClick={() => navigate(`/finance/invoices?tripId=${t.id}`)}
+                            >
+                              Invoice
+                            </Button>
+                          )}
 
                           <Button
                             variant="outline"
@@ -2252,8 +2268,12 @@ export function TripFormDialog({
       safariFloatPayload = null;
     }
 
-    // Preserve any extra metadata fields on Edit (e.g. POD verification, invoice link, custom logo)
-    const prevMeta: Record<string, any> = editingTrip ? (parseCargoMeta((editingTrip as any).cargo_description) || {}) : {};
+    // Preserve ALL prior metadata fields on Edit (invoice_id, invoice_number, POD verification, custom logo, expenses)
+    const prevMeta: Record<string, any> = editingTrip
+      ? parseCargoMeta(
+          (editingTrip as any).raw_cargo_description || (editingTrip as any).cargo_description
+        ) || {}
+      : {};
     const mergedExpensesForMeta = isEditing
       ? [...(Array.isArray(prevMeta.expenses) ? prevMeta.expenses : []), ...cleanNewExpensesPayload]
       : cleanNewExpensesPayload;

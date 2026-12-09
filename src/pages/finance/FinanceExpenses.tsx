@@ -127,6 +127,7 @@ export default function FinanceExpenses() {
       const unified: any[] = [];
 
       (receipts || []).forEach((r: any) => {
+        if (r.status === "cancelled") return;
         unified.push({
           id: `rec-${r.id}`,
           rawId: r.id,
@@ -238,16 +239,17 @@ export default function FinanceExpenses() {
 
     expenses.forEach((e) => {
       const amtTzs = convertToTzs(Number(e.amount || 0), e.currency);
+      const catLower = String(e.category || "").toLowerCase();
       total += amtTzs;
-      if (e.category === "fuel") fuelTotal += amtTzs;
+      if (catLower === "fuel") fuelTotal += amtTzs;
       else if (
-        e.category === "maintenance_service" ||
-        e.category === "spare_part" ||
-        e.category.includes("maintenance") ||
-        e.category.includes("spare")
+        catLower === "maintenance_service" ||
+        catLower === "spare_part" ||
+        catLower.includes("maintenance") ||
+        catLower.includes("spare")
       ) {
         maintenanceTotal += amtTzs;
-      } else if (e.category === "trip_expense") {
+      } else if (catLower === "trip_expense") {
         tripTotal += amtTzs;
       } else {
         otherTotal += amtTzs;
@@ -261,12 +263,14 @@ export default function FinanceExpenses() {
   const filteredExpenses = useMemo(() => {
     return expenses.filter((e) => {
       if (categoryFilter !== "all") {
-        if (categoryFilter === "fuel" && e.category !== "fuel") return false;
+        const catLower = String(e.category || "").toLowerCase();
+        if (categoryFilter === "fuel" && catLower !== "fuel") return false;
         if (
           categoryFilter === "maintenance" &&
-          e.category !== "maintenance_service" &&
-          e.category !== "spare_part" &&
-          !e.category.includes("maintenance")
+          catLower !== "maintenance_service" &&
+          catLower !== "spare_part" &&
+          !catLower.includes("maintenance") &&
+          !catLower.includes("spare")
         )
           return false;
         if (categoryFilter === "trip" && e.category !== "trip_expense") return false;

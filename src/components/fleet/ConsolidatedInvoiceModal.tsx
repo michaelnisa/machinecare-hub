@@ -36,7 +36,11 @@ import {
 } from "lucide-react";
 import { formatMoney, formatDate } from "@/lib/format";
 import { parseCargoMeta, extractCleanCargo } from "@/lib/fleet-metadata";
-import { createConsolidatedFinanceInvoice } from "@/services/financeService";
+import {
+  createConsolidatedFinanceInvoice,
+  computeTripBillingEstimate,
+  isTripLinkedToActiveInvoice,
+} from "@/services/financeService";
 import { toast } from "sonner";
 import { useAuth } from "@/contexts/AuthContext";
 import { CustomerSelect } from "@/components/fleet/CustomerSelect";
@@ -51,6 +55,7 @@ interface ConsolidatedInvoiceModalProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   availableTrips: any[];
+  existingInvoices?: any[];
   onInvoiceCreated: () => void;
   preselectedTripIds?: string[];
   preselectedClient?: string;
@@ -60,6 +65,7 @@ export function ConsolidatedInvoiceModal({
   open,
   onOpenChange,
   availableTrips,
+  existingInvoices,
   onInvoiceCreated,
   preselectedTripIds = [],
   preselectedClient = "",
@@ -89,13 +95,21 @@ export function ConsolidatedInvoiceModal({
   // Additional ad-hoc line items (e.g. Demurrage, Escort)
   const [extraItems, setExtraItems] = useState<{ description: string; amount: number }[]>([]);
 
+  const isTripAlreadyInvoiced = (t: any): boolean => {
+    if (Array.isArray(existingInvoices)) {
+      return isTripLinkedToActiveInvoice(t, existingInvoices);
+    }
+    const meta = parseCargoMeta(t?.cargo_description);
+    return !!meta?.invoice_id || !!meta?.invoice_number;
+  };
+
   // Unique clients who have completed unbilled trips
   const clientsWithTrips = useMemo(() => {
     const map = new Map<string, number>();
     availableTrips.forEach((t) => {
+      if (t?.status === "cancelled") return;
       const meta = parseCargoMeta(t.cargo_description);
-      const isAlreadyInvoiced = !!meta?.invoice_id || !!meta?.invoice_number;
-      if (!isAlreadyInvoiced) {
+      if (!isTripAlreadyInvoiced(t)) {
         const c = (meta?.client || t.client_name || "").trim();
         if (c) {
           map.set(c, (map.get(c) || 0) + 1);
@@ -103,33 +117,46 @@ export function ConsolidatedInvoiceModal({
       }
     });
     return Array.from(map.entries()).map(([name, count]) => ({ name, count }));
-  }, [availableTrips]);
+  }, [availableTrips, existingInvoices]);
 
-  // When preselected trips or client change, initialize
+  // When preselected trips or client change, initialize (and auto-infer client from preselected trips if omitted)
   useEffect(() => {
-    if (preselectedClient) setClientName(preselectedClient);
+    if (preselectedClient) {
+      setClientName(preselectedClient);
+    } else if (preselectedTripIds.length > 0 && availableTrips.length > 0) {
+      const firstMatch = availableTrips.find((t) => preselectedTripIds.includes(t.id));
+      const inferredClient = firstMatch
+        ? (parseCargoMeta(firstMatch.cargo_description)?.client || firstMatch.client_name || "").trim()
+        : "";
+      if (inferredClient) setClientName(inferredClient);
+    }
     if (preselectedTripIds.length > 0) setSelectedTripIds(preselectedTripIds);
-  }, [preselectedClient, preselectedTripIds]);
+  }, [preselectedClient, preselectedTripIds, availableTrips]);
 
   // Filter eligible trips for the chosen customer
   const customerEligibleTrips = useMemo(() => {
     if (!clientName.trim()) return [];
     const q = clientName.trim().toLowerCase();
     return availableTrips.filter((t) => {
-      const meta = parseCargoMeta(t.cargo_description);
-      const isAlreadyInvoiced = !!meta?.invoice_id || !!meta?.invoice_number;
-      if (isAlreadyInvoiced) return false;
+      if (t?.status === "cancelled") return false;
+      if (isTripAlreadyInvoiced(t)) return false;
 
+      const meta = parseCargoMeta(t.cargo_description);
       const c = (meta?.client || t.client_name || "").toLowerCase();
       return c.includes(q);
     });
-  }, [availableTrips, clientName]);
+  }, [availableTrips, existingInvoices, clientName]);
 
-  // If customer is selected and no trips were explicitly preselected, default select all their unbilled trips
+  // Keep selectedTripIds cleanly scoped to currently eligible trips (prevents undefined crashes on client switch)
   useEffect(() => {
-    if (customerEligibleTrips.length > 0 && selectedTripIds.length === 0) {
-      setSelectedTripIds(customerEligibleTrips.map((t) => t.id));
-    }
+    const eligibleIds = new Set(customerEligibleTrips.map((t) => t.id));
+    setSelectedTripIds((prev) => {
+      const pruned = prev.filter((id) => eligibleIds.has(id));
+      if (pruned.length === 0 && customerEligibleTrips.length > 0) {
+        return customerEligibleTrips.map((t) => t.id);
+      }
+      return pruned;
+    });
   }, [customerEligibleTrips]);
 
   // Auto-inherit payment terms & calculated due date from selected trips
@@ -152,20 +179,17 @@ export function ConsolidatedInvoiceModal({
     }
   }, [selectedTripIds, customerEligibleTrips]);
 
-  // Calculate price for a single trip
+  // Calculate price for a single trip (guards against undefined & never multiplies TZS fallbacks by exchangeRate)
   const getTripPrice = (trip: any): number => {
+    if (!trip?.id) return 0;
     if (tripPriceOverrides[trip.id] != null) {
       return tripPriceOverrides[trip.id];
     }
-    const meta = parseCargoMeta(trip.cargo_description);
-    const rawAmt = Number(meta?.client_billing_amount) || Number(trip.cost) * 1.35 || 1500;
-    const isTripUsd = (meta?.billing_currency || meta?.currency || "USD").toUpperCase() === "USD";
-
+    const est = computeTripBillingEstimate(trip);
     if (currency === "USD") {
-      return isTripUsd ? rawAmt : Math.round(rawAmt / exchangeRate);
-    } else {
-      return isTripUsd ? Math.round(rawAmt * exchangeRate) : Math.round(rawAmt);
+      return est.currency === "USD" ? est.amount : Math.round(est.amountTzs / exchangeRate);
     }
+    return est.currency === "USD" ? Math.round(est.amount * exchangeRate) : est.amountTzs;
   };
 
   const handlePriceChange = (tripId: string, valStr: string) => {
@@ -227,11 +251,19 @@ export function ConsolidatedInvoiceModal({
       return;
     }
 
+    const validTrips = selectedTripIds
+      .map((tId) => customerEligibleTrips.find((t) => t.id === tId))
+      .filter((t): t is any => Boolean(t));
+
+    if (validTrips.length === 0) {
+      toast.error("Please select at least 1 eligible trip for this customer");
+      return;
+    }
+
     setSubmitting(true);
     try {
       // Build clean itemized invoice lines
-      const items = selectedTripIds.map((tId) => {
-        const trip = customerEligibleTrips.find((t) => t.id === tId);
+      const items = validTrips.map((trip) => {
         const meta = parseCargoMeta(trip?.cargo_description);
         const cargo = extractCleanCargo(trip?.cargo_description, trip?.purpose || meta?.purpose);
         const vehiclePlate = trip?.machines?.plate_number || trip?.machines?.name || "Fleet Truck";
@@ -268,7 +300,7 @@ export function ConsolidatedInvoiceModal({
         client_name: clientName.trim(),
         client_email: clientEmail.trim() || undefined,
         client_phone: clientPhone.trim() || undefined,
-        trip_ids: selectedTripIds,
+        trip_ids: validTrips.map((t) => t.id),
         currency,
         due_date: dueDate,
         tax_rate_percent: taxRateNum,
@@ -282,7 +314,7 @@ export function ConsolidatedInvoiceModal({
       }
 
       toast.success(
-        `Consolidated Invoice ${res.invoice?.invoice_number || ""} generated successfully with ${selectedTripIds.length} trips!`
+        `Consolidated Invoice ${res.invoice?.invoice_number || ""} generated successfully with ${validTrips.length} trips!`
       );
       onInvoiceCreated();
       onOpenChange(false);

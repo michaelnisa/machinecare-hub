@@ -170,6 +170,17 @@ export default function GpsLiveMap() {
   const geofenceLayersRef = useRef<L.Layer[]>([]);
   const trailPolylineRef = useRef<L.Polyline | null>(null);
   const tileLayerRef = useRef<L.TileLayer | null>(null);
+  const followingVehicleIdRef = useRef<string | null>(null);
+  const selectedVehicleRef = useRef<LiveTrackedVehicle | null>(null);
+  const appliedQuerySelectedRef = useRef(false);
+
+  useEffect(() => {
+    followingVehicleIdRef.current = followingVehicleId;
+  }, [followingVehicleId]);
+
+  useEffect(() => {
+    selectedVehicleRef.current = selectedVehicle;
+  }, [selectedVehicle]);
 
   const loadLiveFleet = async () => {
     if (!orgId) return;
@@ -181,11 +192,24 @@ export default function GpsLiveMap() {
       setVehicles(data);
       setGeofences(zones.filter((z) => z.active));
 
-      if (followingVehicleId) {
-        const updated = data.find((v) => v.vehicleId === followingVehicleId);
+      const params = new URLSearchParams(window.location.search);
+      const querySelected = params.get("selected");
+      if (querySelected && !appliedQuerySelectedRef.current) {
+        const match = data.find((v) => v.vehicleId === querySelected);
+        if (match) {
+          appliedQuerySelectedRef.current = true;
+          setSelectedVehicle(match);
+          return;
+        }
+      }
+
+      const activeFollowId = followingVehicleIdRef.current;
+      const activeSelected = selectedVehicleRef.current;
+      if (activeFollowId) {
+        const updated = data.find((v) => v.vehicleId === activeFollowId);
         if (updated) setSelectedVehicle(updated);
-      } else if (selectedVehicle) {
-        const updated = data.find((v) => v.vehicleId === selectedVehicle.vehicleId);
+      } else if (activeSelected) {
+        const updated = data.find((v) => v.vehicleId === activeSelected.vehicleId);
         if (updated) setSelectedVehicle(updated);
       }
     } catch (err: any) {
@@ -213,8 +237,9 @@ export default function GpsLiveMap() {
         "postgres_changes",
         { event: "*", schema: "public", table: "gps_commands", filter: `organisation_id=eq.${orgId}` },
         () => {
-          if (selectedVehicle) {
-            void getVehicleCommands(orgId, selectedVehicle.vehicleId, 5).then(setSelectedCommands);
+          const currentSelected = selectedVehicleRef.current;
+          if (currentSelected) {
+            void getVehicleCommands(orgId, currentSelected.vehicleId, 5).then(setSelectedCommands);
           }
         }
       )

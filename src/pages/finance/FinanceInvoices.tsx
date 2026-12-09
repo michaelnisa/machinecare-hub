@@ -32,9 +32,13 @@ import {
   getFinanceInvoices,
   createFinanceInvoice,
   updateFinanceInvoicePayment,
+  computeTripBillingEstimate,
+  isTripLinkedToActiveInvoice,
   type FinanceInvoice,
   type InvoiceStatus,
 } from "@/services/financeService";
+import { convertToTzs } from "@/services/crossBorderCorridors";
+import { printDomElementCleanly } from "@/lib/longListPdf";
 import {
   FileText,
   Search,
@@ -192,7 +196,10 @@ export default function FinanceInvoices() {
       setAvailableTrips(trps || []);
 
       try {
-        const saved = localStorage.getItem("fleet_corridor_bank_settings");
+        const scopedKey = organisation?.id ? `fleet_corridor_bank_settings_${organisation.id}` : null;
+        const saved =
+          (scopedKey ? localStorage.getItem(scopedKey) : null) ||
+          localStorage.getItem("fleet_corridor_bank_settings");
         if (saved) setBankSettings(JSON.parse(saved));
       } catch (_e) {
         // ignore malformed bank settings
@@ -222,7 +229,7 @@ export default function FinanceInvoices() {
     return Math.max(invoiceSubtotal + invoiceTaxAmount - Number(discount || 0), 0);
   }, [invoiceSubtotal, invoiceTaxAmount, discount]);
 
-  // Overall KPI
+  // Overall KPI (normalized to TZS across currencies, excluding cancelled invoices)
   const metrics = useMemo(() => {
     let totalInvoiced = 0;
     let totalCollected = 0;
@@ -231,8 +238,9 @@ export default function FinanceInvoices() {
     const now = Date.now();
 
     invoices.forEach((inv) => {
-      const tot = Number(inv.total_amount || 0);
-      const paid = Number(inv.paid_amount || 0);
+      if (inv.status === "cancelled") return;
+      const tot = convertToTzs(Number(inv.total_amount || 0), inv.currency);
+      const paid = convertToTzs(Number(inv.paid_amount || 0), inv.currency);
       const balance = Math.max(tot - paid, 0);
 
       totalInvoiced += tot;
@@ -244,12 +252,26 @@ export default function FinanceInvoices() {
       }
     });
 
-    return { totalInvoiced, totalCollected, totalOutstanding, overdueCount, count: invoices.length };
+    return {
+      totalInvoiced,
+      totalCollected,
+      totalOutstanding,
+      overdueCount,
+      count: invoices.filter((inv) => inv.status !== "cancelled").length,
+    };
   }, [invoices]);
 
   const filteredInvoices = useMemo(() => {
+    const now = Date.now();
     return invoices.filter((inv) => {
-      if (statusFilter !== "all" && inv.status !== statusFilter) return false;
+      if (statusFilter === "overdue") {
+        const bal = Math.max(Number(inv.total_amount || 0) - Number(inv.paid_amount || 0), 0);
+        if (inv.status === "cancelled" || inv.status === "paid" || bal <= 0 || new Date(inv.due_date).getTime() >= now) {
+          return false;
+        }
+      } else if (statusFilter !== "all" && inv.status !== statusFilter) {
+        return false;
+      }
       if (String(search || "").trim()) {
         const q = String(search || "").toLowerCase();
         const matchNum = String(inv?.invoice_number || "").toLowerCase().includes(q);
@@ -283,28 +305,11 @@ export default function FinanceInvoices() {
     return Array.from(set);
   }, [availableTrips]);
 
-  // Trips not yet linked to an invoice
+  // Trips not yet linked to any active (non-cancelled) invoice
   const uninvoicedTrips = useMemo(() => {
-    const invoicedTripSet = new Set<string>();
-    invoices.forEach((inv) => {
-      if (inv.trip_id) invoicedTripSet.add(inv.trip_id);
-      if (inv.notes?.includes("[CONSOLIDATED_TRIPS:")) {
-        try {
-          const match = inv.notes.match(/\[CONSOLIDATED_TRIPS:(.*?)\]/);
-          if (match && match[1]) {
-            const ids = JSON.parse(match[1]);
-            if (Array.isArray(ids)) ids.forEach((id: string) => invoicedTripSet.add(id));
-          }
-        } catch {
-          // ignore malformed consolidated trips metadata
-        }
-      }
-    });
     return availableTrips.filter((t) => {
-      if (invoicedTripSet.has(t.id)) return false;
-      const meta = parseCargoMeta(t.cargo_description);
-      if (meta?.invoice_id || meta?.invoice_number) return false;
-      return true;
+      if (t?.status === "cancelled") return false;
+      return !isTripLinkedToActiveInvoice(t, invoices);
     });
   }, [availableTrips, invoices]);
 
@@ -312,12 +317,7 @@ export default function FinanceInvoices() {
     const count = uninvoicedTrips.length;
     let estimatedValue = 0;
     uninvoicedTrips.forEach((t) => {
-      const meta = parseCargoMeta(t.cargo_description);
-      const rate = Number(meta?.exchange_rate) || 2600;
-      const isUsd = (meta?.billing_currency || meta?.currency || "USD").toUpperCase() === "USD";
-      const rawAmt = Number(meta?.client_billing_amount) || Number(t.cost) * 1.35 || 1500000;
-      const tzsAmt = isUsd ? Math.round(rawAmt * rate) : Math.round(rawAmt);
-      estimatedValue += tzsAmt;
+      estimatedValue += computeTripBillingEstimate(t).amountTzs;
     });
     return { count, estimatedValue };
   }, [uninvoicedTrips]);
@@ -345,10 +345,7 @@ export default function FinanceInvoices() {
 
   const startInvoiceForTrip = (trip: any) => {
     const meta = parseCargoMeta(trip.cargo_description);
-    const rate = Number(meta?.exchange_rate) || 2600;
-    const isUsd = (meta?.billing_currency || meta?.currency || "USD").toUpperCase() === "USD";
-    const rawAmt = Number(meta?.client_billing_amount) || Number(trip.cost) * 1.35 || 1500000;
-    const tzsAmt = isUsd ? Math.round(rawAmt * rate) : Math.round(rawAmt);
+    const tzsAmt = computeTripBillingEstimate(trip).amountTzs;
     const cargo = extractCleanCargo(trip.cargo_description, trip.purpose || meta?.purpose);
     const vehicleRef = trip.machines?.plate_number || trip.machines?.name || "Heavy Fleet Truck";
     const client = (meta?.client || trip.client_name || "").trim() || "Commercial Client";
@@ -430,10 +427,7 @@ export default function FinanceInvoices() {
     const chosen = matchingCustomerTrips.filter((t) => selectedTripIds.includes(t.id));
     const newItems = chosen.map((t) => {
       const meta = parseCargoMeta(t.cargo_description);
-      const rate = Number(meta?.exchange_rate) || 2600;
-      const isUsd = (meta?.billing_currency || meta?.currency || "USD").toUpperCase() === "USD";
-      const rawAmt = Number(meta?.client_billing_amount) || Number(t.cost) * 1.35 || 1500000;
-      const tzsAmt = isUsd ? Math.round(rawAmt * rate) : Math.round(rawAmt);
+      const tzsAmt = computeTripBillingEstimate(t).amountTzs;
       const cargo = extractCleanCargo(t.cargo_description, t.purpose || meta?.purpose);
       const vehicleRef = t.machines?.plate_number || t.machines?.name || "Heavy Fleet Truck";
       const orderRef = meta?.order_no ? ` · DO #${meta.order_no}` : "";
@@ -723,10 +717,7 @@ export default function FinanceInvoices() {
           <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3 max-h-60 overflow-y-auto pr-1">
             {uninvoicedTrips.slice(0, 6).map((trip) => {
               const meta = parseCargoMeta(trip.cargo_description);
-              const rate = Number(meta?.exchange_rate) || 2600;
-              const isUsd = (meta?.billing_currency || meta?.currency || "USD").toUpperCase() === "USD";
-              const rawAmt = Number(meta?.client_billing_amount) || Number(trip.cost) * 1.35 || 1500000;
-              const tzsAmt = isUsd ? Math.round(rawAmt * rate) : Math.round(rawAmt);
+              const tzsAmt = computeTripBillingEstimate(trip).amountTzs;
               const client = meta?.client || trip.client_name || "Commercial Client";
               const plate = trip.machines?.plate_number || trip.machines?.name || "Truck";
               const tripTermsPlan = parsePaymentTerms(meta?.payment_terms, {
@@ -1052,10 +1043,7 @@ export default function FinanceInvoices() {
                   {matchingCustomerTrips.map((t) => {
                     const meta = parseCargoMeta(t.cargo_description);
                     const cargo = extractCleanCargo(t.cargo_description, t.purpose || meta?.purpose);
-                    const rate = Number(meta?.exchange_rate) || 2600;
-                    const isUsd = (meta?.billing_currency || meta?.currency || "USD").toUpperCase() === "USD";
-                    const rawAmt = Number(meta?.client_billing_amount) || Number(t.cost) * 1.35 || 1500000;
-                    const tzsAmt = isUsd ? Math.round(rawAmt * rate) : Math.round(rawAmt);
+                    const tzsAmt = computeTripBillingEstimate(t).amountTzs;
                     const isChecked = selectedTripIds.includes(t.id);
 
                     return (
@@ -1394,6 +1382,7 @@ export default function FinanceInvoices() {
         open={consolidatedModalOpen}
         onOpenChange={setConsolidatedModalOpen}
         availableTrips={availableTrips}
+        existingInvoices={invoices}
         onInvoiceCreated={loadData}
         preselectedClient={consolidatedClient}
         preselectedTripIds={consolidatedTripIds}
@@ -1475,17 +1464,27 @@ export default function FinanceInvoices() {
                             <span>{organisation?.address || "Kurasini Industrial Area, Port Access Corridor · Dar es Salaam, Tanzania"}</span>
                           </div>
                           <div className="flex items-center gap-2.5 text-[10px] text-slate-500 pt-0.5 flex-wrap">
-                            <span>Tel: <strong className="text-slate-700">{organisation?.phone || "+255 784 000 000"}</strong></span>
-                            <span>·</span>
+                            {organisation?.phone && (
+                              <span>Tel: <strong className="text-slate-700">{organisation.phone}</strong></span>
+                            )}
                             {organisation?.email && (
                               <>
+                                {organisation?.phone && <span>·</span>}
                                 <span>Email: <strong className="text-slate-700">{organisation.email}</strong></span>
-                                <span>·</span>
                               </>
                             )}
-                            <span>TIN: <strong className="font-mono text-slate-700">148-920-112</strong></span>
-                            <span>·</span>
-                            <span>VRN: <strong className="font-mono text-slate-700">40-029184-Z</strong></span>
+                            {(organisation as any)?.tin_number && (
+                              <>
+                                <span>·</span>
+                                <span>TIN: <strong className="font-mono text-slate-700">{(organisation as any).tin_number}</strong></span>
+                              </>
+                            )}
+                            {(organisation as any)?.vrn_number && (
+                              <>
+                                <span>·</span>
+                                <span>VRN: <strong className="font-mono text-slate-700">{(organisation as any).vrn_number}</strong></span>
+                              </>
+                            )}
                           </div>
                         </div>
                       </div>
@@ -1706,17 +1705,19 @@ export default function FinanceInvoices() {
                     </span>
                     <p className="text-slate-600">
                       <span className="font-semibold text-slate-900">Beneficiary:</span>{" "}
-                      {bankSettings?.accountName || (isLogistix ? "LOGISTIXWARE LOGISTICS LIMITED" : (organisation?.name || "MachineCare Hub Ltd"))}
+                      {bankSettings?.accountName || organisation?.name || "Company Settlement Account"}
                     </p>
                     <p className="text-slate-600">
                       <span className="font-semibold text-slate-900">Primary Bank:</span>{" "}
-                      {bankSettings?.bankName || (isLogistix ? "CRDB Bank PLC" : "CRDB Bank / Standard Chartered")}
+                      {bankSettings?.bankName || "Not configured — set in Bank & Settlement Settings"}
                     </p>
-                    <p className="text-slate-600">
-                      <span className="font-semibold text-slate-900">Branch:</span>{" "}
-                      {bankSettings?.branch || (isLogistix ? "Dar es Salaam Corporate Branch" : "Corporate Branch")}{" "}
-                      {bankSettings?.swiftCode || isLogistix ? ` · SWIFT: ${bankSettings?.swiftCode || "CORUTZTZ"}` : ""}
-                    </p>
+                    {(bankSettings?.branch || bankSettings?.swiftCode) && (
+                      <p className="text-slate-600">
+                        <span className="font-semibold text-slate-900">Branch:</span>{" "}
+                        {bankSettings?.branch || "—"}
+                        {bankSettings?.swiftCode ? ` · SWIFT: ${bankSettings.swiftCode}` : ""}
+                      </p>
+                    )}
                   </div>
                   <div>
                     <span className="font-bold uppercase tracking-wider text-slate-700 block mb-1">
@@ -1724,16 +1725,22 @@ export default function FinanceInvoices() {
                     </span>
                     <p className="text-slate-600">
                       <span className="font-semibold text-slate-900">TZS Account:</span>{" "}
-                      <span className="font-mono">{bankSettings?.accountNumberTzs || (isLogistix ? "0150244891000" : "0150248839200")}</span>
+                      <span className="font-mono">{bankSettings?.accountNumberTzs || "Not configured"}</span>
                     </p>
                     <p className="text-slate-600">
                       <span className="font-semibold text-slate-900">USD Account:</span>{" "}
-                      <span className="font-mono">{bankSettings?.accountNumberUsd || (isLogistix ? "0250244891000" : "0250248839201")}</span>
+                      <span className="font-mono">{bankSettings?.accountNumberUsd || "Not configured"}</span>
                     </p>
-                    <p className="text-slate-600">
-                      <span className="font-semibold text-slate-900">Merchant / Lipa Namba:</span>{" "}
-                      <span className="font-mono font-bold text-slate-900">{bankSettings?.lipaNumber || "5549021 (LOGISTIXWARE)"}</span>
-                    </p>
+                    {(bankSettings?.mobileMoneyNumber || bankSettings?.lipaNumber) && (
+                      <p className="text-slate-600">
+                        <span className="font-semibold text-slate-900">Merchant / Lipa Namba:</span>{" "}
+                        <span className="font-mono font-bold text-slate-900">
+                          {bankSettings?.mobileMoneyNumber
+                            ? `${bankSettings.mobileMoneyNumber}${bankSettings?.mobileMoneyName ? ` (${bankSettings.mobileMoneyName})` : ""}`
+                            : bankSettings.lipaNumber}
+                        </span>
+                      </p>
+                    )}
                   </div>
                 </div>
 
@@ -1790,7 +1797,10 @@ export default function FinanceInvoices() {
                 </Button>
                 <Button
                   onClick={() => {
-                    window.print();
+                    printDomElementCleanly(document.getElementById("printable-invoice"), {
+                      title: `Invoice ${printInvoice.invoice_number} - ${printInvoice.client_name}`,
+                      orientation: "portrait",
+                    });
                   }}
                   className="gap-1.5 shadow-xs"
                 >
