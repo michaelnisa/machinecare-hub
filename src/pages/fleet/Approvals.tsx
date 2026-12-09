@@ -44,7 +44,22 @@ import {
   Calendar,
   Printer,
   RotateCcw,
+  Coins,
+  Ban,
 } from "lucide-react";
+import { DataPaginationBar, usePagination } from "@/components/ui/data-pagination";
+import { BudgetApprovalReviewDialog } from "@/components/finance/BudgetApprovalReviewDialog";
+import {
+  groupDailyBudgetsForApproval,
+  normalizeBudgetApprovalStatus,
+  type DailyBudgetApprovalBatch,
+} from "@/lib/dailyBudgetUtils";
+import {
+  listOrgBudgetEntriesForApproval,
+  approveBudgetEntriesToPay,
+  canManageBudgetApprovals,
+  type ManagedBudgetEntry,
+} from "@/services/dailyBudgetApprovalService";
 import {
   getFleetApprovalRequests,
   createFleetApprovalRequest,
@@ -203,18 +218,28 @@ const PRIORITY_BADGES: Record<FleetApprovalPriority, { label: string; badge: str
 
 export default function FleetApprovals() {
   const { organisation: authOrg, profile, user } = useAuth();
-  const { isManager, isOwner, isAdmin, canApproveFuel, role } = useUserRole();
+  const { isManager, isOwner, isAdmin, canApproveFuel, role, departmentScope } = useUserRole();
   const { organisation: industryOrg } = useIndustry();
   const organisation = authOrg || industryOrg;
   const isEnterprise = isEnterpriseFleet(organisation);
   const isMultiDepartment = isEnterprise;
   const canReview = isManager || isOwner || isAdmin || role === "engineer" || role === "accountant";
+  const canApproveBudget = canManageBudgetApprovals({
+    isOwner,
+    isManager,
+    isAdmin,
+    role,
+    departmentScope,
+    position: (profile as any)?.position,
+  });
 
   const [searchParams] = useSearchParams();
   const [loading, setLoading] = useState(true);
   const [requests, setRequests] = useState<FleetApprovalRequest[]>([]);
   const [hrRequests, setHrRequests] = useState<HrApprovalItem[]>([]);
   const [fuelRequisitions, setFuelRequisitions] = useState<FuelRequisitionRecord[]>([]);
+  const [budgetEntries, setBudgetEntries] = useState<ManagedBudgetEntry[]>([]);
+  const [selectedBudgetDate, setSelectedBudgetDate] = useState<string | null>(null);
   const [vehicles, setVehicles] = useState<any[]>([]);
   const [activeTab, setActiveTab] = useState<string>(() => searchParams.get("tab") || "all");
   const [searchQuery, setSearchQuery] = useState("");
@@ -314,7 +339,7 @@ export default function FleetApprovals() {
     if (!orgId) return;
     setLoading(true);
     try {
-      const [appData, { data: vData }, fuelReqs] = await Promise.all([
+      const [appData, { data: vData }, fuelReqs, budgetRows] = await Promise.all([
         getFleetApprovalRequests(orgId, isMultiDepartment),
         (supabase as any)
           .from("machines")
@@ -322,10 +347,12 @@ export default function FleetApprovals() {
           .eq("organisation_id", orgId)
           .order("name"),
         isEnterprise ? listFuelRequisitions(orgId).catch(() => []) : Promise.resolve([]),
+        listOrgBudgetEntriesForApproval(orgId).catch(() => []),
       ]);
       setRequests(appData);
       setVehicles(vData ?? []);
       setFuelRequisitions(fuelReqs);
+      setBudgetEntries(budgetRows);
 
       // Load HR Department requests (Leave Applications, Staff Loans & Probation Evaluations)
       const leaveItems: HrApprovalItem[] = getLeaveApplications(orgId).map((app) => ({
@@ -399,38 +426,66 @@ export default function FleetApprovals() {
     if (!orgId) return;
     const onFuelSync = () => void loadData();
     window.addEventListener("mc_fuel_updated", onFuelSync);
+    window.addEventListener("mc_budget_approval_updated", onFuelSync);
     let channel: any = null;
-    if (isEnterprise) {
-      try {
-        channel = supabase
-          .channel(`approvals-fuel-reqs-${orgId}`)
-          .on(
-            "postgres_changes",
-            {
-              event: "*",
-              schema: "public",
-              table: "fuel_requisitions",
-              filter: `organisation_id=eq.${orgId}`,
-            },
-            () => void loadData()
-          )
-          .subscribe();
-      } catch {
-        // non-fatal if realtime unavailable
+    try {
+      const ch = supabase.channel(`approvals-live-${orgId}`);
+      if (isEnterprise) {
+        ch.on(
+          "postgres_changes",
+          {
+            event: "*",
+            schema: "public",
+            table: "fuel_requisitions",
+            filter: `organisation_id=eq.${orgId}`,
+          },
+          () => void loadData()
+        );
       }
+      ch.on(
+        "postgres_changes",
+        {
+          event: "*",
+          schema: "public",
+          table: "finance_daily_budget_entries",
+          filter: `organisation_id=eq.${orgId}`,
+        },
+        () => void loadData()
+      );
+      channel = ch.subscribe();
+    } catch {
+      // non-fatal if realtime unavailable
     }
     return () => {
       window.removeEventListener("mc_fuel_updated", onFuelSync);
+      window.removeEventListener("mc_budget_approval_updated", onFuelSync);
       if (channel) supabase.removeChannel(channel);
     };
   }, [orgId, isEnterprise]);
 
-  // Metric Computations (Fleet + HR + Enterprise Fuel Requisitions)
+  const budgetBatches = useMemo(
+    () => groupDailyBudgetsForApproval(budgetEntries),
+    [budgetEntries]
+  );
+
+  const selectedBudgetBatch = useMemo(
+    () =>
+      selectedBudgetDate
+        ? budgetBatches.find((b) => b.budgetDate === selectedBudgetDate) || null
+        : null,
+    [budgetBatches, selectedBudgetDate]
+  );
+
+  // Metric Computations (Fleet + HR + Enterprise Fuel Requisitions + Daily Budgets)
   const metrics = useMemo(() => {
     const fleetPending = requests.filter((r) => r.status.startsWith("pending")).length;
     const hrPending = hrRequests.filter((h) => h.status === "pending").length;
     const fuelPending = fuelRequisitions.filter((f) => f.status === "pending_approval").length;
-    const pendingReview = fleetPending + hrPending + fuelPending;
+    const budgetPending = budgetEntries.filter(
+      (b) => normalizeBudgetApprovalStatus(b.approval_status) === "pending_approval"
+    ).length;
+    const budgetPendingBatches = budgetBatches.filter((b) => b.summary.pendingCount > 0).length;
+    const pendingReview = fleetPending + hrPending + fuelPending + budgetPendingBatches;
 
     const emergencyCount = requests.filter(
       (r) => r.priority === "emergency" && r.status !== "approved" && r.status !== "disbursed",
@@ -443,7 +498,10 @@ export default function FleetApprovals() {
     const fuelApproved = fuelRequisitions.filter((f) =>
       ["approved", "pending_allocation", "allocated", "closed"].includes(f.status)
     ).length;
-    const approvedCount = fleetApproved + hrApproved + fuelApproved;
+    const budgetApprovedBatches = budgetBatches.filter(
+      (b) => b.summary.approvedCount > 0 && b.summary.pendingCount === 0
+    ).length;
+    const approvedCount = fleetApproved + hrApproved + fuelApproved + budgetApprovedBatches;
 
     const fleetCommitted = requests
       .filter((r) => r.status === "approved" || r.status === "disbursed")
@@ -459,14 +517,77 @@ export default function FleetApprovals() {
           (Number(f.actual_amount_tzs) || convertToTzs(Number(f.actual_amount ?? f.requested_amount ?? 0), f.currency)),
         0
       );
-    const totalCommitted = fleetCommitted + hrLoanCommitted + fuelCommitted;
+    const budgetCommitted = budgetEntries
+      .filter((b) => normalizeBudgetApprovalStatus(b.approval_status) === "approved")
+      .reduce(
+        (sum, b) =>
+          sum + Math.max(0, Number(b.amount_tzs) || 0) + convertToTzs(Math.max(0, Number(b.amount_usd) || 0), "USD"),
+        0
+      );
+    const totalCommitted = fleetCommitted + hrLoanCommitted + fuelCommitted + budgetCommitted;
 
-    return { pendingReview, hrPending, fuelPending, emergencyCount, approvedCount, totalCommitted };
-  }, [requests, hrRequests, fuelRequisitions]);
+    return {
+      pendingReview,
+      hrPending,
+      fuelPending,
+      budgetPending,
+      budgetPendingBatches,
+      emergencyCount,
+      approvedCount,
+      totalCommitted,
+    };
+  }, [requests, hrRequests, fuelRequisitions, budgetEntries, budgetBatches]);
+
+  // Tab Filtering (Daily Budget Batches sent by Accountant)
+  const filteredBudgetBatches = useMemo(() => {
+    if (!["all", "pending", "budget", "approved", "rejected"].includes(activeTab)) {
+      return [];
+    }
+    const q = String(searchQuery || "").trim().toLowerCase();
+    return budgetBatches.filter((b) => {
+      const matchesSearch =
+        !q ||
+        b.budgetDate.toLowerCase().includes(q) ||
+        b.submittedByName.toLowerCase().includes(q) ||
+        b.entries.some(
+          (e) =>
+            e.description.toLowerCase().includes(q) ||
+            (e.expenses_for || "").toLowerCase().includes(q) ||
+            (e.truck_no || "").toLowerCase().includes(q) ||
+            (e.expenses_code || "").toLowerCase().includes(q) ||
+            (e.rejection_reason || "").toLowerCase().includes(q)
+        );
+      if (!matchesSearch) return false;
+      if (activeTab === "all" || activeTab === "budget") return true;
+      if (activeTab === "pending") return b.summary.pendingCount > 0;
+      if (activeTab === "approved") return b.summary.approvedCount > 0;
+      if (activeTab === "rejected") return b.summary.rejectedCount > 0;
+      return true;
+    });
+  }, [budgetBatches, activeTab, searchQuery]);
+
+  const handleQuickApproveBudgetBatch = async (
+    batch: DailyBudgetApprovalBatch<ManagedBudgetEntry>
+  ) => {
+    if (!canApproveBudget) {
+      return toast.error("Only Management (Owner / GM / Manager) can approve budget payments.");
+    }
+    const pendingRows = batch.entries.filter(
+      (e) => normalizeBudgetApprovalStatus(e.approval_status) === "pending_approval"
+    );
+    if (!pendingRows.length) return;
+    try {
+      await approveBudgetEntriesToPay(orgId, pendingRows, fuelActor);
+      toast.success(`Approved ${pendingRows.length} budget item(s) for ${batch.budgetDate} to pay!`);
+      await loadData();
+    } catch (err: any) {
+      toast.error(err?.message || "Failed to approve budget items");
+    }
+  };
 
   // Tab Filtering (Fleet Requisitions)
   const filteredRequests = useMemo(() => {
-    if (activeTab === "hr" || activeTab === "fuel") return [];
+    if (activeTab === "hr" || activeTab === "fuel" || activeTab === "budget") return [];
     const q = String(searchQuery || "").toLowerCase();
     return requests.filter((r) => {
       if (!r) return false;
@@ -580,6 +701,53 @@ export default function FleetApprovals() {
       return h.status === activeTab;
     });
   }, [hrRequests, activeTab, searchQuery]);
+
+  // Unified paginated queue across Budget batches, Fuel requisitions, HR requests, and Fleet requests
+  const unifiedQueue = useMemo(() => {
+    const list: Array<
+      | { kind: "budget"; id: string; data: DailyBudgetApprovalBatch<ManagedBudgetEntry> }
+      | { kind: "fuel"; id: string; data: FuelRequisitionRecord }
+      | { kind: "hr"; id: string; data: HrApprovalItem }
+      | { kind: "fleet"; id: string; data: FleetApprovalRequest }
+    > = [
+      ...filteredBudgetBatches.map((b) => ({ kind: "budget" as const, id: `budget-${b.budgetDate}`, data: b })),
+      ...filteredFuelRequisitions.map((f) => ({ kind: "fuel" as const, id: `fuel-${f.id}`, data: f })),
+      ...filteredHrRequests.map((h) => ({ kind: "hr" as const, id: `hr-${h.id}`, data: h })),
+      ...filteredRequests.map((r) => ({ kind: "fleet" as const, id: `fleet-${r.id}`, data: r })),
+    ];
+    return list;
+  }, [filteredBudgetBatches, filteredFuelRequisitions, filteredHrRequests, filteredRequests]);
+
+  const queuePagination = usePagination(unifiedQueue, 25);
+
+  const visibleBudgetBatches = useMemo(
+    () =>
+      queuePagination.pageItems
+        .filter((i): i is { kind: "budget"; id: string; data: DailyBudgetApprovalBatch<ManagedBudgetEntry> } => i.kind === "budget")
+        .map((i) => i.data),
+    [queuePagination.pageItems]
+  );
+  const visibleFuelRequisitions = useMemo(
+    () =>
+      queuePagination.pageItems
+        .filter((i): i is { kind: "fuel"; id: string; data: FuelRequisitionRecord } => i.kind === "fuel")
+        .map((i) => i.data),
+    [queuePagination.pageItems]
+  );
+  const visibleHrRequests = useMemo(
+    () =>
+      queuePagination.pageItems
+        .filter((i): i is { kind: "hr"; id: string; data: HrApprovalItem } => i.kind === "hr")
+        .map((i) => i.data),
+    [queuePagination.pageItems]
+  );
+  const visibleFleetRequests = useMemo(
+    () =>
+      queuePagination.pageItems
+        .filter((i): i is { kind: "fleet"; id: string; data: FleetApprovalRequest } => i.kind === "fleet")
+        .map((i) => i.data),
+    [queuePagination.pageItems]
+  );
 
   // Handle Management Approve / Reject for HR Requests
   const handleHrReview = async (
@@ -996,6 +1164,7 @@ export default function FleetApprovals() {
           {[
             { id: "all", label: "All Requests" },
             { id: "pending", label: "Pending Review", count: metrics.pendingReview },
+            { id: "budget", label: "Budget Approvals", count: metrics.budgetPending },
             ...(isEnterprise
               ? [{ id: "fuel", label: "Fuel Requisitions", count: metrics.fuelPending }]
               : []),
@@ -1047,16 +1216,14 @@ export default function FleetApprovals() {
         </div>
       </div>
 
-      {filteredRequests.length === 0 &&
-      filteredHrRequests.length === 0 &&
-      filteredFuelRequisitions.length === 0 ? (
+      {unifiedQueue.length === 0 ? (
         <EmptyState
           icon={<FileText className="h-6 w-6" />}
           title="No approval requisitions found"
           description={
             searchQuery || activeTab !== "all"
               ? "No requisitions match your current search or tab filter."
-              : "No requisitions have been submitted yet. Submit a requisition for fuel, spare parts, highway rescue, tyre replacement, trip safari float, or HR requests."
+              : "No requisitions have been submitted yet. Submit a budget payment request, fuel requisition, spare parts, highway rescue, tyre replacement, trip safari float, or HR request."
           }
           action={
             <Button onClick={() => setCreateModalOpen(true)} className="gap-1.5 text-xs">
@@ -1066,8 +1233,165 @@ export default function FleetApprovals() {
         />
       ) : (
         <div className="space-y-3">
+          {/* Daily Budget Payment Approval Batches (Accountant -> Management Selective Pay / Do Not Pay) */}
+          {visibleBudgetBatches.map((batch) => {
+            const hasPending = batch.summary.pendingCount > 0;
+            const previewItems = batch.entries.slice(0, 4);
+            return (
+              <div
+                key={`budget-batch-${batch.budgetDate}`}
+                className={`rounded-xl border bg-card p-4 shadow-sm transition-all hover:border-primary/50 ${
+                  hasPending ? "border-emerald-500/40 bg-emerald-500/[0.02]" : "border-border"
+                }`}
+              >
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono text-xs font-bold text-primary">
+                        BUDGET-{batch.budgetDate}
+                      </span>
+                      <span className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-semibold border bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-300">
+                        <Coins className="h-3 w-3" />
+                        Finance Daily Budget
+                      </span>
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide border ${
+                          hasPending
+                            ? "bg-amber-500/10 text-amber-800 dark:text-amber-300 border-amber-500/30"
+                            : batch.overallStatus === "approved"
+                            ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30"
+                            : batch.overallStatus === "partially_approved"
+                            ? "bg-blue-500/10 text-blue-700 dark:text-blue-300 border-blue-500/30"
+                            : "bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-500/30"
+                        }`}
+                      >
+                        {hasPending
+                          ? `${batch.summary.pendingCount} Pending Decision`
+                          : batch.overallStatus === "partially_approved"
+                          ? "Partially Approved"
+                          : batch.overallStatus === "approved"
+                          ? "All Approved to Pay"
+                          : "All Rejected (Do Not Pay)"}
+                      </span>
+                    </div>
+
+                    <h3 className="text-base font-semibold tracking-tight text-foreground">
+                      Daily Budget Payment Request — {batch.budgetDate} ({batch.entries.length} item{batch.entries.length === 1 ? "" : "s"})
+                    </h3>
+                    <p className="text-xs text-muted-foreground">
+                      Submitted by <strong className="text-foreground">{batch.submittedByName}</strong>
+                      {" · "}
+                      <span className="text-emerald-700 dark:text-emerald-400 font-semibold">
+                        Approved to Pay: {batch.summary.approvedCount} (Tsh {batch.summary.approvedTzs.toLocaleString()}
+                        {batch.summary.approvedUsd > 0 ? ` / $${batch.summary.approvedUsd.toFixed(2)}` : ""})
+                      </span>
+                      {batch.summary.rejectedCount > 0 && (
+                        <span className="text-rose-600 dark:text-rose-400 font-semibold">
+                          {" · "}Do Not Pay: {batch.summary.rejectedCount} (Tsh {batch.summary.rejectedTzs.toLocaleString()})
+                        </span>
+                      )}
+                    </p>
+                  </div>
+
+                  <div className="text-right space-y-0.5">
+                    <div className="text-lg font-bold font-mono text-foreground">
+                      Tsh {batch.totalTzs.toLocaleString()}
+                    </div>
+                    {batch.totalUsd > 0 && (
+                      <div className="text-xs font-mono font-bold text-emerald-700 dark:text-emerald-400">
+                        + USD ${batch.totalUsd.toFixed(2)}
+                      </div>
+                    )}
+                    <p className="text-[11px] text-muted-foreground">
+                      {batch.entries.length} line item(s)
+                    </p>
+                  </div>
+                </div>
+
+                {/* Compact preview of top lines + rejected reasons */}
+                <div className="mt-3 rounded-lg border border-border/70 bg-muted/20 divide-y divide-border/60 text-xs">
+                  {previewItems.map((line) => {
+                    const st = normalizeBudgetApprovalStatus(line.approval_status);
+                    return (
+                      <div key={line.id} className="px-3 py-1.5 flex flex-wrap items-center justify-between gap-2">
+                        <div className="min-w-0 flex-1">
+                          <span className="font-semibold text-foreground">{line.description}</span>
+                          {line.expenses_for && (
+                            <span className="text-muted-foreground"> · {line.expenses_for}</span>
+                          )}
+                          {st === "rejected" && line.rejection_reason && (
+                            <span className="ml-2 inline-flex items-center gap-1 text-[10.5px] font-semibold text-rose-600 dark:text-rose-400">
+                              <Ban className="h-3 w-3" /> Reason: {line.rejection_reason}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0 font-mono text-[11px]">
+                          <span>
+                            {line.amount_tzs > 0 ? `Tsh ${Math.round(line.amount_tzs).toLocaleString()}` : ""}
+                            {line.amount_tzs > 0 && line.amount_usd > 0 ? " + " : ""}
+                            {line.amount_usd > 0 ? `$${line.amount_usd.toFixed(2)}` : ""}
+                          </span>
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[9.5px] font-bold uppercase ${
+                              st === "approved"
+                                ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                                : st === "rejected"
+                                ? "bg-rose-500/15 text-rose-700 dark:text-rose-300"
+                                : "bg-amber-500/15 text-amber-800 dark:text-amber-300"
+                            }`}
+                          >
+                            {st === "approved" ? "Pay" : st === "rejected" ? "Do Not Pay" : "Pending"}
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                  {batch.entries.length > previewItems.length && (
+                    <div className="px-3 py-1.5 text-[11px] text-muted-foreground font-medium">
+                      + {batch.entries.length - previewItems.length} more budget line(s) — click &ldquo;Review &amp; Decide What to Pay&rdquo; to inspect all items with pagination &amp; PDF export.
+                    </div>
+                  )}
+                </div>
+
+                <div className="mt-3 pt-3 border-t border-border flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] text-muted-foreground">
+                    {batch.latestSubmittedAt
+                      ? `Sent ${formatDate(batch.latestSubmittedAt)} · Selective line-by-line payment authorization`
+                      : "Selective line-by-line payment authorization"}
+                  </span>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    {hasPending && canApproveBudget && (
+                      <Button
+                        size="sm"
+                        onClick={() => void handleQuickApproveBudgetBatch(batch)}
+                        className="gap-1 text-xs h-8 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold"
+                      >
+                        <Check className="h-3.5 w-3.5" /> Approve All Pending ({batch.summary.pendingCount})
+                      </Button>
+                    )}
+                    <Button
+                      size="sm"
+                      variant={hasPending ? "default" : "outline"}
+                      onClick={() => setSelectedBudgetDate(batch.budgetDate)}
+                      className="gap-1.5 text-xs h-8 font-semibold"
+                    >
+                      <Eye className="h-3.5 w-3.5" />
+                      {canApproveBudget ? "Review & Decide What to Pay" : "View Budget Decisions"}
+                    </Button>
+                    <Button variant="ghost" size="sm" asChild className="gap-1 text-xs h-8">
+                      <Link to="/finance/budgeting">
+                        <ArrowRight className="h-3.5 w-3.5" /> Budget Ledger
+                      </Link>
+                    </Button>
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+
           {/* Enterprise Fuel Requisition Approval Requests (Unified Executive Approval Card + Chain Stepper) */}
-          {filteredFuelRequisitions.map((freq) => {
+          {visibleFuelRequisitions.map((freq) => {
             const isPending = freq.status === "pending_approval";
             const isApprovedLike = ["approved", "pending_allocation", "allocated", "closed"].includes(freq.status);
             const isRejectedOrReturned = freq.status === "rejected" || freq.status === "returned";
@@ -1298,7 +1622,7 @@ export default function FleetApprovals() {
           })}
 
           {/* HR & Staff Approval Requests (Leave, Staff Loans, Probation Confirmations) */}
-          {filteredHrRequests.map((hrItem) => {
+          {visibleHrRequests.map((hrItem) => {
             const isPending = hrItem.status === "pending";
             const isApproved = hrItem.status === "approved";
             const kindLabel =
@@ -1415,7 +1739,7 @@ export default function FleetApprovals() {
             );
           })}
 
-          {filteredRequests.map((req) => {
+          {visibleFleetRequests.map((req) => {
             const typeConf = TYPE_CONFIG[req.request_type] || TYPE_CONFIG.spare_parts;
             const priorityConf = PRIORITY_BADGES[req.priority] || PRIORITY_BADGES.standard;
             const TypeIcon = typeConf.icon;
@@ -1577,6 +1901,18 @@ export default function FleetApprovals() {
               </div>
             );
           })}
+
+          <DataPaginationBar
+            page={queuePagination.page}
+            totalPages={queuePagination.totalPages}
+            pageSize={queuePagination.pageSize}
+            totalItems={queuePagination.totalItems}
+            startIndex={queuePagination.startIndex}
+            endIndex={queuePagination.endIndex}
+            onPageChange={queuePagination.setPage}
+            onPageSizeChange={queuePagination.setPageSize}
+            itemLabel="approval items"
+          />
         </div>
       )}
 
@@ -2624,6 +2960,18 @@ export default function FleetApprovals() {
           setFuelPdfTarget(updated);
           await loadData();
         }}
+      />
+
+      {/* Management Budget Line-by-Line Payment Review Modal */}
+      <BudgetApprovalReviewDialog
+        open={!!selectedBudgetBatch}
+        onOpenChange={(v) => !v && setSelectedBudgetDate(null)}
+        batch={selectedBudgetBatch}
+        orgId={orgId}
+        organisationName={organisation?.name || "MachineCare Fleet Operations"}
+        canApprove={canApproveBudget}
+        actor={fuelActor}
+        onUpdated={loadData}
       />
     </div>
   );

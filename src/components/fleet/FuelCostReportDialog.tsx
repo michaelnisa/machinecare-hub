@@ -1,8 +1,9 @@
-import { useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { DataPaginationBar, usePagination } from "@/components/ui/data-pagination";
 import {
   FileDown,
   Printer,
@@ -14,8 +15,6 @@ import {
   Loader2,
 } from "lucide-react";
 import { toast } from "sonner";
-import jsPDF from "jspdf";
-import html2canvas from "html2canvas";
 import { formatDate, formatMoney, formatNumber } from "@/lib/format";
 import { DEFAULT_FUEL_STATIONS } from "@/services/customerService";
 import {
@@ -24,6 +23,11 @@ import {
   type FuelMachineLike,
   type FuelReportPeriod,
 } from "@/lib/fuelReportUtils";
+import {
+  exportStructuredLongListPdf,
+  printStructuredLongListHtml,
+  type StructuredLongListPdfOptions,
+} from "@/lib/longListPdf";
 
 interface FuelCostReportDialogProps {
   open: boolean;
@@ -59,8 +63,6 @@ export function FuelCostReportDialog({
   const [machineFilter, setMachineFilter] = useState<string>("all");
   const [stationFilter, setStationFilter] = useState<string>(defaultStation);
   const [exportingPdf, setExportingPdf] = useState(false);
-
-  const sheetRef = useRef<HTMLDivElement>(null);
 
   const availableYears = useMemo(() => {
     const years = new Set<string>([
@@ -147,50 +149,106 @@ export function FuelCostReportDialog({
     }
   };
 
+  const txPagination = usePagination(report.transactions, 50);
+
+  const buildFuelReportPdfSpec = (): StructuredLongListPdfOptions => ({
+    fileName: `Fuel_Report_${companyFileSlug}_${report.range.fileSlug}.pdf`,
+    orientation: "landscape",
+    organisationName,
+    title: `FUEL CONSUMPTION & COST REGISTER — ${report.range.label}`,
+    subtitle: `${stationFilter === "all" ? "All Fuel Stations" : `Station: ${stationFilter}`} · ${report.refillCount} fuel refill transaction(s) with repeating headers across pages.`,
+    metaLines: [
+      { label: "Period", value: report.range.label },
+      { label: "Station Filter", value: stationFilter === "all" ? "All Stations" : stationFilter },
+      { label: "Refills", value: String(report.refillCount) },
+    ],
+    kpis: [
+      {
+        label: "Total Fuel Volume",
+        value: `${formatNumber(report.totalLitres)} L`,
+        sublabel: `${report.refillCount} fill-ups`,
+        tone: "blue",
+      },
+      {
+        label: "Total Cost (TZS)",
+        value: formatMoney(report.totalCostTzs),
+        sublabel: `USD Equiv: $${report.totalCostUsdEquiv.toLocaleString()}`,
+        tone: "amber",
+      },
+      {
+        label: "Average Price / Litre",
+        value: formatMoney(report.avgCostPerLitre),
+        sublabel: `${report.byStation.length} station(s)`,
+        tone: "emerald",
+      },
+      {
+        label: "Active Fleet Covered",
+        value: `${report.byVehicle.length} truck(s)`,
+        sublabel: report.byStation[0] ? `Top: ${report.byStation[0].station}` : "—",
+        tone: "default",
+      },
+    ],
+    columns: [
+      { key: "idx", label: "#", weight: 0.45, align: "center" },
+      { key: "date", label: "Date", weight: 1.0 },
+      { key: "vehicle", label: "Vehicle", weight: 1.5, bold: true },
+      { key: "station", label: "Fuel Station", weight: 1.35 },
+      { key: "odometer", label: "Odometer (km)", weight: 1.05, align: "right" },
+      { key: "litres", label: "Litres (L)", weight: 0.95, align: "right", bold: true },
+      { key: "native", label: "Original Cost", weight: 1.15, align: "right" },
+      { key: "cost_tzs", label: "Cost (TZS)", weight: 1.25, align: "right", bold: true },
+      { key: "notes", label: "Order / Receipt / Trip Notes", weight: 2.3 },
+    ],
+    rows: report.transactions.map((tx, idx) => ({
+      cells: {
+        idx: idx + 1,
+        date: formatDate(tx.recorded_at),
+        vehicle: tx.vehicleLabel,
+        station: tx.station,
+        odometer: tx.odometer != null ? `${formatNumber(tx.odometer)} km` : "-",
+        litres: `${formatNumber(tx.litres)} L`,
+        native: `${tx.nativeCost.toLocaleString()} ${tx.currency}`,
+        cost_tzs: formatMoney(tx.costTzs),
+        notes: tx.notes || "-",
+      },
+    })),
+    totalsRow: {
+      vehicle: `GRAND TOTAL (${report.refillCount} refills)`,
+      litres: `${formatNumber(report.totalLitres)} L`,
+      cost_tzs: formatMoney(report.totalCostTzs),
+      notes: `Approx. $${report.totalCostUsdEquiv.toLocaleString()} USD`,
+    },
+    signatures: [
+      "Prepared By (Fleet Ops)",
+      "Reviewed By (Finance)",
+      "Approved By (General Manager)",
+    ],
+    footerNote: `${organisationName} · Fuel Cost Report (${report.range.label})`,
+  });
+
   const handleDownloadPdf = async () => {
-    if (!sheetRef.current) return;
+    if (report.transactions.length === 0) {
+      toast.info("No fuel records in this period to download as PDF.");
+      return;
+    }
     setExportingPdf(true);
     try {
-      const element = sheetRef.current;
-      const canvas = await html2canvas(element, {
-        scale: 2,
-        useCORS: true,
-        backgroundColor: "#ffffff",
-        logging: false,
-      });
-
-      const pdf = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
-      const pageWidth = pdf.internal.pageSize.getWidth();
-      const pageHeight = pdf.internal.pageSize.getHeight();
-      const margin = 8;
-      const usableWidth = pageWidth - margin * 2;
-      const usableHeight = pageHeight - margin * 2;
-
-      const imgData = canvas.toDataURL("image/png");
-      const imgHeight = (canvas.height * usableWidth) / canvas.width;
-
-      let heightLeft = imgHeight;
-      let position = margin;
-
-      pdf.addImage(imgData, "PNG", margin, position, usableWidth, imgHeight);
-      heightLeft -= usableHeight;
-
-      while (heightLeft > 1) {
-        position = margin - (imgHeight - heightLeft);
-        pdf.addPage();
-        pdf.addImage(imgData, "PNG", margin, position, usableWidth, imgHeight);
-        heightLeft -= usableHeight;
-      }
-
-      const fileName = `Fuel_Report_${companyFileSlug}_${report.range.fileSlug}.pdf`;
-      pdf.save(fileName);
-      toast.success(`Downloaded ${fileName}`);
+      const { fileName, pageCount } = exportStructuredLongListPdf(buildFuelReportPdfSpec());
+      toast.success(`Downloaded ${fileName} (${pageCount} page${pageCount === 1 ? "" : "s"})`);
     } catch (err: any) {
       console.error("Fuel PDF export error:", err);
-      toast.error("Failed to generate PDF report. Please try Print to PDF.");
+      toast.error("Failed to generate PDF report. Please try Print.");
     } finally {
       setExportingPdf(false);
     }
+  };
+
+  const handlePrint = () => {
+    if (report.transactions.length === 0) {
+      toast.info("No fuel records in this period to print.");
+      return;
+    }
+    printStructuredLongListHtml(buildFuelReportPdfSpec());
   };
 
   const handleExportCsv = () => {
@@ -233,27 +291,6 @@ export function FuelCostReportDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-h-[94vh] overflow-y-auto sm:max-w-5xl p-4 sm:p-6">
-        <style>{`
-          @media print {
-            body * { visibility: hidden !important; }
-            #fuel-cost-report-sheet, #fuel-cost-report-sheet * { visibility: visible !important; }
-            #fuel-cost-report-sheet {
-              position: fixed !important;
-              left: 0 !important;
-              top: 0 !important;
-              width: 100vw !important;
-              max-width: 100% !important;
-              padding: 8mm !important;
-              background: #ffffff !important;
-              color: #0f172a !important;
-              border: none !important;
-              box-shadow: none !important;
-              z-index: 9999999 !important;
-            }
-            @page { size: A4 portrait; margin: 8mm; }
-          }
-        `}</style>
-
         <DialogHeader className="print:hidden">
           <div className="flex flex-wrap items-center justify-between gap-2 pr-6">
             <div>
@@ -269,7 +306,7 @@ export function FuelCostReportDialog({
               <Button variant="outline" size="sm" onClick={handleExportCsv} className="gap-1.5 text-xs">
                 <FileSpreadsheet className="h-3.5 w-3.5" /> CSV
               </Button>
-              <Button variant="outline" size="sm" onClick={() => window.print()} className="gap-1.5 text-xs">
+              <Button variant="outline" size="sm" onClick={handlePrint} className="gap-1.5 text-xs">
                 <Printer className="h-3.5 w-3.5" /> Print
               </Button>
               <Button
@@ -472,7 +509,6 @@ export function FuelCostReportDialog({
         {/* Printable / PDF A4 Report Sheet */}
         <div
           id="fuel-cost-report-sheet"
-          ref={sheetRef}
           className="rounded-xl border border-slate-200 bg-white text-slate-900 p-6 space-y-5 shadow-xs"
         >
           {/* Formal Header */}
@@ -625,7 +661,7 @@ export function FuelCostReportDialog({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200">
-                    {report.transactions.map((tx) => (
+                    {txPagination.pageItems.map((tx) => (
                       <tr key={tx.id}>
                         <td className="p-2 font-mono whitespace-nowrap">{formatDate(tx.recorded_at)}</td>
                         <td className="p-2 font-semibold text-slate-900">{tx.vehicleLabel}</td>
@@ -659,6 +695,19 @@ export function FuelCostReportDialog({
                     </tr>
                   </tfoot>
                 </table>
+                <DataPaginationBar
+                  compact
+                  className="mt-2 bg-slate-50 border-slate-200 text-slate-700"
+                  page={txPagination.page}
+                  totalPages={txPagination.totalPages}
+                  pageSize={txPagination.pageSize}
+                  totalItems={txPagination.totalItems}
+                  startIndex={txPagination.startIndex}
+                  endIndex={txPagination.endIndex}
+                  onPageChange={txPagination.setPage}
+                  onPageSizeChange={txPagination.setPageSize}
+                  itemLabel="fuel refills"
+                />
               </div>
             </>
           )}

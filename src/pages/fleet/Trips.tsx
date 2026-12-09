@@ -49,7 +49,15 @@ import {
   TrendingUp,
   X,
   CreditCard,
+  FileDown,
 } from "lucide-react";
+import { DataPaginationBar, usePagination } from "@/components/ui/data-pagination";
+import {
+  exportStructuredLongListPdf,
+  printStructuredLongListHtml,
+  printDomElementCleanly,
+  type StructuredLongListPdfOptions,
+} from "@/lib/longListPdf";
 import { TripExpensesListDialog } from "@/components/TripExpensesListDialog";
 import { CorridorExpenseCatalogDialog } from "@/components/CorridorExpenseCatalogDialog";
 import { TripReceiptDialog } from "@/components/TripReceiptDialog";
@@ -545,6 +553,102 @@ export default function Trips() {
     return m.plate_number ? `${m.name} (${m.plate_number})` : m.name;
   };
 
+  const tripsPagination = usePagination(filtered, 25);
+
+  const buildTripsPdfSpec = (): StructuredLongListPdfOptions => {
+    let totalCost = 0;
+    let totalRev = 0;
+    const rows = filtered.map((t, idx) => {
+      const m = machineMap.get(t.machine_id);
+      const d = t.driver_id ? driverMap.get(t.driver_id) : null;
+      const rt = calculateRoundtripDisplay(t);
+      const fuelCost = Number(t.cost) || 0;
+      const expCost = expenseSummaries.get(t.id)?.total || 0;
+      const grandTotal = fuelCost + expCost;
+      const rate = Number(t.exchange_rate) || DEFAULT_USD_TO_TZS_RATE;
+      const revTzs = t.client_billing_amount
+        ? (t.billing_currency || t.currency || "").toUpperCase() === "USD"
+          ? Math.round(t.client_billing_amount * rate)
+          : Number(t.client_billing_amount)
+        : 0;
+      totalCost += grandTotal;
+      totalRev += revTzs;
+      const trailerLabel = t.trailer_number || (m?.has_trailer ? m.trailer_plate : null);
+      return {
+        cells: {
+          idx: idx + 1,
+          date: t.start_at ? formatDate(t.start_at) : "-",
+          truck: `${vehicleLabel(t.machine_id)}${trailerLabel ? ` / Trl: ${trailerLabel}` : ""}`,
+          driver: d ? d.full_name : "Unassigned",
+          client: `${t.client_name || "Internal"}${t.client_order_no ? ` (${t.client_order_no})` : ""}`,
+          route: `${t.origin || "Origin"} -> ${t.destination || "Destination"}`,
+          turnaround: rt.label,
+          revenue: revTzs > 0 ? formatMoney(revTzs) : "-",
+          cost: grandTotal > 0 ? formatMoney(grandTotal) : "-",
+          status: String(t.status || "planned").replace(/_/g, " ").toUpperCase(),
+        },
+      };
+    });
+
+    const todaySlug = new Date().toISOString().slice(0, 10);
+    return {
+      fileName: `Fleet_Trips_Register_${tab}_${todaySlug}.pdf`,
+      orientation: "landscape",
+      organisationName: organisation?.name || "MachineCare Fleet Operations",
+      title: `FLEET TRIPS & DISPATCH REGISTER (${TAB_LABELS[tab].toUpperCase()})`,
+      subtitle: search.trim()
+        ? `Filtered by "${search.trim()}" · ${filtered.length} trip(s) exported cleanly across pages.`
+        : `Complete register of ${filtered.length} fleet trip(s) with repeating headers across pages.`,
+      metaLines: [
+        { label: "Filter", value: TAB_LABELS[tab] },
+        { label: "Total Trips", value: String(filtered.length) },
+        { label: "Export Date", value: todaySlug },
+      ],
+      kpis: [
+        { label: "Trips in Register", value: String(filtered.length), sublabel: `${tripMetrics.completedCount} completed`, tone: "blue" },
+        { label: "Active In Transit", value: String(tripMetrics.activeCount), sublabel: `${tripMetrics.plannedCount} planned`, tone: "amber" },
+        { label: "Contracted Freight", value: formatMoney(totalRev), sublabel: "Filtered trips revenue", tone: "emerald" },
+        { label: "Total Fuel & Road Costs", value: formatMoney(totalCost), sublabel: "Fuel + road expenses", tone: "default" },
+      ],
+      columns: [
+        { key: "idx", label: "#", weight: 0.45, align: "center" },
+        { key: "date", label: "Start Date", weight: 0.95 },
+        { key: "truck", label: "Truck & Trailer", weight: 1.65, bold: true },
+        { key: "driver", label: "Driver", weight: 1.25 },
+        { key: "client", label: "Client & Order", weight: 1.6 },
+        { key: "route", label: "Route", weight: 1.85 },
+        { key: "turnaround", label: "Turnaround", weight: 0.9 },
+        { key: "revenue", label: "Freight Rev", weight: 1.15, align: "right" },
+        { key: "cost", label: "Trip Cost", weight: 1.15, align: "right", bold: true },
+        { key: "status", label: "Status", weight: 0.95, align: "center" },
+      ],
+      rows,
+      totalsRow: {
+        truck: `TOTALS (${filtered.length} trips)`,
+        revenue: formatMoney(totalRev),
+        cost: formatMoney(totalCost),
+      },
+      footerNote: `${organisation?.name || "MachineCare Hub"} · Fleet Trips Register`,
+    };
+  };
+
+  const handleExportTripsPdf = () => {
+    if (filtered.length === 0) {
+      toast.info("No trips to export to PDF.");
+      return;
+    }
+    const { fileName, pageCount } = exportStructuredLongListPdf(buildTripsPdfSpec());
+    toast.success(`Downloaded ${fileName} (${filtered.length} trips across ${pageCount} page${pageCount === 1 ? "" : "s"})`);
+  };
+
+  const handlePrintTrips = () => {
+    if (filtered.length === 0) {
+      toast.info("No trips to print.");
+      return;
+    }
+    printStructuredLongListHtml(buildTripsPdfSpec());
+  };
+
   const startTrip = async (trip: Trip) => {
     const m = machineMap.get(trip.machine_id);
     const { error } = await supabase
@@ -601,6 +705,26 @@ export default function Trips() {
           <p className="text-sm text-muted-foreground">{i18n.fleet.tripsSub}</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={handlePrintTrips}
+            disabled={filtered.length === 0}
+            className="gap-1.5 text-xs"
+            title="Print multi-page Trips Register"
+          >
+            <Printer className="h-3.5 w-3.5" /> Print Trips
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={handleExportTripsPdf}
+            disabled={filtered.length === 0}
+            className="gap-1.5 text-xs border-primary/40 text-primary hover:bg-primary/5 font-semibold"
+            title="Download full filtered Trips list as multi-page PDF"
+          >
+            <FileDown className="h-3.5 w-3.5" /> Export Trips PDF
+          </Button>
           <Button
             variant="outline"
             onClick={() => setCatalogOpen(true)}
@@ -798,7 +922,7 @@ export default function Trips() {
         />
       ) : viewMode === "cards" ? (
         <div className="space-y-3.5">
-          {filtered.map((t) => {
+          {tripsPagination.pageItems.map((t) => {
             const m = machineMap.get(t.machine_id);
             const d = t.driver_id ? driverMap.get(t.driver_id) : null;
             const rt = calculateRoundtripDisplay(t);
@@ -1131,12 +1255,24 @@ export default function Trips() {
               </div>
             );
           })}
+          <DataPaginationBar
+            page={tripsPagination.page}
+            totalPages={tripsPagination.totalPages}
+            pageSize={tripsPagination.pageSize}
+            totalItems={tripsPagination.totalItems}
+            startIndex={tripsPagination.startIndex}
+            endIndex={tripsPagination.endIndex}
+            onPageChange={tripsPagination.setPage}
+            onPageSizeChange={tripsPagination.setPageSize}
+            itemLabel="trips"
+          />
         </div>
       ) : (
+        <div className="space-y-3">
         <div className="overflow-hidden rounded-xl border border-border bg-card shadow-2xs">
-          <div className="overflow-x-auto">
+          <div className="overflow-auto max-h-[70vh]">
             <table className="w-full min-w-[1380px] text-sm">
-              <thead className="text-left text-xs uppercase tracking-wide text-muted-foreground bg-muted/30">
+              <thead className="sticky top-0 z-10 text-left text-xs uppercase tracking-wide text-muted-foreground bg-muted shadow-2xs">
                 <tr>
                   <th className="px-4 py-3 font-medium">Vehicle &amp; Trailer</th>
                   <th className="px-4 py-3 font-medium">Driver / Seal &amp; Container</th>
@@ -1150,7 +1286,7 @@ export default function Trips() {
                 </tr>
               </thead>
               <tbody>
-                {filtered.map((t) => {
+                {tripsPagination.pageItems.map((t) => {
                   const m = machineMap.get(t.machine_id);
                   const d = t.driver_id ? driverMap.get(t.driver_id) : null;
                   const rt = calculateRoundtripDisplay(t);
@@ -1398,6 +1534,18 @@ export default function Trips() {
               </tbody>
             </table>
           </div>
+        </div>
+        <DataPaginationBar
+          page={tripsPagination.page}
+          totalPages={tripsPagination.totalPages}
+          pageSize={tripsPagination.pageSize}
+          totalItems={tripsPagination.totalItems}
+          startIndex={tripsPagination.startIndex}
+          endIndex={tripsPagination.endIndex}
+          onPageChange={tripsPagination.setPage}
+          onPageSizeChange={tripsPagination.setPageSize}
+          itemLabel="trips"
+        />
         </div>
       )}
 
@@ -4559,37 +4707,6 @@ export function SafariFloatSurrenderDialog({
       {printVoucherOpen && (
         <Dialog open={printVoucherOpen} onOpenChange={setPrintVoucherOpen}>
           <DialogContent className="sm:max-w-3xl max-h-[92vh] overflow-y-auto p-4 sm:p-6">
-            <style>{`
-              @media print {
-                body * {
-                  visibility: hidden !important;
-                }
-                #printable-safari-voucher,
-                #printable-safari-voucher * {
-                  visibility: visible !important;
-                }
-                #printable-safari-voucher {
-                  position: fixed !important;
-                  left: 0 !important;
-                  top: 0 !important;
-                  width: 100vw !important;
-                  max-width: 100% !important;
-                  height: auto !important;
-                  margin: 0 !important;
-                  padding: 10mm 14mm !important;
-                  box-shadow: none !important;
-                  border: none !important;
-                  background: white !important;
-                  color: #0f172a !important;
-                  z-index: 9999999 !important;
-                }
-                @page {
-                  size: A4 portrait;
-                  margin: 8mm;
-                }
-              }
-            `}</style>
-            
             <div id="printable-safari-voucher" className="space-y-5 bg-white text-slate-900 p-2">
               {/* Header */}
               <div className="border-b-2 border-slate-900 pb-3 flex justify-between items-start">
@@ -4746,7 +4863,15 @@ export function SafariFloatSurrenderDialog({
               <Button variant="outline" onClick={() => setPrintVoucherOpen(false)}>
                 Close
               </Button>
-              <Button onClick={() => window.print()} className="gap-1.5 shadow-xs">
+              <Button
+                onClick={() =>
+                  printDomElementCleanly(document.getElementById("printable-safari-voucher"), {
+                    title: `Safari_Float_Voucher_${trip.id?.slice(0, 8) || "FLOAT"}`,
+                    orientation: "portrait",
+                  })
+                }
+                className="gap-1.5 shadow-xs"
+              >
                 <Printer className="h-4 w-4" /> Print / Save Voucher PDF
               </Button>
             </DialogFooter>

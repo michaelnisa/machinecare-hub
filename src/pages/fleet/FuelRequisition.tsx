@@ -30,6 +30,7 @@ import { SearchableVehicleSelect } from "@/components/fleet/SearchableVehicleSel
 import { SearchableDriverSelect } from "@/components/fleet/SearchableDriverSelect";
 import { FuelStationSelect } from "@/components/fleet/FuelStationSelect";
 import { FuelOrderPdfDialog } from "@/components/fleet/FuelOrderPdfDialog";
+import { DataPaginationBar, usePagination } from "@/components/ui/data-pagination";
 import { FuelCostReportDialog } from "@/components/fleet/FuelCostReportDialog";
 import { getOrganisationFuelLedger } from "@/services/financeService";
 import {
@@ -485,6 +486,8 @@ export default function FuelRequisition() {
       return matchesSearch(r);
     });
   }, [requisitions, statusFilter, search]);
+
+  const reqPagination = usePagination(filteredRequisitions, 25);
 
   // Dedicated queues for each focused sidebar page (zero repeated chrome across views)
   const approvalPendingQueue = useMemo(
@@ -1325,10 +1328,11 @@ export default function FuelRequisition() {
                 }
               />
             ) : (
+              <div className="space-y-3">
               <div className="overflow-hidden rounded-xl border border-border bg-card shadow-sm">
-                <div className="overflow-x-auto">
+                <div className="overflow-auto max-h-[68vh]">
                   <table className="w-full text-left text-xs">
-                    <thead className="border-b border-border bg-muted/40 text-[11px] uppercase tracking-wider text-muted-foreground">
+                    <thead className="sticky top-0 z-10 border-b border-border bg-muted text-[11px] uppercase tracking-wider text-muted-foreground shadow-2xs">
                       <tr>
                         <th className="py-3 px-4 font-semibold">Order / Tx ID</th>
                         <th className="py-3 px-4 font-semibold">Truck &amp; Driver</th>
@@ -1340,7 +1344,7 @@ export default function FuelRequisition() {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-border">
-                      {filteredRequisitions.map((r) => {
+                      {reqPagination.pageItems.map((r) => {
                         const linkedTrip = r.allocated_trip_id
                           ? tripById.get(r.allocated_trip_id)
                           : r.requested_trip_id
@@ -1556,6 +1560,18 @@ export default function FuelRequisition() {
                     </tbody>
                   </table>
                 </div>
+              </div>
+              <DataPaginationBar
+                page={reqPagination.page}
+                totalPages={reqPagination.totalPages}
+                pageSize={reqPagination.pageSize}
+                totalItems={reqPagination.totalItems}
+                startIndex={reqPagination.startIndex}
+                endIndex={reqPagination.endIndex}
+                onPageChange={reqPagination.setPage}
+                onPageSizeChange={reqPagination.setPageSize}
+                itemLabel="fuel requisitions"
+              />
               </div>
             )}
           </div>

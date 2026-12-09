@@ -100,6 +100,21 @@ export function computeDailyBudgetSettlement(input: {
 
 export type DailyBudgetReportPeriod = "weekly" | "monthly" | "yearly";
 
+export type DailyBudgetApprovalStatus =
+  | "draft"
+  | "pending_approval"
+  | "approved"
+  | "rejected";
+
+export const BUDGET_REJECTION_REASON_PRESETS = [
+  "Over budget / amount exceeds approved rate",
+  "Missing supporting receipt or quotation",
+  "Duplicate expense already paid",
+  "Not authorized for this truck / trip",
+  "Defer payment to next week's budget",
+  "Needs revised quotation before payment",
+] as const;
+
 export interface DailyBudgetEntryLike {
   id: string;
   budget_date: string;
@@ -116,6 +131,212 @@ export interface DailyBudgetEntryLike {
   paid_usd?: number | null;
   balance_usd?: number | null;
   received_by?: string | null;
+  approval_status?: DailyBudgetApprovalStatus | string | null;
+  submitted_for_approval_at?: string | null;
+  submitted_by?: string | null;
+  submitted_by_name?: string | null;
+  reviewed_at?: string | null;
+  reviewed_by?: string | null;
+  reviewed_by_name?: string | null;
+  rejection_reason?: string | null;
+}
+
+export function normalizeBudgetApprovalStatus(
+  status?: string | null
+): DailyBudgetApprovalStatus {
+  const s = String(status || "").trim().toLowerCase();
+  if (s === "pending_approval" || s === "pending") return "pending_approval";
+  if (s === "approved" || s === "accepted") return "approved";
+  if (s === "rejected" || s === "do_not_pay" || s === "declined") return "rejected";
+  return "draft";
+}
+
+export function getBudgetApprovalLabel(status?: string | null): string {
+  switch (normalizeBudgetApprovalStatus(status)) {
+    case "pending_approval":
+      return "Pending Mgmt Approval";
+    case "approved":
+      return "Approved to Pay";
+    case "rejected":
+      return "Rejected (Do Not Pay)";
+    default:
+      return "Draft";
+  }
+}
+
+export function validateBudgetRejectionReason(reason?: string | null): string {
+  const cleaned = String(reason || "").replace(/\s+/g, " ").trim();
+  if (cleaned.length < 3) {
+    throw new Error("Please enter a clear reason why this budget item should not be paid.");
+  }
+  return cleaned;
+}
+
+/**
+ * Payment safeguard: items explicitly rejected by Management ("Do Not Pay")
+ * cannot be marked as paid until revised and resubmitted/approved.
+ */
+export function canPayBudgetEntry(
+  entry?: Pick<DailyBudgetEntryLike, "approval_status"> | null
+): boolean {
+  if (!entry) return false;
+  return normalizeBudgetApprovalStatus(entry.approval_status) !== "rejected";
+}
+
+export interface BudgetApprovalSummary {
+  totalCount: number;
+  draftCount: number;
+  pendingCount: number;
+  approvedCount: number;
+  rejectedCount: number;
+  draftTzs: number;
+  draftUsd: number;
+  pendingTzs: number;
+  pendingUsd: number;
+  approvedTzs: number;
+  approvedUsd: number;
+  rejectedTzs: number;
+  rejectedUsd: number;
+}
+
+export function computeBudgetApprovalSummary(
+  entries: readonly DailyBudgetEntryLike[]
+): BudgetApprovalSummary {
+  const acc: BudgetApprovalSummary = {
+    totalCount: 0,
+    draftCount: 0,
+    pendingCount: 0,
+    approvedCount: 0,
+    rejectedCount: 0,
+    draftTzs: 0,
+    draftUsd: 0,
+    pendingTzs: 0,
+    pendingUsd: 0,
+    approvedTzs: 0,
+    approvedUsd: 0,
+    rejectedTzs: 0,
+    rejectedUsd: 0,
+  };
+
+  for (const e of entries) {
+    if (!e) continue;
+    acc.totalCount += 1;
+    const tzs = Math.max(0, Number(e.amount_tzs) || 0);
+    const usd = Math.max(0, Number(e.amount_usd) || 0);
+    const st = normalizeBudgetApprovalStatus(e.approval_status);
+    if (st === "pending_approval") {
+      acc.pendingCount += 1;
+      acc.pendingTzs += tzs;
+      acc.pendingUsd += usd;
+    } else if (st === "approved") {
+      acc.approvedCount += 1;
+      acc.approvedTzs += tzs;
+      acc.approvedUsd += usd;
+    } else if (st === "rejected") {
+      acc.rejectedCount += 1;
+      acc.rejectedTzs += tzs;
+      acc.rejectedUsd += usd;
+    } else {
+      acc.draftCount += 1;
+      acc.draftTzs += tzs;
+      acc.draftUsd += usd;
+    }
+  }
+
+  acc.draftTzs = Math.round(acc.draftTzs);
+  acc.pendingTzs = Math.round(acc.pendingTzs);
+  acc.approvedTzs = Math.round(acc.approvedTzs);
+  acc.rejectedTzs = Math.round(acc.rejectedTzs);
+  acc.draftUsd = Number(acc.draftUsd.toFixed(2));
+  acc.pendingUsd = Number(acc.pendingUsd.toFixed(2));
+  acc.approvedUsd = Number(acc.approvedUsd.toFixed(2));
+  acc.rejectedUsd = Number(acc.rejectedUsd.toFixed(2));
+  return acc;
+}
+
+export interface DailyBudgetApprovalBatch<T extends DailyBudgetEntryLike = DailyBudgetEntryLike> {
+  budgetDate: string;
+  entries: T[];
+  summary: BudgetApprovalSummary;
+  totalTzs: number;
+  totalUsd: number;
+  submittedByName: string;
+  latestSubmittedAt: string | null;
+  overallStatus: "pending_approval" | "partially_approved" | "approved" | "rejected";
+}
+
+/**
+ * Groups submitted/reviewed daily budget entries by date so Management can review
+ * an entire day's budget sheet and selectively accept or reject individual lines to pay.
+ */
+export function groupDailyBudgetsForApproval<T extends DailyBudgetEntryLike>(
+  entries: readonly T[]
+): DailyBudgetApprovalBatch<T>[] {
+  const byDate = new Map<string, T[]>();
+
+  for (const e of entries) {
+    if (!e || !e.budget_date) continue;
+    const st = normalizeBudgetApprovalStatus(e.approval_status);
+    if (st === "draft") continue; // Drafts not yet sent to Management stay private in Finance
+    const dayKey = String(e.budget_date).slice(0, 10);
+    if (!byDate.has(dayKey)) byDate.set(dayKey, []);
+    byDate.get(dayKey)!.push(e);
+  }
+
+  const batches: DailyBudgetApprovalBatch<T>[] = [];
+  for (const [budgetDate, rows] of byDate.entries()) {
+    const summary = computeBudgetApprovalSummary(rows);
+    const totalTzs = Math.round(
+      rows.reduce((s, r) => s + Math.max(0, Number(r.amount_tzs) || 0), 0)
+    );
+    const totalUsd = Number(
+      rows.reduce((s, r) => s + Math.max(0, Number(r.amount_usd) || 0), 0).toFixed(2)
+    );
+
+    let latestSubmittedAt: string | null = null;
+    let submittedByName = "Accountant";
+    for (const r of rows) {
+      if (r.submitted_by_name && submittedByName === "Accountant") {
+        submittedByName = r.submitted_by_name;
+      }
+      if (r.submitted_for_approval_at) {
+        if (!latestSubmittedAt || r.submitted_for_approval_at > latestSubmittedAt) {
+          latestSubmittedAt = r.submitted_for_approval_at;
+          if (r.submitted_by_name) submittedByName = r.submitted_by_name;
+        }
+      }
+    }
+
+    let overallStatus: DailyBudgetApprovalBatch["overallStatus"] = "pending_approval";
+    if (summary.pendingCount > 0) {
+      overallStatus = "pending_approval";
+    } else if (summary.approvedCount > 0 && summary.rejectedCount > 0) {
+      overallStatus = "partially_approved";
+    } else if (summary.approvedCount > 0) {
+      overallStatus = "approved";
+    } else {
+      overallStatus = "rejected";
+    }
+
+    batches.push({
+      budgetDate,
+      entries: rows,
+      summary,
+      totalTzs,
+      totalUsd,
+      submittedByName,
+      latestSubmittedAt,
+      overallStatus,
+    });
+  }
+
+  // Pending batches first, then newest budget dates first
+  return batches.sort((a, b) => {
+    const aPend = a.summary.pendingCount > 0 ? 1 : 0;
+    const bPend = b.summary.pendingCount > 0 ? 1 : 0;
+    if (aPend !== bPend) return bPend - aPend;
+    return b.budgetDate.localeCompare(a.budgetDate);
+  });
 }
 
 export interface BudgetTotalsBucket {

@@ -5,6 +5,11 @@ import {
   BUDGET_EXCEL_HEADERS,
   suggestExpenseCode,
   computeDailyBudgetSettlement,
+  computeBudgetApprovalSummary,
+  normalizeBudgetApprovalStatus,
+  canPayBudgetEntry,
+  validateBudgetRejectionReason,
+  groupDailyBudgetsForApproval,
   buildDailyBudgetPeriodSummary,
   getDailyBudgetReportRange,
   computeBudgetRollupOverview,
@@ -14,6 +19,12 @@ import {
   buildBudgetLedgerXlsx,
   buildBudgetImportTemplateXlsx,
 } from "@/lib/dailyBudgetUtils";
+import { canManageBudgetApprovals } from "@/services/dailyBudgetApprovalService";
+import { computePaginationSlice } from "@/components/ui/data-pagination";
+import {
+  buildStructuredLongListPdf,
+  computeProportionalColumnWidths,
+} from "@/lib/longListPdf";
 import { parseXlsxGrid } from "@/lib/spreadsheetParser";
 import {
   extractDriverOrderAutofill,
@@ -450,5 +461,152 @@ describe("Customer Order Request Driver Auto-Fill & Order Numbering", () => {
         "2026-12-07"
       )
     ).toBe("COR-2026-0006");
+  });
+});
+
+describe("Daily Budget Management Approval Workflow (Accept / Reject + Reason Not to Pay)", () => {
+  it("normalizes approval statuses, requires a mandatory reason not to pay, and blocks paying rejected lines", () => {
+    expect(normalizeBudgetApprovalStatus(undefined)).toBe("draft");
+    expect(normalizeBudgetApprovalStatus("pending_approval")).toBe("pending_approval");
+    expect(normalizeBudgetApprovalStatus("approved")).toBe("approved");
+    expect(normalizeBudgetApprovalStatus("rejected")).toBe("rejected");
+
+    expect(() => validateBudgetRejectionReason("")).toThrow();
+    expect(() => validateBudgetRejectionReason("  ")).toThrow();
+    expect(validateBudgetRejectionReason("  Missing supporting quotation  ")).toBe(
+      "Missing supporting quotation"
+    );
+
+    expect(canPayBudgetEntry({ approval_status: "approved" })).toBe(true);
+    expect(canPayBudgetEntry({ approval_status: "draft" })).toBe(true);
+    expect(canPayBudgetEntry({ approval_status: "rejected" })).toBe(false);
+
+    // Only Management roles (Owner / GM / Manager / Admin) can accept/reject budget payments
+    expect(canManageBudgetApprovals({ isOwner: true })).toBe(true);
+    expect(canManageBudgetApprovals({ isManager: true })).toBe(true);
+    expect(canManageBudgetApprovals({ position: "General Manager" })).toBe(true);
+    expect(canManageBudgetApprovals({ role: "accountant", departmentScope: "finance" })).toBe(false);
+    expect(canManageBudgetApprovals({ role: "viewer", departmentScope: "fleet_operations" })).toBe(false);
+  });
+
+  it("summarizes Approved to Pay vs Rejected (Do Not Pay) totals and groups batches for Management", () => {
+    const entries = [
+      {
+        id: "e1",
+        budget_date: "2026-12-09",
+        description: "Fuel top-up T 482 DXK",
+        amount_tzs: 1000000,
+        amount_usd: 0,
+        approval_status: "approved" as const,
+        submitted_by_name: "Amina Accountant",
+        submitted_for_approval_at: "2026-12-09T08:00:00Z",
+      },
+      {
+        id: "e2",
+        budget_date: "2026-12-09",
+        description: "Unverified extra workshop quote",
+        amount_tzs: 450000,
+        amount_usd: 100,
+        approval_status: "rejected" as const,
+        rejection_reason: "Over budget — bring 2nd quotation",
+        submitted_by_name: "Amina Accountant",
+        submitted_for_approval_at: "2026-12-09T08:05:00Z",
+      },
+      {
+        id: "e3",
+        budget_date: "2026-12-09",
+        description: "Driver route posho",
+        amount_tzs: 250000,
+        amount_usd: 200,
+        approval_status: "draft" as const,
+      },
+      {
+        id: "e4",
+        budget_date: "2026-12-08",
+        description: "Border clearance fee",
+        amount_tzs: 0,
+        amount_usd: 350,
+        approval_status: "pending_approval" as const,
+        submitted_by_name: "Amina Accountant",
+        submitted_for_approval_at: "2026-12-08T10:00:00Z",
+      },
+    ];
+
+    const summary = computeBudgetApprovalSummary(entries);
+    expect(summary.approvedCount).toBe(1);
+    expect(summary.approvedTzs).toBe(1000000);
+    expect(summary.rejectedCount).toBe(1);
+    expect(summary.rejectedTzs).toBe(450000);
+    expect(summary.rejectedUsd).toBe(100);
+    expect(summary.pendingCount).toBe(1);
+    expect(summary.pendingUsd).toBe(350);
+    expect(summary.draftCount).toBe(1);
+
+    // Grouping excludes drafts, sorts pending batches first, and flags partially_approved cleanly
+    const batches = groupDailyBudgetsForApproval(entries);
+    expect(batches).toHaveLength(2);
+    expect(batches[0].budgetDate).toBe("2026-12-08");
+    expect(batches[0].overallStatus).toBe("pending_approval");
+    expect(batches[1].budgetDate).toBe("2026-12-09");
+    expect(batches[1].overallStatus).toBe("partially_approved");
+    expect(batches[1].entries).toHaveLength(2); // Draft e3 excluded
+  });
+});
+
+describe("System-Wide Long-List Pagination & Multi-Page Vector PDF Engine", () => {
+  it("slices long datasets cleanly, clamps out-of-range pages, and supports All mode", () => {
+    const rows = Array.from({ length: 130 }, (_, i) => ({ id: i + 1 }));
+
+    const page1 = computePaginationSlice(rows, 1, 25);
+    expect(page1.totalPages).toBe(6);
+    expect(page1.startIndex).toBe(1);
+    expect(page1.endIndex).toBe(25);
+    expect(page1.pageItems).toHaveLength(25);
+
+    const clamped = computePaginationSlice(rows, 99, 25);
+    expect(clamped.safePage).toBe(6);
+    expect(clamped.startIndex).toBe(126);
+    expect(clamped.endIndex).toBe(130);
+    expect(clamped.pageItems).toHaveLength(5);
+
+    const allMode = computePaginationSlice(rows, 1, 0);
+    expect(allMode.totalPages).toBe(1);
+    expect(allMode.pageItems).toHaveLength(130);
+  });
+
+  it("generates true multi-page vector PDFs for 120-row long lists with proportional column widths", () => {
+    const columns = [
+      { key: "idx", label: "#", weight: 0.5, align: "center" as const },
+      { key: "description", label: "Description", weight: 2.5, bold: true },
+      { key: "amount", label: "Amount (Tsh)", weight: 1.2, align: "right" as const },
+      { key: "decision", label: "Decision & Reason", weight: 2.0 },
+    ];
+    const widths = computeProportionalColumnWidths(columns, 279);
+    const sumWidth = widths.reduce((s, w) => s + w, 0);
+    expect(sumWidth).toBeCloseTo(279, 5);
+
+    const longRows = Array.from({ length: 120 }, (_, i) => ({
+      tone: (i % 3 === 0 ? "rejected" : i % 2 === 0 ? "approved" : "default") as "default" | "approved" | "rejected",
+      cells: {
+        idx: i + 1,
+        description: `Daily Budget Item #${i + 1} — Long corridor operational expense description`,
+        amount: ((i + 1) * 25000).toLocaleString(),
+        decision: i % 3 === 0 ? "DO NOT PAY: Exceeds budget cap" : "APPROVED TO PAY",
+      },
+    }));
+
+    const pdf = buildStructuredLongListPdf({
+      fileName: "Long_List_Test.pdf",
+      orientation: "landscape",
+      organisationName: "LOGISTIXWARE TANZANIA LIMITED",
+      title: "LONG BUDGET REGISTER TEST",
+      columns,
+      rows: longRows,
+      totalsRow: { description: "GRAND TOTAL (120 items)", amount: "181,500,000" },
+      signatures: ["Accountant", "General Manager"],
+    });
+
+    // 120 rows must cleanly span multiple A4 landscape pages (never squished into 1 page!)
+    expect(pdf.getNumberOfPages()).toBeGreaterThanOrEqual(4);
   });
 });

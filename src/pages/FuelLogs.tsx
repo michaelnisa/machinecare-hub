@@ -16,6 +16,7 @@ import { formatDate, formatMoney, formatNumber } from "@/lib/format";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { FuelStationSelect } from "@/components/fleet/FuelStationSelect";
 import { FuelCostReportDialog } from "@/components/fleet/FuelCostReportDialog";
+import { DataPaginationBar, usePagination } from "@/components/ui/data-pagination";
 import { convertToTzs } from "@/services/crossBorderCorridors";
 import { getOrganisationFuelLedger } from "@/services/financeService";
 import { parseFuelOrderMetaFromNotes, syncTripFuelAccount } from "@/services/fuelRequisitionService";
@@ -122,6 +123,8 @@ export default function FuelLogs() {
     });
     return { litres, cost };
   }, [filtered]);
+
+  const logsPagination = usePagination(filtered, 25);
 
   const handleDelete = async () => {
     if (!confirm) return;
@@ -239,10 +242,11 @@ export default function FuelLogs() {
           description="Click 'Add Fuel' to record a fuel top-up for a vehicle or active trip."
         />
       ) : (
+        <div className="space-y-3">
         <div className="overflow-hidden rounded-xl border border-border bg-card">
-          <div className="overflow-x-auto">
+          <div className="overflow-auto max-h-[68vh]">
             <table className="w-full text-xs">
-              <thead className="bg-muted/40 text-left uppercase tracking-wider text-muted-foreground">
+              <thead className="sticky top-0 z-10 bg-muted text-left uppercase tracking-wider text-muted-foreground shadow-2xs">
                 <tr>
                   <th className="px-4 py-3 font-semibold">Date</th>
                   <th className="px-4 py-3 font-semibold">Vehicle / Machine</th>
@@ -255,7 +259,7 @@ export default function FuelLogs() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-border">
-                {filtered.map((l) => {
+                {logsPagination.pageItems.map((l) => {
                   const tripRef = parseTripFromNotes(l.notes);
                   const orderMeta = parseFuelOrderMetaFromNotes(l.notes);
                   const cleanNotes = l.notes
@@ -323,6 +327,18 @@ export default function FuelLogs() {
               </tbody>
             </table>
           </div>
+        </div>
+        <DataPaginationBar
+          page={logsPagination.page}
+          totalPages={logsPagination.totalPages}
+          pageSize={logsPagination.pageSize}
+          totalItems={logsPagination.totalItems}
+          startIndex={logsPagination.startIndex}
+          endIndex={logsPagination.endIndex}
+          onPageChange={logsPagination.setPage}
+          onPageSizeChange={logsPagination.setPageSize}
+          itemLabel="fuel logs"
+        />
         </div>
       )}
 

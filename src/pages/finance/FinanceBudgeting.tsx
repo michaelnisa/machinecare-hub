@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { Link } from "react-router-dom";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
 import { Button } from "@/components/ui/button";
@@ -12,10 +13,12 @@ import {
   Calendar,
   CalendarDays,
   CalendarRange,
+  ShieldCheck,
   TrendingUp,
 } from "lucide-react";
 import {
   computeBudgetRollupOverview,
+  normalizeBudgetApprovalStatus,
   suggestExpenseCode,
   type DailyBudgetEntryLike,
   type DailyBudgetReportPeriod,
@@ -43,7 +46,7 @@ export default function FinanceBudgeting() {
         const { data, error } = await (supabase as any)
           .from("finance_daily_budget_entries")
           .select(
-            "id, budget_date, description, expenses_for, expenses_code, requested_by, category, truck_no, amount_tzs, paid_tzs, balance_tzs, amount_usd, paid_usd, balance_usd, received_by"
+            "id, budget_date, description, expenses_for, expenses_code, requested_by, category, truck_no, amount_tzs, paid_tzs, balance_tzs, amount_usd, paid_usd, balance_usd, received_by, approval_status, rejection_reason"
           )
           .eq("organisation_id", orgId)
           .gte("budget_date", startDate)
@@ -72,6 +75,8 @@ export default function FinanceBudgeting() {
                 d.balance_usd ?? Number(d.amount_usd || 0) - Number(d.paid_usd || 0)
               ),
               received_by: d.received_by || "",
+              approval_status: normalizeBudgetApprovalStatus(d.approval_status),
+              rejection_reason: d.rejection_reason || null,
             });
           }
         }
@@ -115,8 +120,20 @@ export default function FinanceBudgeting() {
   useEffect(() => {
     const handleSync = () => setRollupVersion((v) => v + 1);
     window.addEventListener("mc_org_data_synced", handleSync);
-    return () => window.removeEventListener("mc_org_data_synced", handleSync);
+    window.addEventListener("mc_budget_approval_updated", handleSync);
+    return () => {
+      window.removeEventListener("mc_org_data_synced", handleSync);
+      window.removeEventListener("mc_budget_approval_updated", handleSync);
+    };
   }, []);
+
+  const pendingApprovalCount = useMemo(
+    () =>
+      yearEntries.filter(
+        (e) => normalizeBudgetApprovalStatus(e.approval_status) === "pending_approval"
+      ).length,
+    [yearEntries]
+  );
 
   const rollup = useMemo(
     () => computeBudgetRollupOverview(yearEntries, selectedDate),
@@ -135,6 +152,22 @@ export default function FinanceBudgeting() {
         subtitle="Record or Excel-import Daily Budgets in Tsh and USD — every Daily Budget automatically rolls up into Weekly, Monthly, and Yearly spend totals."
         actions={
           <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              asChild
+              className="gap-1.5 border-amber-500/40 text-amber-800 dark:text-amber-300 hover:bg-amber-500/10 font-semibold"
+            >
+              <Link to="/fleet/approvals?tab=budget">
+                <ShieldCheck className="h-4 w-4" />
+                Management Approvals
+                {pendingApprovalCount > 0 && (
+                  <Badge className="ml-0.5 h-4 px-1.5 text-[10px] bg-amber-600 text-white border-0">
+                    {pendingApprovalCount}
+                  </Badge>
+                )}
+              </Link>
+            </Button>
             <Button
               variant="outline"
               size="sm"

@@ -1,10 +1,9 @@
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
+import { useUserRole } from "@/hooks/useUserRole";
 import { isLogistixwareAccount } from "@/services/customerService";
 import { toast } from "sonner";
-import jsPDF from "jspdf";
-import html2canvas from "html2canvas";
 import {
   Plus,
   Trash2,
@@ -28,11 +27,17 @@ import {
   Sparkles,
   Loader2,
   User,
+  Send,
+  ShieldCheck,
+  XCircle,
+  Ban,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
+import { DataPaginationBar, usePagination } from "@/components/ui/data-pagination";
 import {
   Dialog,
   DialogContent,
@@ -55,13 +60,30 @@ import {
 } from "@/services/crossBorderCorridors";
 import {
   EXPENSE_CODE_PRESETS,
+  BUDGET_REJECTION_REASON_PRESETS,
   suggestExpenseCode,
   computeDailyBudgetSettlement,
+  computeBudgetApprovalSummary,
+  normalizeBudgetApprovalStatus,
+  getBudgetApprovalLabel,
+  canPayBudgetEntry,
   parseBudgetImportGrid,
   buildBudgetLedgerXlsx,
   buildBudgetImportTemplateXlsx,
+  type DailyBudgetApprovalStatus,
   type ImportedBudgetLine,
 } from "@/lib/dailyBudgetUtils";
+import {
+  canManageBudgetApprovals,
+  submitBudgetEntriesForApproval,
+  approveBudgetEntriesToPay,
+  rejectBudgetEntriesNotToPay,
+} from "@/services/dailyBudgetApprovalService";
+import {
+  exportStructuredLongListPdf,
+  printStructuredLongListHtml,
+  type StructuredLongListPdfOptions,
+} from "@/lib/longListPdf";
 import { parseSpreadsheetGrid } from "@/lib/spreadsheetParser";
 
 export interface DailyBudgetEntry {
@@ -91,6 +113,14 @@ export interface DailyBudgetEntry {
   gross_amount_tzs?: number;
   notes?: string;
   created_at?: string;
+  approval_status?: DailyBudgetApprovalStatus;
+  submitted_for_approval_at?: string | null;
+  submitted_by?: string | null;
+  submitted_by_name?: string | null;
+  reviewed_at?: string | null;
+  reviewed_by?: string | null;
+  reviewed_by_name?: string | null;
+  rejection_reason?: string | null;
 }
 
 export const BUDGET_CATEGORIES = [
@@ -219,8 +249,25 @@ export function DailyBudgetLedger({
   onEntriesChanged,
   className,
 }: DailyBudgetLedgerProps) {
-  const { organisation, profile } = useAuth();
+  const { organisation, profile, user } = useAuth();
+  const { isOwner, isManager, isAdmin, role, departmentScope } = useUserRole();
   const orgId = organisation?.id;
+  const canApproveBudget = canManageBudgetApprovals({
+    isOwner,
+    isManager,
+    isAdmin,
+    role,
+    departmentScope,
+    position: (profile as any)?.position,
+  });
+  const actor = useMemo(
+    () => ({
+      userId: user?.id ?? profile?.id ?? null,
+      name: profile?.full_name || user?.email?.split("@")[0] || "Accountant",
+      role: role || "accountant",
+    }),
+    [user?.id, user?.email, profile?.id, profile?.full_name, role]
+  );
 
   const [date, setDate] = useState<string>(
     propDate || new Date().toISOString().slice(0, 10)
@@ -243,6 +290,15 @@ export function DailyBudgetLedger({
   const [exportingPdf, setExportingPdf] = useState(false);
   const [searchTerm, setSearchTerm] = useState("");
   const [categoryFilter, setCategoryFilter] = useState("all");
+  const [approvalFilter, setApprovalFilter] = useState<string>("all");
+
+  // Selection & Management Approval Action State
+  const [selectedIds, setSelectedIds] = useState<Record<string, boolean>>({});
+  const [approvalBusy, setApprovalBusy] = useState(false);
+  const [rejectTargets, setRejectTargets] = useState<DailyBudgetEntry[]>([]);
+  const [rejectReason, setRejectReason] = useState("");
+  const [submitOnSaveFlag, setSubmitOnSaveFlag] = useState(false);
+  const [importSubmitToMgmt, setImportSubmitToMgmt] = useState(false);
 
   // Active Trips for linking
   const [activeTrips, setActiveTrips] = useState<{ id: string; origin: string; destination: string; machine_name?: string }[]>([]);
@@ -281,9 +337,7 @@ export function DailyBudgetLedger({
     notes: "",
   });
 
-  // Print & PDF export refs
-  const printRef = useRef<HTMLDivElement>(null);
-  const pdfSheetRef = useRef<HTMLDivElement>(null);
+  // Excel upload input ref
   const excelInputRef = useRef<HTMLInputElement>(null);
 
   // Excel Bulk Import Modal State (Daily Budget -> rolls up to Week / Month / Year)
@@ -395,6 +449,14 @@ export function DailyBudgetLedger({
               gross_amount_tzs: d.gross_amount_tzs ? Number(d.gross_amount_tzs) : undefined,
               notes: d.notes || "",
               created_at: d.created_at,
+              approval_status: normalizeBudgetApprovalStatus(d.approval_status),
+              submitted_for_approval_at: d.submitted_for_approval_at || null,
+              submitted_by: d.submitted_by || null,
+              submitted_by_name: d.submitted_by_name || null,
+              reviewed_at: d.reviewed_at || null,
+              reviewed_by: d.reviewed_by || null,
+              reviewed_by_name: d.reviewed_by_name || null,
+              rejection_reason: d.rejection_reason || null,
             }));
             setEntries(mapped);
             localStorage.setItem(storageKey, JSON.stringify(mapped));
@@ -472,12 +534,19 @@ export function DailyBudgetLedger({
       void loadEntries();
     };
     window.addEventListener("mc_org_data_synced", handleSync);
-    return () => window.removeEventListener("mc_org_data_synced", handleSync);
+    window.addEventListener("mc_budget_approval_updated", handleSync);
+    return () => {
+      window.removeEventListener("mc_org_data_synced", handleSync);
+      window.removeEventListener("mc_budget_approval_updated", handleSync);
+    };
   }, [date, orgId]);
 
-  // Save entry (insert or update)
-  const handleSaveEntry = async (e: React.FormEvent) => {
-    e.preventDefault();
+  useEffect(() => {
+    setSelectedIds({});
+  }, [date]);
+
+  // Save entry (insert or update), optionally sending straight to Management Approval
+  const saveBudgetLine = async (sendForApproval: boolean) => {
     if (!formData.description.trim()) {
       toast.error("Please enter a description");
       return;
@@ -510,9 +579,27 @@ export function DailyBudgetLedger({
     const resolvedExpensesFor = formData.expenses_for.trim();
     const resolvedExpensesCode = formData.expenses_code.trim().toUpperCase() || suggestExpenseCode(formData.category);
     const resolvedRequestedBy = formData.requested_by.trim() || profile?.full_name || "--";
+    const nowIso = new Date().toISOString();
 
     if (editingId) {
       // Update
+      const existingRow = entries.find((entry) => entry.id === editingId);
+      const nextApprovalStatus: DailyBudgetApprovalStatus = sendForApproval
+        ? "pending_approval"
+        : normalizeBudgetApprovalStatus(existingRow?.approval_status);
+      const nextSubmittedAt = sendForApproval
+        ? nowIso
+        : existingRow?.submitted_for_approval_at || null;
+      const nextSubmittedBy = sendForApproval
+        ? actor.userId ?? null
+        : existingRow?.submitted_by || null;
+      const nextSubmittedByName = sendForApproval
+        ? actor.name
+        : existingRow?.submitted_by_name || null;
+      const nextRejectionReason = sendForApproval
+        ? null
+        : existingRow?.rejection_reason || null;
+
       const updatedList = entries.map((entry) => {
         if (entry.id === editingId) {
           return {
@@ -538,6 +625,11 @@ export function DailyBudgetLedger({
             wht_amount_tzs: whtAmount,
             gross_amount_tzs: amtTzs,
             notes: finalNotes,
+            approval_status: nextApprovalStatus,
+            submitted_for_approval_at: nextSubmittedAt,
+            submitted_by: nextSubmittedBy,
+            submitted_by_name: nextSubmittedByName,
+            rejection_reason: nextRejectionReason,
           };
         }
         return entry;
@@ -547,7 +639,7 @@ export function DailyBudgetLedger({
       localStorage.setItem(storageKey, JSON.stringify(updatedList));
 
       // Attempt Supabase sync
-      if (orgId && !editingId.startsWith("sample-") && !editingId.startsWith("local-")) {
+      if (orgId && !isLocalBudgetId(editingId)) {
         try {
           await supabase
             .from("finance_daily_budget_entries" as any)
@@ -569,7 +661,12 @@ export function DailyBudgetLedger({
               payment_method: formData.payment_method,
               voucher_no: formData.voucher_no.trim() || null,
               notes: finalNotes || null,
-              updated_at: new Date().toISOString(),
+              approval_status: nextApprovalStatus,
+              submitted_for_approval_at: nextSubmittedAt,
+              submitted_by: nextSubmittedBy,
+              submitted_by_name: nextSubmittedByName,
+              rejection_reason: nextRejectionReason,
+              updated_at: nowIso,
             })
             .eq("id", editingId);
         } catch (err) {
@@ -577,10 +674,20 @@ export function DailyBudgetLedger({
         }
       }
 
-      toast.success("Budget entry updated");
+      if (sendForApproval) {
+        window.dispatchEvent(new CustomEvent("mc_budget_approval_updated"));
+      }
+      toast.success(
+        sendForApproval
+          ? "Budget entry updated & sent to Management Approval"
+          : "Budget entry updated"
+      );
     } else {
       // Create new
       const newId = `local-${Date.now()}`;
+      const initialApprovalStatus: DailyBudgetApprovalStatus = sendForApproval
+        ? "pending_approval"
+        : "draft";
       const newEntry: DailyBudgetEntry = {
         id: newId,
         organisation_id: orgId,
@@ -606,7 +713,12 @@ export function DailyBudgetLedger({
         wht_amount_tzs: whtAmount,
         gross_amount_tzs: amtTzs,
         notes: finalNotes,
-        created_at: new Date().toISOString(),
+        created_at: nowIso,
+        approval_status: initialApprovalStatus,
+        submitted_for_approval_at: sendForApproval ? nowIso : null,
+        submitted_by: sendForApproval ? actor.userId ?? null : null,
+        submitted_by_name: sendForApproval ? actor.name : null,
+        rejection_reason: null,
       };
 
       // Try Supabase insert
@@ -634,6 +746,10 @@ export function DailyBudgetLedger({
               payment_method: newEntry.payment_method,
               voucher_no: newEntry.voucher_no || null,
               notes: newEntry.notes || null,
+              approval_status: initialApprovalStatus,
+              submitted_for_approval_at: newEntry.submitted_for_approval_at,
+              submitted_by: newEntry.submitted_by,
+              submitted_by_name: newEntry.submitted_by_name,
             })
             .select()
             .single();
@@ -649,16 +765,147 @@ export function DailyBudgetLedger({
       const updatedList = [...entries, newEntry];
       setEntries(updatedList);
       localStorage.setItem(storageKey, JSON.stringify(updatedList));
-      toast.success("Daily budget entry added — Weekly, Monthly & Yearly totals updated");
+      if (sendForApproval) {
+        window.dispatchEvent(new CustomEvent("mc_budget_approval_updated"));
+      }
+      toast.success(
+        sendForApproval
+          ? "Budget line recorded & sent to Management Approval!"
+          : "Daily budget entry saved — Weekly, Monthly & Yearly totals updated"
+      );
     }
 
     onEntriesChanged?.();
     setModalOpen(false);
+    setSubmitOnSaveFlag(false);
     resetForm();
   };
 
-  // One-click Mark Paid (settles both Tsh and USD balances)
+  const handleSaveEntry = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await saveBudgetLine(submitOnSaveFlag);
+  };
+
+  // Send selected or specific Draft/Rejected lines to Management Approval
+  const handleSendToManagement = async (targets: DailyBudgetEntry[]) => {
+    if (!targets.length) {
+      toast.info("Select draft or rejected budget lines to send to Management Approval.");
+      return;
+    }
+    setApprovalBusy(true);
+    try {
+      await submitBudgetEntriesForApproval(orgId || "default", targets, actor);
+      const idSet = new Set(targets.map((t) => t.id));
+      const nowIso = new Date().toISOString();
+      const updated = entries.map((e) =>
+        idSet.has(e.id)
+          ? {
+              ...e,
+              approval_status: "pending_approval" as const,
+              submitted_for_approval_at: nowIso,
+              submitted_by: actor.userId ?? null,
+              submitted_by_name: actor.name,
+              rejection_reason: null,
+            }
+          : e
+      );
+      setEntries(updated);
+      localStorage.setItem(`mc_daily_budget_${orgId || "default"}_${date}`, JSON.stringify(updated));
+      setSelectedIds({});
+      onEntriesChanged?.();
+      toast.success(
+        `Sent ${targets.length} budget item(s) to Management Approval!`
+      );
+    } catch (err: any) {
+      toast.error(err?.message || "Failed to send budget to Management Approval");
+    } finally {
+      setApprovalBusy(false);
+    }
+  };
+
+  // Management Accept ("Approve to Pay") directly from Budget view
+  const handleManagementApprove = async (targets: DailyBudgetEntry[]) => {
+    if (!canApproveBudget) {
+      toast.error("Only Management (Owner / GM / Manager) can approve budget items for payment.");
+      return;
+    }
+    if (!targets.length) return;
+    setApprovalBusy(true);
+    try {
+      await approveBudgetEntriesToPay(orgId || "default", targets, actor);
+      const idSet = new Set(targets.map((t) => t.id));
+      const nowIso = new Date().toISOString();
+      const updated = entries.map((e) =>
+        idSet.has(e.id)
+          ? {
+              ...e,
+              approval_status: "approved" as const,
+              reviewed_at: nowIso,
+              reviewed_by: actor.userId ?? null,
+              reviewed_by_name: actor.name,
+              rejection_reason: null,
+            }
+          : e
+      );
+      setEntries(updated);
+      localStorage.setItem(`mc_daily_budget_${orgId || "default"}_${date}`, JSON.stringify(updated));
+      setSelectedIds({});
+      onEntriesChanged?.();
+      toast.success(`Approved ${targets.length} budget item(s) to pay!`);
+    } catch (err: any) {
+      toast.error(err?.message || "Failed to approve budget items");
+    } finally {
+      setApprovalBusy(false);
+    }
+  };
+
+  // Management Reject ("Do Not Pay") with mandatory reason
+  const handleConfirmManagementReject = async () => {
+    if (!rejectTargets.length) return;
+    setApprovalBusy(true);
+    try {
+      const res = await rejectBudgetEntriesNotToPay(
+        orgId || "default",
+        rejectTargets,
+        rejectReason,
+        actor
+      );
+      const idSet = new Set(rejectTargets.map((t) => t.id));
+      const nowIso = new Date().toISOString();
+      const updated = entries.map((e) =>
+        idSet.has(e.id)
+          ? {
+              ...e,
+              approval_status: "rejected" as const,
+              reviewed_at: nowIso,
+              reviewed_by: actor.userId ?? null,
+              reviewed_by_name: actor.name,
+              rejection_reason: res.reason,
+            }
+          : e
+      );
+      setEntries(updated);
+      localStorage.setItem(`mc_daily_budget_${orgId || "default"}_${date}`, JSON.stringify(updated));
+      setSelectedIds({});
+      setRejectTargets([]);
+      setRejectReason("");
+      onEntriesChanged?.();
+      toast.info(`Marked ${res.rejectedCount} item(s) as Do Not Pay.`);
+    } catch (err: any) {
+      toast.error(err?.message || "Please enter a reason why this item should not be paid.");
+    } finally {
+      setApprovalBusy(false);
+    }
+  };
+
+  // One-click Mark Paid (blocks Management-rejected items)
   const handleMarkPaid = async (entry: DailyBudgetEntry) => {
+    if (!canPayBudgetEntry(entry)) {
+      toast.error(
+        `Payment blocked by Management: "${entry.rejection_reason || "Do Not Pay"}". Edit and resubmit for approval first.`
+      );
+      return;
+    }
     const storageKey = `mc_daily_budget_${orgId || "default"}_${date}`;
     const updatedList = entries.map((e) =>
       e.id === entry.id
@@ -862,7 +1109,7 @@ export function DailyBudgetLedger({
     setCorridorModalOpen(false);
   };
 
-  // Filter entries
+  // Filter entries (Search + Category + Management Approval Status)
   const filteredEntries = useMemo(() => {
     const q = String(searchTerm || "").toLowerCase();
     return entries.filter((e) => {
@@ -874,16 +1121,59 @@ export function DailyBudgetLedger({
         String(e.expenses_code || "").toLowerCase().includes(q) ||
         String(e.requested_by || "").toLowerCase().includes(q) ||
         String(e.truck_no || "").toLowerCase().includes(q) ||
-        String(e.received_by || "").toLowerCase().includes(q);
+        String(e.received_by || "").toLowerCase().includes(q) ||
+        String(e.rejection_reason || "").toLowerCase().includes(q);
       const matchCategory =
         categoryFilter === "all" || e.category === categoryFilter;
-      return matchSearch && matchCategory;
+      const matchApproval =
+        approvalFilter === "all" ||
+        normalizeBudgetApprovalStatus(e.approval_status) === approvalFilter;
+      return matchSearch && matchCategory && matchApproval;
     });
-  }, [entries, searchTerm, categoryFilter]);
+  }, [entries, searchTerm, categoryFilter, approvalFilter]);
 
-  // Aggregate Totals
+  const pagination = usePagination(filteredEntries, 25);
+  const importPagination = usePagination(importPreviewRows, 50);
+
+  const approvalSummary = useMemo(
+    () => computeBudgetApprovalSummary(entries),
+    [entries]
+  );
+
+  const selectedEntries = useMemo(
+    () => filteredEntries.filter((e) => selectedIds[e.id]),
+    [filteredEntries, selectedIds]
+  );
+  const draftOrRejectedEntries = useMemo(
+    () =>
+      entries.filter((e) => {
+        const st = normalizeBudgetApprovalStatus(e.approval_status);
+        return st === "draft" || st === "rejected";
+      }),
+    [entries]
+  );
+  const selectedSubmittable = useMemo(
+    () =>
+      selectedEntries.filter((e) => {
+        const st = normalizeBudgetApprovalStatus(e.approval_status);
+        return st === "draft" || st === "rejected";
+      }),
+    [selectedEntries]
+  );
+  const selectedPendingForMgmt = useMemo(
+    () =>
+      selectedEntries.filter(
+        (e) => normalizeBudgetApprovalStatus(e.approval_status) === "pending_approval"
+      ),
+    [selectedEntries]
+  );
+  const allOnPageSelected =
+    pagination.pageItems.length > 0 &&
+    pagination.pageItems.every((r) => Boolean(selectedIds[r.id]));
+
+  // Aggregate Totals (over filtered rows)
   const totals = useMemo(() => {
-    return entries.reduce(
+    return filteredEntries.reduce(
       (acc, cur) => {
         acc.amount_usd += cur.amount_usd || 0;
         acc.paid_usd += cur.paid_usd || 0;
@@ -902,7 +1192,7 @@ export function DailyBudgetLedger({
         balance_tzs: 0,
       }
     );
-  }, [entries]);
+  }, [filteredEntries]);
 
   // Download Real Excel (.xlsx) in Budget Request Details format (includes all manual & imported lines)
   const exportToExcel = () => {
@@ -1000,6 +1290,10 @@ export function DailyBudgetLedger({
     setImportSaving(true);
     const fallbackDate = importTargetDate || date;
     try {
+      const nowIso = new Date().toISOString();
+      const importStatus: DailyBudgetApprovalStatus = importSubmitToMgmt
+        ? "pending_approval"
+        : "draft";
       const newEntries: DailyBudgetEntry[] = importPreviewRows.map((row, idx) => {
         const effectiveDate = importUseRowDates && row.budget_date ? row.budget_date : fallbackDate;
         const matchedVeh = vehicles.find(
@@ -1031,7 +1325,12 @@ export function DailyBudgetLedger({
           payment_method: "cash",
           voucher_no: "",
           notes: row.notes || `Daily Budget imported from Excel (${importFileName})`,
-          created_at: new Date().toISOString(),
+          created_at: nowIso,
+          approval_status: importStatus,
+          submitted_for_approval_at: importSubmitToMgmt ? nowIso : null,
+          submitted_by: importSubmitToMgmt ? actor.userId ?? null : null,
+          submitted_by_name: importSubmitToMgmt ? actor.name : null,
+          rejection_reason: null,
         };
       });
 
@@ -1056,6 +1355,10 @@ export function DailyBudgetLedger({
           received_by: n.received_by === "--" ? null : n.received_by,
           payment_method: n.payment_method,
           notes: n.notes || null,
+          approval_status: importStatus,
+          submitted_for_approval_at: n.submitted_for_approval_at,
+          submitted_by: n.submitted_by,
+          submitted_by_name: n.submitted_by_name,
         }));
         const { data: insertedRows, error: insertErr } = await (supabase as any)
           .from("finance_daily_budget_entries")
@@ -1101,12 +1404,18 @@ export function DailyBudgetLedger({
         handleDateSelect(importedDates[importedDates.length - 1]);
       }
 
+      if (importSubmitToMgmt) {
+        window.dispatchEvent(new CustomEvent("mc_budget_approval_updated"));
+      }
       onEntriesChanged?.();
       toast.success(
-        `Imported ${newEntries.length} Daily Budget line(s) across ${importedDates.length} day(s) — Weekly, Monthly & Yearly spend totals updated!`
+        importSubmitToMgmt
+          ? `Imported ${newEntries.length} Daily Budget line(s) and sent to Management Approval!`
+          : `Imported ${newEntries.length} Daily Budget line(s) across ${importedDates.length} day(s) — Weekly, Monthly & Yearly spend totals updated!`
       );
       setImportPreviewRows([]);
       setImportFileName("");
+      setImportSubmitToMgmt(false);
       setImportModalOpen(false);
     } catch (err: any) {
       toast.error(err?.message || "Failed to save imported Daily Budget lines");
@@ -1171,48 +1480,133 @@ export function DailyBudgetLedger({
     toast.success("CSV export downloaded");
   };
 
-  // Download PDF (Landscape A4)
+  // Build structured multi-page PDF / Print spec (handles 10 to 2,000+ lines with repeating headers & zero row slicing)
+  const buildBudgetPdfConfig = (): StructuredLongListPdfOptions => {
+    const rowsToExport = filteredEntries;
+    return {
+      fileName: `Daily_Budget_${date}.pdf`,
+      orientation: "landscape",
+      organisationName: organisation?.name || "LOGISTIXWARE LOGISTICS",
+      title: "DAILY BUDGET & MANAGEMENT PAYMENT APPROVAL LEDGER (TSH & USD)",
+      subtitle:
+        approvalFilter === "all"
+          ? "Complete itemized daily operating budget with Management payment decisions and reasons."
+          : `Filtered by Management Approval Status: ${getBudgetApprovalLabel(approvalFilter)}`,
+      metaLines: [
+        { label: "Budget Date", value: date },
+        { label: "Total Items", value: String(rowsToExport.length) },
+        { label: "Approved to Pay", value: `${approvalSummary.approvedCount} item(s)` },
+        { label: "Do Not Pay", value: `${approvalSummary.rejectedCount} item(s)` },
+      ],
+      kpis: [
+        {
+          label: "Total Requested (Tsh)",
+          value: `Tsh ${Math.round(totals.amount_tzs).toLocaleString("en-US")}`,
+          sublabel: `Paid: ${Math.round(totals.paid_tzs).toLocaleString("en-US")} | Bal: ${Math.round(totals.balance_tzs).toLocaleString("en-US")}`,
+          tone: "blue",
+        },
+        {
+          label: "Total Requested (USD)",
+          value: `$${totals.amount_usd.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+          sublabel: `Paid: $${totals.paid_usd.toFixed(2)} | Bal: $${totals.balance_usd.toFixed(2)}`,
+          tone: "emerald",
+        },
+        {
+          label: "Approved to Pay",
+          value: `${approvalSummary.approvedCount} item(s)`,
+          sublabel: `Tsh ${approvalSummary.approvedTzs.toLocaleString()} | $${approvalSummary.approvedUsd.toFixed(2)}`,
+          tone: "emerald",
+        },
+        {
+          label: "Rejected (Do Not Pay)",
+          value: `${approvalSummary.rejectedCount} item(s)`,
+          sublabel: `Tsh ${approvalSummary.rejectedTzs.toLocaleString()} | $${approvalSummary.rejectedUsd.toFixed(2)}`,
+          tone: approvalSummary.rejectedCount > 0 ? "rose" : "default",
+        },
+      ],
+      columns: [
+        { key: "idx", label: "#", weight: 0.45, align: "center" },
+        { key: "description", label: "Description", weight: 2.3, bold: true },
+        { key: "expenses_for", label: "Expenses For", weight: 1.5 },
+        { key: "expenses_code", label: "Code", weight: 0.95 },
+        { key: "requested_by", label: "Requested By", weight: 1.15 },
+        { key: "amount_tzs", label: "Amount (Tsh)", weight: 1.15, align: "right" },
+        { key: "paid_tzs", label: "Paid (Tsh)", weight: 1.05, align: "right" },
+        { key: "balance_tzs", label: "Balance (Tsh)", weight: 1.1, align: "right", bold: true },
+        { key: "amount_usd", label: "Amt (USD)", weight: 0.95, align: "right" },
+        { key: "balance_usd", label: "Bal (USD)", weight: 0.95, align: "right", bold: true },
+        { key: "approval", label: "Mgmt Approval / Reason Not to Pay", weight: 1.95 },
+        { key: "paid", label: "Paid", weight: 0.75, align: "center" },
+        { key: "received_by", label: "Received By", weight: 1.15 },
+      ],
+      rows: rowsToExport.map((item, idx) => {
+        const st = computeDailyBudgetSettlement(item);
+        const appStatus = normalizeBudgetApprovalStatus(item.approval_status);
+        const approvalText =
+          appStatus === "rejected"
+            ? `DO NOT PAY: ${item.rejection_reason || "Rejected by Management"}`
+            : appStatus === "approved"
+            ? `APPROVED TO PAY${item.reviewed_by_name ? ` (${item.reviewed_by_name})` : ""}`
+            : appStatus === "pending_approval"
+            ? "PENDING MGMT APPROVAL"
+            : "DRAFT";
+        return {
+          tone:
+            appStatus === "rejected"
+              ? "rejected"
+              : appStatus === "approved"
+              ? "approved"
+              : appStatus === "pending_approval"
+              ? "pending"
+              : "default",
+          cells: {
+            idx: idx + 1,
+            description: `${item.description}${item.truck_no && item.truck_no !== "--" ? ` [${item.truck_no}]` : ""}`,
+            expenses_for: item.expenses_for || "--",
+            expenses_code: item.expenses_code || suggestExpenseCode(item.category),
+            requested_by: item.requested_by || "--",
+            amount_tzs: item.amount_tzs > 0 ? Math.round(item.amount_tzs).toLocaleString("en-US") : "-",
+            paid_tzs: item.paid_tzs > 0 ? Math.round(item.paid_tzs).toLocaleString("en-US") : "-",
+            balance_tzs: item.amount_tzs > 0 ? Math.round(item.balance_tzs).toLocaleString("en-US") : "-",
+            amount_usd: item.amount_usd > 0 ? `$${item.amount_usd.toFixed(2)}` : "-",
+            balance_usd: item.amount_usd > 0 ? `$${item.balance_usd.toFixed(2)}` : "-",
+            approval: approvalText,
+            paid: appStatus === "rejected" ? "BLOCKED" : st.paidStatus.toUpperCase(),
+            received_by: item.received_by || "--",
+          },
+        };
+      }),
+      totalsLabel: `TOTALS (${rowsToExport.length})`,
+      totalsRow: {
+        idx: "",
+        description: `DAILY TOTALS (${rowsToExport.length} line items)`,
+        amount_tzs: Math.round(totals.amount_tzs).toLocaleString("en-US"),
+        paid_tzs: Math.round(totals.paid_tzs).toLocaleString("en-US"),
+        balance_tzs: Math.round(totals.balance_tzs).toLocaleString("en-US"),
+        amount_usd: `$${totals.amount_usd.toFixed(2)}`,
+        balance_usd: `$${totals.balance_usd.toFixed(2)}`,
+        approval: `Approved: ${approvalSummary.approvedCount} | Rejected: ${approvalSummary.rejectedCount}`,
+      },
+      signatures: [
+        "Prepared By (Accountant)",
+        "Reviewed By (Operations)",
+        "Approved By (Management / GM)",
+        "Disbursed By (Cashier)",
+      ],
+      footerNote: `${organisation?.name || "MachineCare Hub"} · Daily Budget Ledger (${date})`,
+    };
+  };
+
+  // Download Multi-Page Vector PDF (Landscape A4 — handles unlimited rows without clipping)
   const handleDownloadPdf = async () => {
-    if (entries.length === 0) {
+    if (filteredEntries.length === 0) {
       toast.info("No budget lines to export as PDF.");
       return;
     }
     setExportingPdf(true);
     try {
-      await new Promise((resolve) => setTimeout(resolve, 80));
-      if (!pdfSheetRef.current) throw new Error("PDF sheet container unavailable");
-
-      const canvas = await html2canvas(pdfSheetRef.current, {
-        scale: 2,
-        useCORS: true,
-        backgroundColor: "#ffffff",
-        logging: false,
-      });
-
-      const pdf = new jsPDF({ orientation: "landscape", unit: "mm", format: "a4" });
-      const pageWidth = pdf.internal.pageSize.getWidth();
-      const pageHeight = pdf.internal.pageSize.getHeight();
-      const margin = 8;
-      const usableWidth = pageWidth - margin * 2;
-      const usableHeight = pageHeight - margin * 2;
-      const imgData = canvas.toDataURL("image/png");
-      const imgHeight = (canvas.height * usableWidth) / canvas.width;
-
-      let heightLeft = imgHeight;
-      let position = margin;
-      pdf.addImage(imgData, "PNG", margin, position, usableWidth, imgHeight);
-      heightLeft -= usableHeight;
-
-      while (heightLeft > 1) {
-        position = margin - (imgHeight - heightLeft);
-        pdf.addPage();
-        pdf.addImage(imgData, "PNG", margin, position, usableWidth, imgHeight);
-        heightLeft -= usableHeight;
-      }
-
-      const fileName = `Daily_Budget_${date}.pdf`;
-      pdf.save(fileName);
-      toast.success(`Downloaded ${fileName}`);
+      const { fileName, pageCount } = exportStructuredLongListPdf(buildBudgetPdfConfig());
+      toast.success(`Downloaded ${fileName} (${filteredEntries.length} lines across ${pageCount} page${pageCount === 1 ? "" : "s"})`);
     } catch (err) {
       console.error("Daily budget PDF export failed:", err);
       toast.error("Could not generate PDF directly. Please use Print Voucher.");
@@ -1221,9 +1615,13 @@ export function DailyBudgetLedger({
     }
   };
 
-  // Print Handling
+  // Multi-page Isolated Print Handling (repeats headers on every printed page)
   const handlePrint = () => {
-    window.print();
+    if (filteredEntries.length === 0) {
+      toast.info("No budget lines to print.");
+      return;
+    }
+    printStructuredLongListHtml(buildBudgetPdfConfig());
   };
 
   // Live modal balance preview
@@ -1437,13 +1835,102 @@ export function DailyBudgetLedger({
         </div>
       </div>
 
-      {/* Search and Category Filter Toolbar */}
+      {/* Management Payment Approval Workflow Strip */}
+      <div className="rounded-xl border border-primary/25 bg-primary/[0.03] p-3.5 space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="inline-flex items-center gap-1.5 font-bold text-foreground">
+              <ShieldCheck className="h-4 w-4 text-primary" />
+              Management Payment Approval:
+            </span>
+            <Badge variant="outline" className="text-[10.5px] font-semibold bg-background">
+              Draft: {approvalSummary.draftCount}
+            </Badge>
+            <Badge className="bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-500/30 text-[10.5px] font-semibold">
+              Pending Approval: {approvalSummary.pendingCount}
+              {approvalSummary.pendingTzs > 0 ? ` (Tsh ${approvalSummary.pendingTzs.toLocaleString()})` : ""}
+            </Badge>
+            <Badge className="bg-emerald-500/15 text-emerald-800 dark:text-emerald-300 border border-emerald-500/30 text-[10.5px] font-semibold">
+              Approved to Pay: {approvalSummary.approvedCount}
+              {approvalSummary.approvedTzs > 0 ? ` (Tsh ${approvalSummary.approvedTzs.toLocaleString()})` : ""}
+              {approvalSummary.approvedUsd > 0 ? ` · $${approvalSummary.approvedUsd.toFixed(2)}` : ""}
+            </Badge>
+            {approvalSummary.rejectedCount > 0 && (
+              <Badge className="bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/30 text-[10.5px] font-semibold">
+                Do Not Pay (Rejected): {approvalSummary.rejectedCount}
+                {approvalSummary.rejectedTzs > 0 ? ` (Tsh ${approvalSummary.rejectedTzs.toLocaleString()})` : ""}
+              </Badge>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Accountant Submit Selected / Submit All Drafts to Management */}
+            {selectedSubmittable.length > 0 ? (
+              <Button
+                type="button"
+                size="sm"
+                disabled={approvalBusy}
+                onClick={() => void handleSendToManagement(selectedSubmittable)}
+                className="h-8 text-xs font-semibold gap-1.5 bg-amber-600 hover:bg-amber-700 text-white"
+              >
+                <Send className="h-3.5 w-3.5" />
+                Send Selected ({selectedSubmittable.length}) to Management Approval
+              </Button>
+            ) : (
+              draftOrRejectedEntries.length > 0 && (
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={approvalBusy}
+                  onClick={() => void handleSendToManagement(draftOrRejectedEntries)}
+                  className="h-8 text-xs font-semibold gap-1.5 bg-amber-600 hover:bg-amber-700 text-white"
+                >
+                  <Send className="h-3.5 w-3.5" />
+                  Send {draftOrRejectedEntries.length} Draft/Revised Line(s) to Management Approval
+                </Button>
+              )
+            )}
+
+            {/* Management Bulk Accept / Reject Selected Pending Items */}
+            {canApproveBudget && selectedPendingForMgmt.length > 0 && (
+              <>
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={approvalBusy}
+                  onClick={() => void handleManagementApprove(selectedPendingForMgmt)}
+                  className="h-8 text-xs font-semibold gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white"
+                >
+                  <CheckCircle className="h-3.5 w-3.5" />
+                  Approve to Pay ({selectedPendingForMgmt.length})
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={approvalBusy}
+                  onClick={() => {
+                    setRejectTargets(selectedPendingForMgmt);
+                    setRejectReason("");
+                  }}
+                  className="h-8 text-xs font-semibold gap-1.5 border-rose-500/40 text-rose-700 dark:text-rose-300 hover:bg-rose-500/10"
+                >
+                  <XCircle className="h-3.5 w-3.5" />
+                  Do Not Pay ({selectedPendingForMgmt.length})
+                </Button>
+              </>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Search, Category & Approval Filter Toolbar */}
       <div className="flex flex-col sm:flex-row items-center justify-between gap-3 bg-muted/20 border border-border p-3 rounded-xl">
-        <div className="flex items-center gap-2 w-full sm:w-auto">
+        <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
           <div className="relative flex-1 sm:w-64">
             <Search className="absolute left-2.5 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
             <Input
-              placeholder="Search truck, description, payee..."
+              placeholder="Search truck, description, payee, reason..."
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
               className="pl-8 h-8 text-xs bg-background"
@@ -1463,11 +1950,24 @@ export function DailyBudgetLedger({
               ))}
             </SelectContent>
           </Select>
+
+          <Select value={approvalFilter} onValueChange={setApprovalFilter}>
+            <SelectTrigger className="h-8 text-xs w-48 bg-background">
+              <SelectValue placeholder="All Approval Statuses" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">All Approval Statuses</SelectItem>
+              <SelectItem value="draft">Draft ({approvalSummary.draftCount})</SelectItem>
+              <SelectItem value="pending_approval">Pending Approval ({approvalSummary.pendingCount})</SelectItem>
+              <SelectItem value="approved">Approved to Pay ({approvalSummary.approvedCount})</SelectItem>
+              <SelectItem value="rejected">Rejected — Do Not Pay ({approvalSummary.rejectedCount})</SelectItem>
+            </SelectContent>
+          </Select>
         </div>
 
         <div className="flex items-center gap-2 text-xs text-muted-foreground">
           <span>
-            Showing <strong className="text-foreground">{filteredEntries.length}</strong> of{" "}
+            <strong className="text-foreground">{filteredEntries.length}</strong> of{" "}
             {entries.length} items for <span className="font-semibold text-foreground">{date}</span>
           </span>
           <Button
@@ -1482,75 +1982,123 @@ export function DailyBudgetLedger({
         </div>
       </div>
 
-      {/* Main Daily Budget Ledger Table: Description, Expenses Code, Requested By, Amount/Amount Paid/Balance (Tsh & USD), Paid, Received By */}
+      {/* Main Daily Budget Ledger Table (Sticky Headers + Paginated for Long Lists) */}
       <div className="rounded-xl border border-border bg-card shadow-xs overflow-hidden">
-        <div className="overflow-x-auto">
+        <div className="overflow-auto max-h-[68vh]">
           <table className="w-full text-xs text-left border-collapse">
-            <thead>
+            <thead className="sticky top-0 z-10 shadow-2xs">
               {/* Top grouping header for Tsh and USD separation */}
-              <tr className="bg-muted/80 border-b border-border text-[11px] uppercase tracking-wider font-extrabold text-foreground">
+              <tr className="bg-muted border-b border-border text-[11px] uppercase tracking-wider font-extrabold text-foreground">
+                <th className="py-2 px-2.5 w-8 text-center border-r border-border">
+                  <input
+                    type="checkbox"
+                    aria-label="Select all budget items on this page"
+                    checked={allOnPageSelected}
+                    onChange={(e) => {
+                      const next = { ...selectedIds };
+                      pagination.pageItems.forEach((r) => {
+                        if (e.target.checked) next[r.id] = true;
+                        else delete next[r.id];
+                      });
+                      setSelectedIds(next);
+                    }}
+                    className="h-3.5 w-3.5 rounded border-border cursor-pointer"
+                  />
+                </th>
                 <th colSpan={4} className="py-2 px-3 border-r border-border text-left">
                   Budget Request Details
                 </th>
-                <th colSpan={3} className="py-2 px-3 border-r border-border text-center bg-blue-500/10 text-blue-950 dark:text-blue-300">
+                <th colSpan={3} className="py-2 px-3 border-r border-border text-center bg-blue-50 dark:bg-blue-950/60 text-blue-950 dark:text-blue-300">
                   Tanzanian Shillings (Tsh)
                 </th>
-                <th colSpan={3} className="py-2 px-3 border-r border-border text-center bg-emerald-500/10 text-emerald-950 dark:text-emerald-300">
+                <th colSpan={3} className="py-2 px-3 border-r border-border text-center bg-emerald-50 dark:bg-emerald-950/60 text-emerald-950 dark:text-emerald-300">
                   US Dollars (USD $)
                 </th>
-                <th colSpan={3} className="py-2 px-3 text-left">
-                  Settlement &amp; Verification
+                <th colSpan={4} className="py-2 px-3 text-left">
+                  Management Approval &amp; Settlement
                 </th>
               </tr>
-              <tr className="bg-muted/40 border-b border-border text-[10px] font-bold text-muted-foreground uppercase tracking-wider">
-                <th className="py-3 px-3 min-w-[200px]">Description</th>
-                <th className="py-3 px-3 min-w-[145px]">Expenses For</th>
-                <th className="py-3 px-3 min-w-[115px]">Expenses Code</th>
-                <th className="py-3 px-3 min-w-[125px] border-r border-border">Requested By</th>
+              <tr className="bg-muted/95 border-b border-border text-[10px] font-bold text-muted-foreground uppercase tracking-wider">
+                <th className="py-2.5 px-2.5 text-center border-r border-border">#</th>
+                <th className="py-2.5 px-3 min-w-[200px]">Description</th>
+                <th className="py-2.5 px-3 min-w-[140px]">Expenses For</th>
+                <th className="py-2.5 px-3 min-w-[110px]">Expenses Code</th>
+                <th className="py-2.5 px-3 min-w-[120px] border-r border-border">Requested By</th>
 
                 {/* Tsh (TZS) Columns */}
-                <th className="py-3 px-3 text-right min-w-[105px] bg-blue-500/5 text-blue-900 dark:text-blue-300">
+                <th className="py-2.5 px-3 text-right min-w-[100px] bg-blue-50/70 dark:bg-blue-950/40 text-blue-900 dark:text-blue-300">
                   Amount (Tsh)
                 </th>
-                <th className="py-3 px-3 text-right min-w-[105px] bg-blue-500/5 text-blue-900 dark:text-blue-300">
-                  Amount Paid (Tsh)
+                <th className="py-2.5 px-3 text-right min-w-[100px] bg-blue-50/70 dark:bg-blue-950/40 text-blue-900 dark:text-blue-300">
+                  Paid (Tsh)
                 </th>
-                <th className="py-3 px-3 text-right min-w-[105px] bg-blue-500/10 text-blue-950 dark:text-blue-200 border-r border-border font-extrabold">
+                <th className="py-2.5 px-3 text-right min-w-[100px] bg-blue-100/70 dark:bg-blue-950/60 text-blue-950 dark:text-blue-200 border-r border-border font-extrabold">
                   Balance (Tsh)
                 </th>
 
                 {/* USD Columns */}
-                <th className="py-3 px-3 text-right min-w-[95px] bg-emerald-500/5 text-emerald-900 dark:text-emerald-300">
+                <th className="py-2.5 px-3 text-right min-w-[90px] bg-emerald-50/70 dark:bg-emerald-950/40 text-emerald-900 dark:text-emerald-300">
                   Amount (USD)
                 </th>
-                <th className="py-3 px-3 text-right min-w-[105px] bg-emerald-500/5 text-emerald-900 dark:text-emerald-300">
-                  Amount Paid (USD)
+                <th className="py-2.5 px-3 text-right min-w-[95px] bg-emerald-50/70 dark:bg-emerald-950/40 text-emerald-900 dark:text-emerald-300">
+                  Paid (USD)
                 </th>
-                <th className="py-3 px-3 text-right min-w-[95px] bg-emerald-500/10 text-emerald-950 dark:text-emerald-200 border-r border-border font-extrabold">
+                <th className="py-2.5 px-3 text-right min-w-[90px] bg-emerald-100/70 dark:bg-emerald-950/60 text-emerald-950 dark:text-emerald-200 border-r border-border font-extrabold">
                   Balance (USD)
                 </th>
 
-                <th className="py-3 px-3 text-center min-w-[90px]">Paid</th>
-                <th className="py-3 px-3 min-w-[130px]">Received By</th>
-                <th className="py-3 px-2 text-center w-20">Actions</th>
+                <th className="py-2.5 px-3 min-w-[175px]">Mgmt Approval</th>
+                <th className="py-2.5 px-3 text-center min-w-[95px]">Paid</th>
+                <th className="py-2.5 px-3 min-w-[125px]">Received By</th>
+                <th className="py-2.5 px-2 text-center w-20">Actions</th>
               </tr>
             </thead>
 
             <tbody className="divide-y divide-border font-sans">
               {filteredEntries.length === 0 ? (
                 <tr>
-                  <td colSpan={13} className="py-12 text-center text-muted-foreground">
-                    <p className="text-sm font-semibold">No budget line items recorded for this date.</p>
+                  <td colSpan={15} className="py-12 text-center text-muted-foreground">
+                    <p className="text-sm font-semibold">No budget line items match this view.</p>
                     <p className="text-xs mt-1">
-                      Click &quot;Add Expense Line&quot; or &quot;Import Excel&quot; above to add budget entries in Tsh and USD — all lines automatically appear in Download Excel (.xlsx).
+                      Click &quot;Add Expense Line&quot; or &quot;Import Daily Budget (Excel)&quot; above to add budget entries and submit them to Management Approval.
                     </p>
                   </td>
                 </tr>
               ) : (
-                filteredEntries.map((row) => {
+                pagination.pageItems.map((row, idxOnPage) => {
                   const settlement = computeDailyBudgetSettlement(row);
+                  const appStatus = normalizeBudgetApprovalStatus(row.approval_status);
+                  const rowNum = pagination.startIndex + idxOnPage;
+                  const isPayable = canPayBudgetEntry(row);
+
                   return (
-                    <tr key={row.id} className="hover:bg-muted/30 transition-colors group">
+                    <tr
+                      key={row.id}
+                      className={cn(
+                        "hover:bg-muted/30 transition-colors group",
+                        appStatus === "rejected" && "bg-rose-500/[0.04]",
+                        appStatus === "pending_approval" && "bg-amber-500/[0.03]"
+                      )}
+                    >
+                      {/* Checkbox & Line # */}
+                      <td className="py-2.5 px-2.5 text-center border-r border-border">
+                        <div className="flex flex-col items-center gap-0.5">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(selectedIds[row.id])}
+                            onChange={(e) =>
+                              setSelectedIds((prev) => ({
+                                ...prev,
+                                [row.id]: e.target.checked,
+                              }))
+                            }
+                            aria-label={`Select line ${rowNum}`}
+                            className="h-3.5 w-3.5 rounded border-border cursor-pointer"
+                          />
+                          <span className="font-mono text-[9.5px] text-muted-foreground">{rowNum}</span>
+                        </div>
+                      </td>
+
                       {/* 1. DESCRIPTION */}
                       <td className="py-2.5 px-3">
                         <div className="flex items-center gap-1.5 flex-wrap">
@@ -1589,7 +2137,7 @@ export function DailyBudgetLedger({
                         </Badge>
                       </td>
 
-                      {/* 3. REQUESTED BY */}
+                      {/* 4. REQUESTED BY */}
                       <td className="py-2.5 px-3 border-r border-border font-medium text-foreground">
                         {row.requested_by && row.requested_by !== "--" ? (
                           <span className="inline-flex items-center gap-1">
@@ -1601,7 +2149,7 @@ export function DailyBudgetLedger({
                         )}
                       </td>
 
-                      {/* 4. AMOUNT (Tsh) */}
+                      {/* 5. AMOUNT (Tsh) */}
                       <td className="py-2.5 px-3 text-right font-mono font-medium bg-blue-500/5">
                         {row.amount_tzs > 0 ? (
                           Math.round(row.amount_tzs).toLocaleString("en-US")
@@ -1610,7 +2158,7 @@ export function DailyBudgetLedger({
                         )}
                       </td>
 
-                      {/* 5. AMOUNT PAID (Tsh) */}
+                      {/* 6. AMOUNT PAID (Tsh) */}
                       <td className="py-2.5 px-3 text-right font-mono font-medium bg-blue-500/5 text-blue-800 dark:text-blue-400">
                         {row.paid_tzs > 0 ? (
                           Math.round(row.paid_tzs).toLocaleString("en-US")
@@ -1619,7 +2167,7 @@ export function DailyBudgetLedger({
                         )}
                       </td>
 
-                      {/* 6. BALANCE (Tsh) */}
+                      {/* 7. BALANCE (Tsh) */}
                       <td className="py-2.5 px-3 text-right font-mono font-bold border-r border-border bg-blue-500/10">
                         {row.balance_tzs > 0 ? (
                           <span className="text-purple-600 dark:text-purple-400">
@@ -1632,7 +2180,7 @@ export function DailyBudgetLedger({
                         )}
                       </td>
 
-                      {/* 7. AMOUNT (USD) */}
+                      {/* 8. AMOUNT (USD) */}
                       <td className="py-2.5 px-3 text-right font-mono font-medium bg-emerald-500/5">
                         {row.amount_usd > 0 ? (
                           `$${row.amount_usd.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
@@ -1641,7 +2189,7 @@ export function DailyBudgetLedger({
                         )}
                       </td>
 
-                      {/* 8. AMOUNT PAID (USD) */}
+                      {/* 9. AMOUNT PAID (USD) */}
                       <td className="py-2.5 px-3 text-right font-mono font-medium bg-emerald-500/5 text-emerald-800 dark:text-emerald-400">
                         {row.paid_usd > 0 ? (
                           `$${row.paid_usd.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
@@ -1650,7 +2198,7 @@ export function DailyBudgetLedger({
                         )}
                       </td>
 
-                      {/* 9. BALANCE (USD) */}
+                      {/* 10. BALANCE (USD) */}
                       <td className="py-2.5 px-3 text-right font-mono font-bold border-r border-border bg-emerald-500/10">
                         {row.balance_usd > 0 ? (
                           <span className="text-amber-600 dark:text-amber-400">
@@ -1663,9 +2211,94 @@ export function DailyBudgetLedger({
                         )}
                       </td>
 
-                      {/* 10. PAID STATUS */}
+                      {/* 11. MANAGEMENT APPROVAL & REASON NOT TO PAY */}
+                      <td className="py-2.5 px-3">
+                        {appStatus === "approved" ? (
+                          <div className="space-y-0.5">
+                            <Badge className="bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 text-[10px] font-bold">
+                              Approved to Pay
+                            </Badge>
+                            {row.reviewed_by_name && (
+                              <div className="text-[10px] text-muted-foreground truncate max-w-[165px]">
+                                By {row.reviewed_by_name}
+                              </div>
+                            )}
+                          </div>
+                        ) : appStatus === "rejected" ? (
+                          <div className="space-y-1">
+                            <Badge className="bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/30 text-[10px] font-bold gap-1">
+                              <Ban className="h-2.5 w-2.5" /> Do Not Pay
+                            </Badge>
+                            <div
+                              className="text-[10.5px] text-rose-700 dark:text-rose-300 font-medium leading-snug max-w-[190px]"
+                              title={row.rejection_reason || undefined}
+                            >
+                              Reason: {row.rejection_reason || "Rejected by Management"}
+                            </div>
+                            <button
+                              type="button"
+                              disabled={approvalBusy}
+                              onClick={() => void handleSendToManagement([row])}
+                              className="text-[10px] text-primary hover:underline font-semibold cursor-pointer inline-flex items-center gap-0.5"
+                            >
+                              <Send className="h-2.5 w-2.5" /> Resubmit to Mgmt
+                            </button>
+                          </div>
+                        ) : appStatus === "pending_approval" ? (
+                          <div className="space-y-1">
+                            <Badge className="bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-500/30 text-[10px] font-bold">
+                              Pending Mgmt Approval
+                            </Badge>
+                            {canApproveBudget && (
+                              <div className="flex items-center gap-1 pt-0.5">
+                                <button
+                                  type="button"
+                                  disabled={approvalBusy}
+                                  onClick={() => void handleManagementApprove([row])}
+                                  className="px-1.5 py-0.5 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-semibold cursor-pointer"
+                                >
+                                  Pay
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={approvalBusy}
+                                  onClick={() => {
+                                    setRejectTargets([row]);
+                                    setRejectReason("");
+                                  }}
+                                  className="px-1.5 py-0.5 rounded bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-semibold cursor-pointer"
+                                >
+                                  Reject
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          <div className="space-y-1">
+                            <Badge variant="outline" className="text-[10px] text-muted-foreground font-semibold">
+                              Draft
+                            </Badge>
+                            <div>
+                              <button
+                                type="button"
+                                disabled={approvalBusy}
+                                onClick={() => void handleSendToManagement([row])}
+                                className="text-[10px] text-amber-700 dark:text-amber-400 hover:underline font-semibold cursor-pointer inline-flex items-center gap-0.5"
+                              >
+                                <Send className="h-2.5 w-2.5" /> Send to Mgmt
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </td>
+
+                      {/* 12. PAID STATUS */}
                       <td className="py-2.5 px-3 text-center">
-                        {settlement.paidStatus === "paid" ? (
+                        {!isPayable ? (
+                          <Badge variant="outline" className="text-[10px] border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300 font-bold">
+                            Blocked
+                          </Badge>
+                        ) : settlement.paidStatus === "paid" ? (
                           <Badge className="bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 text-[10px] font-bold">
                             Paid
                           </Badge>
@@ -1698,7 +2331,7 @@ export function DailyBudgetLedger({
                         )}
                       </td>
 
-                      {/* 11. RECEIVED BY */}
+                      {/* 13. RECEIVED BY */}
                       <td className="py-2.5 px-3 font-medium text-foreground">
                         {row.received_by && row.received_by !== "--" ? (
                           <span className="inline-flex items-center gap-1">
@@ -1710,7 +2343,7 @@ export function DailyBudgetLedger({
                         )}
                       </td>
 
-                      {/* 12. Row Actions */}
+                      {/* 14. Row Actions */}
                       <td className="py-2.5 px-2 text-center">
                         <div className="flex items-center justify-center gap-1 opacity-80 group-hover:opacity-100 transition-opacity">
                           <Button
@@ -1739,11 +2372,11 @@ export function DailyBudgetLedger({
               )}
             </tbody>
 
-            {/* Totals Summary Row */}
+            {/* Totals Summary Row (All Filtered Items) */}
             {filteredEntries.length > 0 && (
               <tfoot>
                 <tr className="bg-muted/90 border-t-2 border-border font-extrabold text-foreground">
-                  <td colSpan={4} className="py-3 px-3 text-right uppercase tracking-wider text-[11px] border-r border-border">
+                  <td colSpan={5} className="py-3 px-3 text-right uppercase tracking-wider text-[11px] border-r border-border">
                     Daily Totals ({filteredEntries.length} lines):
                   </td>
 
@@ -1769,8 +2402,8 @@ export function DailyBudgetLedger({
                     ${totals.balance_usd.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                   </td>
 
-                  <td colSpan={3} className="py-3 px-3 text-muted-foreground text-[10px]">
-                    Ledger verified
+                  <td colSpan={4} className="py-3 px-3 text-muted-foreground text-[10px]">
+                    Approved: {approvalSummary.approvedCount} · Pending: {approvalSummary.pendingCount} · Rejected: {approvalSummary.rejectedCount}
                   </td>
                 </tr>
               </tfoot>
@@ -1779,174 +2412,113 @@ export function DailyBudgetLedger({
         </div>
       </div>
 
-      {/* Off-screen Sheet for Landscape PDF Capture */}
-      {exportingPdf && (
-        <div
-          ref={pdfSheetRef}
-          style={{ position: "fixed", left: "-10000px", top: 0, width: "1200px" }}
-          className="bg-white text-slate-900 p-8 font-sans space-y-5"
-        >
-          <div className="border-b-2 border-slate-900 pb-3 flex justify-between items-start">
-            <div>
-              <h1 className="text-xl font-black uppercase tracking-wider">
-                {organisation?.name || "LOGISTIXWARE LOGISTICS"}
-              </h1>
-              <h2 className="text-sm font-bold text-slate-700">
-                DAILY BUDGET &amp; DISBURSEMENT LEDGER (TSH &amp; USD)
-              </h2>
+      {/* Pagination Bar for Long Daily Budget Lists */}
+      <DataPaginationBar
+        page={pagination.page}
+        totalPages={pagination.totalPages}
+        pageSize={pagination.pageSize}
+        totalItems={pagination.totalItems}
+        startIndex={pagination.startIndex}
+        endIndex={pagination.endIndex}
+        onPageChange={pagination.setPage}
+        onPageSizeChange={pagination.setPageSize}
+        itemLabel="budget lines"
+      />
+
+      {/* Management Reject ("Do Not Pay") Reason Modal */}
+      <Dialog
+        open={rejectTargets.length > 0}
+        onOpenChange={(open) => {
+          if (!open) {
+            setRejectTargets([]);
+            setRejectReason("");
+          }
+        }}
+      >
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-rose-700 dark:text-rose-300">
+              <XCircle className="h-5 w-5" />
+              Do Not Pay — Reject {rejectTargets.length} Budget Item{rejectTargets.length === 1 ? "" : "s"}
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              Give a clear reason why Management is not approving payment. The Accountant will see this reason directly on the budget line and payment will be blocked until revised.
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-3 py-1">
+            <div className="max-h-28 overflow-y-auto rounded-lg border border-border bg-muted/30 p-2.5 text-xs space-y-1">
+              {rejectTargets.map((item) => (
+                <div key={item.id} className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-foreground truncate">{item.description}</span>
+                  <span className="font-mono text-muted-foreground shrink-0">
+                    {item.amount_tzs > 0 ? `Tsh ${Math.round(item.amount_tzs).toLocaleString()}` : ""}
+                    {item.amount_tzs > 0 && item.amount_usd > 0 ? " + " : ""}
+                    {item.amount_usd > 0 ? `$${item.amount_usd.toFixed(2)}` : ""}
+                  </span>
+                </div>
+              ))}
             </div>
-            <div className="text-right text-xs font-mono">
-              <div><strong>Budget Date:</strong> {date}</div>
-              <div><strong>Generated:</strong> {new Date().toLocaleDateString()}</div>
+
+            <div className="space-y-1.5">
+              <Label className="text-xs font-bold">Quick Reason Presets</Label>
+              <div className="flex flex-wrap gap-1.5">
+                {BUDGET_REJECTION_REASON_PRESETS.map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => setRejectReason(preset)}
+                    className={cn(
+                      "text-[10.5px] px-2 py-1 rounded-md border transition-colors cursor-pointer",
+                      rejectReason === preset
+                        ? "bg-rose-600 text-white border-rose-600 font-semibold"
+                        : "bg-muted/40 text-foreground border-border hover:bg-muted"
+                    )}
+                  >
+                    {preset}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <Label className="text-xs font-bold">Reason Not to Pay *</Label>
+              <Textarea
+                rows={3}
+                value={rejectReason}
+                onChange={(e) => setRejectReason(e.target.value)}
+                placeholder="Explain why Management is holding/rejecting payment for this item..."
+                className="text-xs"
+              />
             </div>
           </div>
 
-          <table className="w-full text-[11px] border border-slate-900 border-collapse">
-            <thead>
-              <tr className="bg-slate-200 border-b border-slate-900 text-[10px] uppercase font-bold">
-                <th className="p-2 border border-slate-900 text-left">Description</th>
-                <th className="p-2 border border-slate-900 text-left">Expenses For</th>
-                <th className="p-2 border border-slate-900 text-left">Expenses Code</th>
-                <th className="p-2 border border-slate-900 text-left">Requested By</th>
-                <th className="p-2 border border-slate-900 text-right">Amount (Tsh)</th>
-                <th className="p-2 border border-slate-900 text-right">Amt Paid (Tsh)</th>
-                <th className="p-2 border border-slate-900 text-right">Balance (Tsh)</th>
-                <th className="p-2 border border-slate-900 text-right">Amount (USD)</th>
-                <th className="p-2 border border-slate-900 text-right">Amt Paid (USD)</th>
-                <th className="p-2 border border-slate-900 text-right">Balance (USD)</th>
-                <th className="p-2 border border-slate-900 text-center">Paid</th>
-                <th className="p-2 border border-slate-900 text-left">Received By</th>
-              </tr>
-            </thead>
-            <tbody>
-              {entries.map((item, idx) => {
-                const st = computeDailyBudgetSettlement(item);
-                return (
-                  <tr key={idx} className="border-b border-slate-400">
-                    <td className="p-1.5 border border-slate-400 font-semibold">{item.description}</td>
-                    <td className="p-1.5 border border-slate-400">{item.expenses_for || "--"}</td>
-                    <td className="p-1.5 border border-slate-400 font-mono">{item.expenses_code || suggestExpenseCode(item.category)}</td>
-                    <td className="p-1.5 border border-slate-400">{item.requested_by || "--"}</td>
-                    <td className="p-1.5 border border-slate-400 text-right font-mono">{item.amount_tzs > 0 ? Math.round(item.amount_tzs).toLocaleString() : "-"}</td>
-                    <td className="p-1.5 border border-slate-400 text-right font-mono">{item.paid_tzs > 0 ? Math.round(item.paid_tzs).toLocaleString() : "-"}</td>
-                    <td className="p-1.5 border border-slate-400 text-right font-mono font-bold">{item.amount_tzs > 0 ? Math.round(item.balance_tzs).toLocaleString() : "-"}</td>
-                    <td className="p-1.5 border border-slate-400 text-right font-mono">{item.amount_usd > 0 ? `$${item.amount_usd.toFixed(2)}` : "-"}</td>
-                    <td className="p-1.5 border border-slate-400 text-right font-mono">{item.paid_usd > 0 ? `$${item.paid_usd.toFixed(2)}` : "-"}</td>
-                    <td className="p-1.5 border border-slate-400 text-right font-mono font-bold">{item.amount_usd > 0 ? `$${item.balance_usd.toFixed(2)}` : "-"}</td>
-                    <td className="p-1.5 border border-slate-400 text-center font-bold uppercase">{st.paidStatus}</td>
-                    <td className="p-1.5 border border-slate-400">{item.received_by || "--"}</td>
-                  </tr>
-                );
-              })}
-              <tr className="font-black bg-slate-100 border-t-2 border-slate-900">
-                <td colSpan={4} className="p-2 border border-slate-900 text-right">TOTALS:</td>
-                <td className="p-2 border border-slate-900 text-right font-mono">{Math.round(totals.amount_tzs).toLocaleString()}</td>
-                <td className="p-2 border border-slate-900 text-right font-mono">{Math.round(totals.paid_tzs).toLocaleString()}</td>
-                <td className="p-2 border border-slate-900 text-right font-mono">{Math.round(totals.balance_tzs).toLocaleString()}</td>
-                <td className="p-2 border border-slate-900 text-right font-mono">${totals.amount_usd.toFixed(2)}</td>
-                <td className="p-2 border border-slate-900 text-right font-mono">${totals.paid_usd.toFixed(2)}</td>
-                <td className="p-2 border border-slate-900 text-right font-mono">${totals.balance_usd.toFixed(2)}</td>
-                <td colSpan={2} className="p-2 border border-slate-900 text-center">—</td>
-              </tr>
-            </tbody>
-          </table>
-
-          <div className="grid grid-cols-4 gap-4 pt-10 text-xs text-center">
-            <div className="border-t border-slate-900 pt-2"><p className="font-bold">Prepared By</p></div>
-            <div className="border-t border-slate-900 pt-2"><p className="font-bold">Reviewed By</p></div>
-            <div className="border-t border-slate-900 pt-2"><p className="font-bold">Approved By (GM)</p></div>
-            <div className="border-t border-slate-900 pt-2"><p className="font-bold">Disbursed / Cashier</p></div>
-          </div>
-        </div>
-      )}
-
-      {/* Printable Corporate Voucher / Audit Sheet (Visible on Print) */}
-      <div className="hidden print:block font-sans text-black p-6 space-y-6" ref={printRef}>
-        <div className="border-b-2 border-black pb-4 flex justify-between items-center">
-          <div>
-            <h1 className="text-xl font-bold uppercase tracking-wider">
-              {organisation?.name || "LOGISTIXWARE / MACHINECARE HUB"}
-            </h1>
-            <h2 className="text-sm font-semibold">DAILY FLEET OPERATING BUDGET &amp; DISBURSEMENT VOUCHER (TSH &amp; USD)</h2>
-            <p className="text-xs text-gray-600">Cross-Border Transport &amp; Haulage Operations</p>
-          </div>
-          <div className="text-right text-xs">
-            <p><strong>Date:</strong> {date}</p>
-            <p><strong>Printed:</strong> {new Date().toLocaleString()}</p>
-            <p><strong>Status:</strong> Approved Ledger</p>
-          </div>
-        </div>
-
-        <table className="w-full text-xs border border-black border-collapse">
-          <thead>
-            <tr className="bg-gray-100 border-b border-black text-[10px]">
-              <th className="p-2 border border-black text-left">DESCRIPTION</th>
-              <th className="p-2 border border-black text-left">EXPENSES FOR</th>
-              <th className="p-2 border border-black text-left">EXPENSES CODE</th>
-              <th className="p-2 border border-black text-left">REQUESTED BY</th>
-              <th className="p-2 border border-black text-right">AMOUNT (TSH)</th>
-              <th className="p-2 border border-black text-right">AMOUNT PAID (TSH)</th>
-              <th className="p-2 border border-black text-right">BALANCE (TSH)</th>
-              <th className="p-2 border border-black text-right">AMOUNT (USD)</th>
-              <th className="p-2 border border-black text-right">AMOUNT PAID (USD)</th>
-              <th className="p-2 border border-black text-right">BALANCE (USD)</th>
-              <th className="p-2 border border-black text-center">PAID</th>
-              <th className="p-2 border border-black text-left">RECEIVED BY</th>
-            </tr>
-          </thead>
-          <tbody>
-            {entries.map((item, idx) => {
-              const st = computeDailyBudgetSettlement(item);
-              return (
-                <tr key={idx} className="border-b border-black">
-                  <td className="p-1.5 border border-black font-medium">{item.description}</td>
-                  <td className="p-1.5 border border-black">{item.expenses_for || "--"}</td>
-                  <td className="p-1.5 border border-black font-mono">{item.expenses_code || suggestExpenseCode(item.category)}</td>
-                  <td className="p-1.5 border border-black">{item.requested_by || "--"}</td>
-                  <td className="p-1.5 border border-black text-right font-mono">{item.amount_tzs > 0 ? Math.round(item.amount_tzs).toLocaleString() : "-"}</td>
-                  <td className="p-1.5 border border-black text-right font-mono">{item.paid_tzs > 0 ? Math.round(item.paid_tzs).toLocaleString() : "-"}</td>
-                  <td className="p-1.5 border border-black text-right font-mono font-bold">{item.amount_tzs > 0 ? Math.round(item.balance_tzs).toLocaleString() : "-"}</td>
-                  <td className="p-1.5 border border-black text-right font-mono">{item.amount_usd > 0 ? `$${item.amount_usd.toFixed(2)}` : "-"}</td>
-                  <td className="p-1.5 border border-black text-right font-mono">{item.paid_usd > 0 ? `$${item.paid_usd.toFixed(2)}` : "-"}</td>
-                  <td className="p-1.5 border border-black text-right font-mono font-bold">{item.amount_usd > 0 ? `$${item.balance_usd.toFixed(2)}` : "-"}</td>
-                  <td className="p-1.5 border border-black text-center uppercase font-bold">{st.paidStatus}</td>
-                  <td className="p-1.5 border border-black">{item.received_by}</td>
-                </tr>
-              );
-            })}
-            <tr className="font-bold bg-gray-100 border-t-2 border-black">
-              <td colSpan={4} className="p-2 border border-black text-right">TOTALS:</td>
-              <td className="p-2 border border-black text-right font-mono">{Math.round(totals.amount_tzs).toLocaleString()}</td>
-              <td className="p-2 border border-black text-right font-mono">{Math.round(totals.paid_tzs).toLocaleString()}</td>
-              <td className="p-2 border border-black text-right font-mono">{Math.round(totals.balance_tzs).toLocaleString()}</td>
-              <td className="p-2 border border-black text-right font-mono">${totals.amount_usd.toFixed(2)}</td>
-              <td className="p-2 border border-black text-right font-mono">${totals.paid_usd.toFixed(2)}</td>
-              <td className="p-2 border border-black text-right font-mono">${totals.balance_usd.toFixed(2)}</td>
-              <td colSpan={2} className="p-2 border border-black">-</td>
-            </tr>
-          </tbody>
-        </table>
-
-        {/* Corporate Signatures */}
-        <div className="grid grid-cols-4 gap-4 pt-12 text-xs text-center">
-          <div className="border-t border-black pt-2">
-            <p className="font-bold">Prepared By</p>
-            <p className="text-[10px] text-gray-500">Fleet Operations Officer</p>
-          </div>
-          <div className="border-t border-black pt-2">
-            <p className="font-bold">Verified By</p>
-            <p className="text-[10px] text-gray-500">Workshop & Transport Lead</p>
-          </div>
-          <div className="border-t border-black pt-2">
-            <p className="font-bold">Authorized By</p>
-            <p className="text-[10px] text-gray-500">Finance Manager / Director</p>
-          </div>
-          <div className="border-t border-black pt-2">
-            <p className="font-bold">Disbursed / Cashier</p>
-            <p className="text-[10px] text-gray-500">Accounts & Cash Office</p>
-          </div>
-        </div>
-      </div>
+          <DialogFooter className="gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={approvalBusy}
+              onClick={() => {
+                setRejectTargets([]);
+                setRejectReason("");
+              }}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              disabled={approvalBusy || rejectReason.trim().length < 3}
+              onClick={() => void handleConfirmManagementReject()}
+              className="bg-rose-600 hover:bg-rose-700 text-white font-semibold gap-1.5"
+            >
+              <Ban className="h-3.5 w-3.5" />
+              Confirm Do Not Pay
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {/* Add / Edit Daily Expense Line Modal */}
       <Dialog open={modalOpen} onOpenChange={setModalOpen}>
@@ -1961,6 +2533,19 @@ export function DailyBudgetLedger({
           </DialogHeader>
 
           <form onSubmit={handleSaveEntry} className="space-y-4 py-2">
+            {editingId && (() => {
+              const target = entries.find((entry) => entry.id === editingId);
+              if (target && normalizeBudgetApprovalStatus(target.approval_status) === "rejected") {
+                return (
+                  <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-800 dark:text-rose-300">
+                    <strong>Management Rejected (Do Not Pay):</strong>{" "}
+                    {target.rejection_reason || "Payment declined."} Revise details below and click{" "}
+                    <strong>Save &amp; Send to Management Approval</strong> to resubmit.
+                  </div>
+                );
+              }
+              return null;
+            })()}
             {/* 1. Description, Expenses For, Expenses Code & Requested By */}
             <div className="space-y-1.5">
               <Label className="text-xs font-bold">DESCRIPTION *</Label>
@@ -2304,7 +2889,7 @@ export function DailyBudgetLedger({
               />
             </div>
 
-            <DialogFooter className="pt-2">
+            <DialogFooter className="pt-2 gap-2 flex-wrap">
               <Button
                 type="button"
                 variant="outline"
@@ -2313,8 +2898,23 @@ export function DailyBudgetLedger({
               >
                 Cancel
               </Button>
-              <Button type="submit" size="sm" className="bg-primary text-primary-foreground font-bold">
-                {editingId ? "Save Changes" : "Record Expense Line"}
+              <Button
+                type="submit"
+                variant="secondary"
+                size="sm"
+                onClick={() => setSubmitOnSaveFlag(false)}
+                className="font-semibold"
+              >
+                {editingId ? "Save Changes" : "Save as Draft"}
+              </Button>
+              <Button
+                type="submit"
+                size="sm"
+                onClick={() => setSubmitOnSaveFlag(true)}
+                className="bg-amber-600 hover:bg-amber-700 text-white font-bold gap-1.5"
+              >
+                <Send className="h-3.5 w-3.5" />
+                Save &amp; Send to Management Approval
               </Button>
             </DialogFooter>
           </form>
@@ -2576,6 +3176,15 @@ export function DailyBudgetLedger({
                   />
                   Use each row&apos;s <code className="font-mono">DATE</code> column when present (supports importing multiple Daily Budgets at once)
                 </label>
+                <label className="flex items-center gap-2 pt-1 cursor-pointer text-[11px] font-semibold text-amber-800 dark:text-amber-300">
+                  <input
+                    type="checkbox"
+                    checked={importSubmitToMgmt}
+                    onChange={(e) => setImportSubmitToMgmt(e.target.checked)}
+                    className="h-3.5 w-3.5 rounded border-amber-500"
+                  />
+                  Send all imported budget lines directly to Management Approval (so GM / Management can accept or reject what to pay)
+                </label>
               </div>
 
               <div className="shrink-0 space-y-1">
@@ -2692,8 +3301,10 @@ export function DailyBudgetLedger({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-border bg-card">
-                      {importPreviewRows.map((r, idx) => (
-                        <tr key={idx} className="hover:bg-muted/20">
+                      {importPagination.pageItems.map((r, pageIdx) => {
+                        const globalIdx = importPagination.startIndex - 1 + pageIdx;
+                        return (
+                        <tr key={globalIdx} className="hover:bg-muted/20">
                           <td className="py-1.5 px-2 font-mono whitespace-nowrap text-muted-foreground">
                             {importUseRowDates ? r.budget_date || importTargetDate : importTargetDate}
                           </td>
@@ -2719,7 +3330,7 @@ export function DailyBudgetLedger({
                             <button
                               type="button"
                               onClick={() =>
-                                setImportPreviewRows((prev) => prev.filter((_, i) => i !== idx))
+                                setImportPreviewRows((prev) => prev.filter((_, i) => i !== globalIdx))
                               }
                               className="text-rose-500 hover:text-rose-700"
                               title="Remove row"
@@ -2728,10 +3339,23 @@ export function DailyBudgetLedger({
                             </button>
                           </td>
                         </tr>
-                      ))}
+                      );
+                      })}
                     </tbody>
                   </table>
                 </div>
+                <DataPaginationBar
+                  compact
+                  page={importPagination.page}
+                  totalPages={importPagination.totalPages}
+                  pageSize={importPagination.pageSize}
+                  totalItems={importPagination.totalItems}
+                  startIndex={importPagination.startIndex}
+                  endIndex={importPagination.endIndex}
+                  onPageChange={importPagination.setPage}
+                  onPageSizeChange={importPagination.setPageSize}
+                  itemLabel="preview rows"
+                />
               </div>
             )}
           </div>

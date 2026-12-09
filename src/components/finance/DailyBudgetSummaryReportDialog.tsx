@@ -1,24 +1,30 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { DataPaginationBar, usePagination } from "@/components/ui/data-pagination";
 import { Calendar, FileDown, FileSpreadsheet, Loader2, Printer, BarChart3 } from "lucide-react";
 import { toast } from "sonner";
-import jsPDF from "jspdf";
-import html2canvas from "html2canvas";
 import { formatDate } from "@/lib/format";
 import {
   buildDailyBudgetPeriodSummary,
   buildBudgetPeriodSummaryXlsx,
   computeDailyBudgetSettlement,
   getDailyBudgetReportRange,
+  getBudgetApprovalLabel,
+  normalizeBudgetApprovalStatus,
   suggestExpenseCode,
   type DailyBudgetEntryLike,
   type DailyBudgetReportPeriod,
 } from "@/lib/dailyBudgetUtils";
+import {
+  exportStructuredLongListPdf,
+  printStructuredLongListHtml,
+  type StructuredLongListPdfOptions,
+} from "@/lib/longListPdf";
 
 interface DailyBudgetSummaryReportDialogProps {
   open: boolean;
@@ -48,8 +54,6 @@ export function DailyBudgetSummaryReportDialog({
   const [loading, setLoading] = useState(false);
   const [exportingPdf, setExportingPdf] = useState(false);
   const [entries, setEntries] = useState<DailyBudgetEntryLike[]>([]);
-
-  const sheetRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (open) {
@@ -103,6 +107,8 @@ export function DailyBudgetSummaryReportDialog({
                 paid_usd: Number(d.paid_usd || 0),
                 balance_usd: Number(d.balance_usd ?? (Number(d.amount_usd || 0) - Number(d.paid_usd || 0))),
                 received_by: d.received_by || "",
+                approval_status: normalizeBudgetApprovalStatus(d.approval_status),
+                rejection_reason: d.rejection_reason || null,
               }))
             );
           } else {
@@ -142,6 +148,8 @@ export function DailyBudgetSummaryReportDialog({
     () => buildDailyBudgetPeriodSummary(entries, { period, weekDate, monthValue, yearValue }),
     [entries, period, weekDate, monthValue, yearValue]
   );
+
+  const entriesPagination = usePagination(summary.entries, 50);
 
   const availableYears = useMemo(() => {
     const y = new Date().getFullYear();
@@ -189,47 +197,196 @@ export function DailyBudgetSummaryReportDialog({
     }
   };
 
+  const buildSummaryPdfSpec = (): StructuredLongListPdfOptions => {
+    const orgName = organisation?.name || "LOGISTIXWARE";
+    const isYearly = period === "yearly";
+    const periodWord = period === "weekly" ? "WEEKLY" : period === "monthly" ? "MONTHLY" : "YEARLY";
+
+    if (isYearly && summary.entries.length > 0) {
+      return {
+        fileName: `Daily_Budget_Report_${summary.fileSlug}.pdf`,
+        orientation: "landscape",
+        organisationName: orgName,
+        title: `${periodWord} BUDGET SPEND REPORT — ${summary.periodLabel}`,
+        subtitle: `Consolidated from Daily Budgets (${summary.startDate} to ${summary.endDate}) · ${summary.entryCount} total budget lines.`,
+        metaLines: [
+          { label: "Period", value: summary.periodLabel },
+          { label: "Date Range", value: `${summary.startDate} to ${summary.endDate}` },
+          { label: "Total Entries", value: String(summary.entryCount) },
+        ],
+        kpis: [
+          {
+            label: "Total Budget (Tsh)",
+            value: `Tsh ${summary.totals.amountTzs.toLocaleString()}`,
+            sublabel: `Paid: ${summary.totals.paidTzs.toLocaleString()} | Bal: ${summary.totals.balanceTzs.toLocaleString()}`,
+            tone: "blue",
+          },
+          {
+            label: "Total Budget (USD)",
+            value: `$${summary.totals.amountUsd.toFixed(2)}`,
+            sublabel: `Paid: $${summary.totals.paidUsd.toFixed(2)} | Bal: $${summary.totals.balanceUsd.toFixed(2)}`,
+            tone: "emerald",
+          },
+          {
+            label: "Active Months",
+            value: `${summary.byTimeBucket.filter((b) => b.count > 0).length} / 12`,
+            sublabel: `${summary.entryCount} budget lines`,
+            tone: "default",
+          },
+        ],
+        columns: [
+          { key: "bucket", label: "Month", weight: 1.8, bold: true },
+          { key: "count", label: "Entries", weight: 0.7, align: "right" },
+          { key: "amount_tzs", label: "Amount (Tsh)", weight: 1.3, align: "right" },
+          { key: "paid_tzs", label: "Paid (Tsh)", weight: 1.2, align: "right" },
+          { key: "balance_tzs", label: "Balance (Tsh)", weight: 1.3, align: "right", bold: true },
+          { key: "amount_usd", label: "Amount (USD)", weight: 1.1, align: "right" },
+          { key: "paid_usd", label: "Paid (USD)", weight: 1.1, align: "right" },
+          { key: "balance_usd", label: "Balance (USD)", weight: 1.1, align: "right", bold: true },
+        ],
+        rows: summary.byTimeBucket.map((b) => ({
+          cells: {
+            bucket: b.label,
+            count: b.count,
+            amount_tzs: b.amountTzs.toLocaleString(),
+            paid_tzs: b.paidTzs.toLocaleString(),
+            balance_tzs: b.balanceTzs.toLocaleString(),
+            amount_usd: `$${b.amountUsd.toFixed(2)}`,
+            paid_usd: `$${b.paidUsd.toFixed(2)}`,
+            balance_usd: `$${b.balanceUsd.toFixed(2)}`,
+          },
+        })),
+        totalsRow: {
+          bucket: `GRAND TOTAL (${summary.periodLabel})`,
+          count: summary.entryCount,
+          amount_tzs: summary.totals.amountTzs.toLocaleString(),
+          paid_tzs: summary.totals.paidTzs.toLocaleString(),
+          balance_tzs: summary.totals.balanceTzs.toLocaleString(),
+          amount_usd: `$${summary.totals.amountUsd.toFixed(2)}`,
+          paid_usd: `$${summary.totals.paidUsd.toFixed(2)}`,
+          balance_usd: `$${summary.totals.balanceUsd.toFixed(2)}`,
+        },
+        signatures: [
+          "Prepared By (Finance Officer)",
+          "Reviewed By (Financial Controller)",
+          "Approved By (General Manager)",
+        ],
+        footerNote: `${orgName} · Yearly Budget Spend Report (${summary.periodLabel})`,
+      };
+    }
+
+    return {
+      fileName: `Daily_Budget_Report_${summary.fileSlug}.pdf`,
+      orientation: "landscape",
+      organisationName: orgName,
+      title: `${periodWord} BUDGET SPEND REGISTER — ${summary.periodLabel}`,
+      subtitle: `Itemized Daily Budgets (${summary.startDate} to ${summary.endDate}) · Multi-page export with repeating headers.`,
+      metaLines: [
+        { label: "Period", value: summary.periodLabel },
+        { label: "Date Range", value: `${summary.startDate} to ${summary.endDate}` },
+        { label: "Total Lines", value: String(summary.entryCount) },
+      ],
+      kpis: [
+        {
+          label: "Total Budget (Tsh)",
+          value: `Tsh ${summary.totals.amountTzs.toLocaleString()}`,
+          sublabel: `Paid: ${summary.totals.paidTzs.toLocaleString()} | Bal: ${summary.totals.balanceTzs.toLocaleString()}`,
+          tone: "blue",
+        },
+        {
+          label: "Total Budget (USD)",
+          value: `$${summary.totals.amountUsd.toFixed(2)}`,
+          sublabel: `Paid: $${summary.totals.paidUsd.toFixed(2)} | Bal: $${summary.totals.balanceUsd.toFixed(2)}`,
+          tone: "emerald",
+        },
+        {
+          label: "Expense Codes",
+          value: String(summary.byExpenseCode.length),
+          sublabel: `${summary.entryCount} itemized lines`,
+          tone: "default",
+        },
+      ],
+      columns: [
+        { key: "idx", label: "#", weight: 0.45, align: "center" },
+        { key: "date", label: "Date", weight: 0.95 },
+        { key: "description", label: "Description", weight: 2.2, bold: true },
+        { key: "expenses_for", label: "Expenses For", weight: 1.45 },
+        { key: "code", label: "Code", weight: 0.9 },
+        { key: "requested_by", label: "Requested By", weight: 1.1 },
+        { key: "amount_tzs", label: "Amt (Tsh)", weight: 1.1, align: "right" },
+        { key: "paid_tzs", label: "Paid (Tsh)", weight: 1.0, align: "right" },
+        { key: "balance_tzs", label: "Bal (Tsh)", weight: 1.05, align: "right", bold: true },
+        { key: "amount_usd", label: "Amt (USD)", weight: 0.95, align: "right" },
+        { key: "balance_usd", label: "Bal (USD)", weight: 0.95, align: "right", bold: true },
+        { key: "approval", label: "Mgmt Approval", weight: 1.55 },
+        { key: "received_by", label: "Received By", weight: 1.1 },
+      ],
+      rows: summary.entries.map((row, idx) => {
+        const st = computeDailyBudgetSettlement(row);
+        const appSt = normalizeBudgetApprovalStatus(row.approval_status);
+        return {
+          tone:
+            appSt === "rejected" ? "rejected" : appSt === "approved" ? "approved" : appSt === "pending_approval" ? "pending" : "default",
+          cells: {
+            idx: idx + 1,
+            date: row.budget_date,
+            description: row.description,
+            expenses_for: row.expenses_for || "--",
+            code: row.expenses_code || suggestExpenseCode(row.category),
+            requested_by: row.requested_by || "--",
+            amount_tzs: st.amountTzs > 0 ? st.amountTzs.toLocaleString() : "-",
+            paid_tzs: st.paidTzs > 0 ? st.paidTzs.toLocaleString() : "-",
+            balance_tzs: st.amountTzs > 0 ? st.balanceTzs.toLocaleString() : "-",
+            amount_usd: st.amountUsd > 0 ? `$${st.amountUsd.toFixed(2)}` : "-",
+            balance_usd: st.amountUsd > 0 ? `$${st.balanceUsd.toFixed(2)}` : "-",
+            approval:
+              appSt === "rejected"
+                ? `DO NOT PAY: ${row.rejection_reason || "Rejected"}`
+                : getBudgetApprovalLabel(appSt),
+            received_by: row.received_by || "--",
+          },
+        };
+      }),
+      totalsRow: {
+        description: `GRAND TOTAL (${summary.entryCount} lines)`,
+        amount_tzs: summary.totals.amountTzs.toLocaleString(),
+        paid_tzs: summary.totals.paidTzs.toLocaleString(),
+        balance_tzs: summary.totals.balanceTzs.toLocaleString(),
+        amount_usd: `$${summary.totals.amountUsd.toFixed(2)}`,
+        balance_usd: `$${summary.totals.balanceUsd.toFixed(2)}`,
+      },
+      signatures: [
+        "Prepared By (Finance Officer)",
+        "Reviewed By (Financial Controller)",
+        "Approved By (General Manager)",
+      ],
+      footerNote: `${orgName} · ${periodWord} Budget Report (${summary.periodLabel})`,
+    };
+  };
+
   const handleDownloadPdf = async () => {
-    if (!sheetRef.current) return;
+    if (summary.entries.length === 0) {
+      toast.info("No daily budget records in this period to download as PDF.");
+      return;
+    }
     setExportingPdf(true);
     try {
-      const canvas = await html2canvas(sheetRef.current, {
-        scale: 2,
-        useCORS: true,
-        backgroundColor: "#ffffff",
-        logging: false,
-      });
-
-      const pdf = new jsPDF({ orientation: "landscape", unit: "mm", format: "a4" });
-      const pageWidth = pdf.internal.pageSize.getWidth();
-      const pageHeight = pdf.internal.pageSize.getHeight();
-      const margin = 8;
-      const usableWidth = pageWidth - margin * 2;
-      const usableHeight = pageHeight - margin * 2;
-      const imgData = canvas.toDataURL("image/png");
-      const imgHeight = (canvas.height * usableWidth) / canvas.width;
-
-      let heightLeft = imgHeight;
-      let position = margin;
-      pdf.addImage(imgData, "PNG", margin, position, usableWidth, imgHeight);
-      heightLeft -= usableHeight;
-
-      while (heightLeft > 1) {
-        position = margin - (imgHeight - heightLeft);
-        pdf.addPage();
-        pdf.addImage(imgData, "PNG", margin, position, usableWidth, imgHeight);
-        heightLeft -= usableHeight;
-      }
-
-      const fileName = `Daily_Budget_Report_${summary.fileSlug}.pdf`;
-      pdf.save(fileName);
-      toast.success(`Downloaded ${fileName}`);
+      const { fileName, pageCount } = exportStructuredLongListPdf(buildSummaryPdfSpec());
+      toast.success(`Downloaded ${fileName} (${pageCount} page${pageCount === 1 ? "" : "s"})`);
     } catch (err) {
       console.error("Budget summary PDF export failed:", err);
-      toast.error("Could not generate PDF. Please try Print to PDF.");
+      toast.error("Could not generate PDF. Please try Print.");
     } finally {
       setExportingPdf(false);
     }
+  };
+
+  const handlePrint = () => {
+    if (summary.entries.length === 0) {
+      toast.info("No daily budget records in this period to print.");
+      return;
+    }
+    printStructuredLongListHtml(buildSummaryPdfSpec());
   };
 
   const handleExportCsv = () => {
@@ -283,26 +440,6 @@ export function DailyBudgetSummaryReportDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-h-[94vh] overflow-y-auto sm:max-w-6xl p-4 sm:p-6">
-        <style>{`
-          @media print {
-            body * { visibility: hidden !important; }
-            #daily-budget-summary-report, #daily-budget-summary-report * { visibility: visible !important; }
-            #daily-budget-summary-report {
-              position: fixed !important;
-              left: 0 !important;
-              top: 0 !important;
-              width: 100vw !important;
-              padding: 8mm !important;
-              background: #ffffff !important;
-              color: #0f172a !important;
-              border: none !important;
-              box-shadow: none !important;
-              z-index: 9999999 !important;
-            }
-            @page { size: A4 landscape; margin: 8mm; }
-          }
-        `}</style>
-
         <DialogHeader className="print:hidden">
           <div className="flex flex-wrap items-center justify-between gap-2 pr-6">
             <div>
@@ -326,7 +463,7 @@ export function DailyBudgetSummaryReportDialog({
               <Button variant="outline" size="sm" onClick={handleExportCsv} className="gap-1.5 text-xs">
                 CSV
               </Button>
-              <Button variant="outline" size="sm" onClick={() => window.print()} className="gap-1.5 text-xs">
+              <Button variant="outline" size="sm" onClick={handlePrint} className="gap-1.5 text-xs">
                 <Printer className="h-3.5 w-3.5" /> Print
               </Button>
               <Button
@@ -413,7 +550,6 @@ export function DailyBudgetSummaryReportDialog({
         ) : (
           <div
             id="daily-budget-summary-report"
-            ref={sheetRef}
             className="rounded-xl border border-slate-200 bg-white text-slate-900 p-6 space-y-5 shadow-xs"
           >
             {/* Header */}
@@ -642,7 +778,7 @@ export function DailyBudgetSummaryReportDialog({
                         </tr>
                       </thead>
                       <tbody>
-                        {summary.entries.map((row) => {
+                        {entriesPagination.pageItems.map((row) => {
                           const st = computeDailyBudgetSettlement(row);
                           return (
                             <tr key={row.id} className="border-b border-slate-200">
@@ -663,6 +799,19 @@ export function DailyBudgetSummaryReportDialog({
                         })}
                       </tbody>
                     </table>
+                    <DataPaginationBar
+                      compact
+                      className="mt-2 bg-slate-50 border-slate-200 text-slate-700"
+                      page={entriesPagination.page}
+                      totalPages={entriesPagination.totalPages}
+                      pageSize={entriesPagination.pageSize}
+                      totalItems={entriesPagination.totalItems}
+                      startIndex={entriesPagination.startIndex}
+                      endIndex={entriesPagination.endIndex}
+                      onPageChange={entriesPagination.setPage}
+                      onPageSizeChange={entriesPagination.setPageSize}
+                      itemLabel="budget lines"
+                    />
                   </div>
                 )}
               </>
