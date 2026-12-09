@@ -74,7 +74,7 @@ export default function DriverProfilePrint() {
       ? organisation.name
       : user?.user_metadata?.company_name ||
         user?.user_metadata?.organisation_name ||
-        "LOGISTIXWARE LOGISTICS & HAULAGE LTD";
+        "MachineCare Fleet Operations";
 
   if (loading) return <PageLoader />;
 

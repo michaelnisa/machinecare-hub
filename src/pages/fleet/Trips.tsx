@@ -4732,7 +4732,7 @@ export function SafariFloatSurrenderDialog({
               <div className="border-b-2 border-slate-900 pb-3 flex justify-between items-start">
                 <div>
                   <h2 className="text-xl font-black uppercase tracking-wider text-slate-900">
-                    {organisation?.name || "LOGISTIXWARE LOGISTICS LIMITED"}
+                    {organisation?.name || "MachineCare Fleet Operations"}
                   </h2>
                   <p className="text-xs text-slate-600 font-medium">
                     Commercial Fleet Operations · Road Cash &amp; Safari Float Reconciliation

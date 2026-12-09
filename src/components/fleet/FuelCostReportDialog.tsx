@@ -49,7 +49,7 @@ export function FuelCostReportDialog({
   onOpenChange,
   logs,
   machines,
-  organisationName = "LOGISTIXWARE LOGISTICS",
+  organisationName = "MachineCare Fleet",
   extraStations = [],
   defaultStation = "all",
 }: FuelCostReportDialogProps) {

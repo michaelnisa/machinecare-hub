@@ -534,7 +534,7 @@ export default function DriverPortal() {
             </div>
             <div>
               <span className="font-bold text-sm tracking-tight text-foreground block leading-tight">
-                {organisation?.name || "LOGISTIXWARE FLEET"}
+                {organisation?.name || "MachineCare Fleet"}
               </span>
               <span className="text-[10px] text-muted-foreground uppercase font-bold tracking-wider block">
                 {t.portalTitle}

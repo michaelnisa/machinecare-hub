@@ -778,7 +778,7 @@ export default function FuelAccounts() {
         onOpenChange={setReportOpen}
         logs={fuelLogs}
         machines={machines}
-        organisationName={organisation?.name || "LOGISTIXWARE LOGISTICS"}
+        organisationName={organisation?.name || "MachineCare Fleet"}
         extraStations={requisitions.map((r) => r.filling_station).filter(Boolean)}
       />
     </div>

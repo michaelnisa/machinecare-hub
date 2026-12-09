@@ -66,14 +66,14 @@ export interface PaymentAccountSettings {
 }
 
 export const DEFAULT_PAYMENT_ACCOUNTS: PaymentAccountSettings = {
-  bankName: "CRDB Bank PLC",
-  accountName: "LOGISTIXWARE LOGISTICS LIMITED",
-  accountNumberTzs: "0150244891000",
-  accountNumberUsd: "0250244891000",
-  swiftCode: "CORUTZTZ",
-  branch: "Dar es Salaam Main Branch",
-  mobileMoneyName: "M-Pesa / Tigo Pesa Merchant",
-  mobileMoneyNumber: "Lipa Namba: 5549021 (LOGISTIXWARE)",
+  bankName: "",
+  accountName: "",
+  accountNumberTzs: "",
+  accountNumberUsd: "",
+  swiftCode: "",
+  branch: "",
+  mobileMoneyName: "Mobile Money Merchant",
+  mobileMoneyNumber: "",
   paymentInstructions: "Please quote the Receipt / Order Reference number when making bank deposits or mobile money transfers.",
 };
 

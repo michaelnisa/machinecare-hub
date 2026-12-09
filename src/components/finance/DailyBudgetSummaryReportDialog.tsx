@@ -194,7 +194,7 @@ export function DailyBudgetSummaryReportDialog({
     try {
       const xlsxBytes = buildBudgetPeriodSummaryXlsx(
         summary,
-        organisation?.name || "LOGISTIXWARE"
+        organisation?.name || "MachineCare Fleet"
       );
       const blob = new Blob([new Uint8Array(xlsxBytes)], {
         type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -215,7 +215,7 @@ export function DailyBudgetSummaryReportDialog({
   };
 
   const buildSummaryPdfSpec = (): StructuredLongListPdfOptions => {
-    const orgName = organisation?.name || "LOGISTIXWARE";
+    const orgName = organisation?.name || "MachineCare Fleet";
     const isYearly = period === "yearly";
     const periodWord = period === "weekly" ? "WEEKLY" : period === "monthly" ? "MONTHLY" : "YEARLY";
 
@@ -573,7 +573,7 @@ export function DailyBudgetSummaryReportDialog({
             <div className="border-b-2 border-slate-900 pb-3 flex flex-wrap justify-between items-start gap-3">
               <div>
                 <h2 className="text-xl font-black uppercase tracking-wide text-slate-900">
-                  {organisation?.name || "LOGISTIXWARE LOGISTICS"}
+                  {organisation?.name || "MachineCare Fleet"}
                 </h2>
                 <p className="text-xs font-bold uppercase tracking-wider text-blue-700 mt-0.5">
                   {period === "weekly"

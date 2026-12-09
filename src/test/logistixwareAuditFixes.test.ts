@@ -15,6 +15,12 @@ import {
   changeDriverPinServer,
 } from "@/lib/fleet-metadata";
 import {
+  LOGISTIXWARE_ORG_ID,
+  isLogistixwareFrozenAccount,
+  shouldApplyLogisticsFleetChange,
+  getNeutralCompanyName,
+} from "@/lib/logistixwareFreeze";
+import {
   computeTripBillingEstimate,
   isTripLinkedToActiveInvoice,
   isImmediateCashFuelLog,
@@ -413,6 +419,23 @@ describe("Logistixware Audit Fixes — Regression Suite", () => {
       } finally {
         (supabase as any).rpc = origRpc;
       }
+    });
+
+    it("excludes frozen Logistixware account from future Logistics & Fleet rollouts by default", () => {
+      const logistix = { id: LOGISTIXWARE_ORG_ID, name: "LOGISTIXWARE", is_frozen: true };
+      const otherFleet = { id: "22222222-2222-2222-2222-222222222222", name: "Safari Haulage Ltd", is_frozen: false };
+
+      expect(isLogistixwareFrozenAccount(logistix)).toBe(true);
+      expect(isLogistixwareFrozenAccount(LOGISTIXWARE_ORG_ID)).toBe(true);
+      expect(isLogistixwareFrozenAccount(otherFleet)).toBe(false);
+
+      expect(shouldApplyLogisticsFleetChange(logistix)).toBe(false);
+      expect(shouldApplyLogisticsFleetChange(logistix, "new_fleet_dispatch_v2")).toBe(false);
+      expect(shouldApplyLogisticsFleetChange(otherFleet)).toBe(true);
+      expect(shouldApplyLogisticsFleetChange(otherFleet, "new_fleet_dispatch_v2")).toBe(true);
+
+      expect(getNeutralCompanyName(null)).toBe("MachineCare Fleet Operations");
+      expect(getNeutralCompanyName(otherFleet)).toBe("Safari Haulage Ltd");
     });
   });
 });

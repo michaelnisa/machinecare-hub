@@ -129,7 +129,7 @@ export default function AccountantReceiptPrint() {
 
   const isSparePart = receipt.receipt_type === "spare_part";
   const isMaintenance = receipt.receipt_type === "maintenance_service";
-  const companyName = org?.name || "LOGISTIXWARE LOGISTICS LIMITED";
+  const companyName = org?.name || "MachineCare Fleet Operations";
 
   return (
     <div className="min-h-screen bg-slate-100 dark:bg-slate-950 p-4 md:p-8 text-slate-900 print:bg-white print:p-0">

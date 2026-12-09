@@ -1221,7 +1221,7 @@ export function DailyBudgetLedger({
     try {
       const xlsxBytes = buildBudgetLedgerXlsx(entries, {
         date,
-        organisationName: organisation?.name || "LOGISTIXWARE",
+        organisationName: organisation?.name || "MachineCare Fleet",
         includeTotalsRow: true,
       });
       const blob = new Blob([new Uint8Array(xlsxBytes)], {
@@ -1505,7 +1505,7 @@ export function DailyBudgetLedger({
     return {
       fileName: `Daily_Budget_${date}.pdf`,
       orientation: "landscape",
-      organisationName: organisation?.name || "LOGISTIXWARE LOGISTICS",
+      organisationName: organisation?.name || "MachineCare Fleet",
       title: "DAILY BUDGET & MANAGEMENT PAYMENT APPROVAL LEDGER (TSH & USD)",
       subtitle:
         approvalFilter === "all"

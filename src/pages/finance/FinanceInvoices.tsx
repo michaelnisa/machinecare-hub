@@ -1764,7 +1764,7 @@ export default function FinanceInvoices() {
                       </span>
                     </div>
                     <div className="flex justify-between items-baseline text-[9px] text-slate-500">
-                      <span className="font-bold text-slate-800">{organisation?.name || "LOGISTIXWARE"}</span>
+                      <span className="font-bold text-slate-800">{organisation?.name || "MachineCare Fleet"}</span>
                       <span className="font-mono">Date: {formatDate(printInvoice.issued_at)}</span>
                     </div>
                   </div>

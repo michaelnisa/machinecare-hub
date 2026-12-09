@@ -787,7 +787,7 @@ export function buildBudgetPeriodSummaryXlsx(
       : "YEARLY BUDGET SPEND REPORT (FROM DAILY BUDGETS)";
 
   rows.push([
-    organisationName || "LOGISTIXWARE",
+    organisationName || "MachineCare Fleet",
     periodTitle,
     summary.periodLabel,
     `${summary.startDate} to ${summary.endDate}`,
@@ -1230,7 +1230,7 @@ export function buildBudgetLedgerXlsx(
     "SETTLEMENT & VERIFICATION",
     "",
     `DATE: ${options.date}`,
-    options.organisationName || "LOGISTIXWARE",
+    options.organisationName || "MachineCare Fleet",
   ]);
 
   // Row 2: Exact column headers
