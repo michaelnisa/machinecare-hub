@@ -31,6 +31,7 @@ export interface DriverMoneyRequest {
   currency: "TZS" | "USD";
   payment_method: DriverMoneyPaymentMethod;
   payment_phone?: string | null;
+  phone_verified?: boolean;
   reason: string;
   gps_location?: string | null;
   status: DriverMoneyStatus;

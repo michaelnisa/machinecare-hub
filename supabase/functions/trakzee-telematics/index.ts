@@ -661,6 +661,7 @@ async function fetchTrakzeeAlertData(
       method: "POST",
       headers: { "Content-Type": "application/json", "auth-code": token },
       body: JSON.stringify(payload1),
+      redirect: "error",
       signal: AbortSignal.timeout(15000),
     });
     lastHttp = res1.status;
@@ -719,6 +720,7 @@ async function fetchTrakzeeAlertData(
       method: "POST",
       headers: { "Content-Type": "application/json", "auth-code": token },
       body: JSON.stringify(payload2),
+      redirect: "error",
       signal: AbortSignal.timeout(15000),
     });
     lastHttp = res2.status;
@@ -953,23 +955,40 @@ async function resolveTrakzeeCredentials(
     .eq("organisation_id", orgId)
     .maybeSingle();
 
-  const isLogistix =
-    orgId === "df6b0c4b-e56b-4694-838a-0381eb480043" ||
-    String(orgRow?.name || "").toLowerCase().includes("logistix");
+  // SECURITY: Strict UUID match ONLY — never match org names by substring
+  const isLogistix = orgId === "df6b0c4b-e56b-4694-838a-0381eb480043";
 
   const envUser = isLogistix ? (Deno.env.get("TRAKZEE_LOGISTIX_USERNAME") ?? "") : "";
   const envPass = isLogistix ? (Deno.env.get("TRAKZEE_LOGISTIX_PASSWORD") ?? "") : "";
 
+  const savedServerUrl = assertSafeExternalUrl(
+    sanitizeString(orgRow?.trakzee_server_url || "https://trakzee.uffizio.com/webservice", 200),
+  );
   const rawServerUrl = sanitizeString(
-    (allowBodyCreds && bodyOverride?.server_url) || orgRow?.trakzee_server_url || "https://trakzee.uffizio.com/webservice",
+    (allowBodyCreds && bodyOverride?.server_url) || savedServerUrl,
     200,
   );
   const serverUrl = assertSafeExternalUrl(rawServerUrl);
+
+  // SECURITY: Never transmit server-stored Trakzee passwords to a different caller-supplied server_url
+  const isCustomServerUrl =
+    allowBodyCreds &&
+    Boolean(bodyOverride?.server_url) &&
+    serverUrl.toLowerCase() !== savedServerUrl.toLowerCase();
+
+  if (isCustomServerUrl && (!bodyOverride?.username || !bodyOverride?.password)) {
+    throw new Error(
+      "Explicit Trakzee username and password are required when testing a different server URL",
+    );
+  }
+
   const username = sanitizeString(
-    (allowBodyCreds && bodyOverride?.username) || sec?.trakzee_username || orgRow?.trakzee_username || envUser,
+    (allowBodyCreds && bodyOverride?.username) ||
+      (isCustomServerUrl ? "" : sec?.trakzee_username || orgRow?.trakzee_username || envUser),
   );
   const password = String(
-    (allowBodyCreds && bodyOverride?.password) || sec?.trakzee_password || envPass || "",
+    (allowBodyCreds && bodyOverride?.password) ||
+      (isCustomServerUrl ? "" : sec?.trakzee_password || envPass || ""),
   ).trim();
   const companyName = sanitizeString(
     (allowBodyCreds && bodyOverride?.company_name) || orgRow?.trakzee_company_name || (isLogistix ? "LOGISTIXWARE" : ""),
@@ -1129,6 +1148,7 @@ Deno.serve(async (req) => {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ username, password }),
+        redirect: "error",
         signal: AbortSignal.timeout(15000),
       });
       const loginParsed = await safeParseJson(loginRes);
@@ -1145,6 +1165,7 @@ Deno.serve(async (req) => {
         method: "POST",
         headers: { "Content-Type": "application/json", "auth-code": token },
         body: JSON.stringify({ company_names: companyName, format: "json" }),
+        redirect: "error",
         signal: AbortSignal.timeout(20000),
       });
       const liveParsed = await safeParseJson(liveRes);
@@ -1270,6 +1291,7 @@ Deno.serve(async (req) => {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ username, password }),
+          redirect: "error",
           signal: AbortSignal.timeout(15000),
         });
       } catch (netErr: any) {
@@ -1427,6 +1449,7 @@ Deno.serve(async (req) => {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ username, password }),
+          redirect: "error",
           signal: AbortSignal.timeout(15000),
         });
       } catch (netErr: any) {
@@ -1476,6 +1499,7 @@ Deno.serve(async (req) => {
             "auth-code": token,
           },
           body: JSON.stringify(requestPayload),
+          redirect: "error",
           signal: AbortSignal.timeout(20000),
         });
       } catch (netErr: any) {
@@ -2125,6 +2149,7 @@ Deno.serve(async (req) => {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ username, password }),
+          redirect: "error",
           signal: AbortSignal.timeout(15000),
         });
       } catch (netErr: any) {
@@ -2253,6 +2278,7 @@ Deno.serve(async (req) => {
             method: "POST",
             headers: { "Content-Type": "application/json", "auth-code": token },
             body: JSON.stringify({ company_names: companyName, format: "json" }),
+            redirect: "error",
             signal: AbortSignal.timeout(20000),
           }
         );

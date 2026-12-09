@@ -241,7 +241,7 @@ def create_integration(payload: Dict[str, Any], x_organisation_id: str = Depends
 @app.post("/api/v1/integrations/{integration_id}/test")
 async def test_integration(integration_id: str, x_organisation_id: str = Depends(get_tenant_id)):
     try:
-        return await service.test_integration(integration_id)
+        return await service.test_integration(integration_id, organization_id=x_organisation_id)
     except IntegrationError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
@@ -250,23 +250,32 @@ async def trigger_sync(integration_id: str, payload: Dict[str, Any], x_organisat
     entity_type = payload.get("entity_type", "parts")
     limit = payload.get("limit", 100)
     try:
-        return await service.trigger_sync(integration_id=integration_id, entity_type=entity_type, limit=limit)
+        return await service.trigger_sync(integration_id=integration_id, organization_id=x_organisation_id, entity_type=entity_type, limit=limit)
     except IntegrationError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
 @app.get("/api/v1/integrations/{integration_id}/sync-history")
 def get_sync_history(integration_id: str, x_organisation_id: str = Depends(get_tenant_id)):
-    return service.get_sync_history(integration_id)
+    try:
+        return service.get_sync_history(integration_id, organization_id=x_organisation_id)
+    except IntegrationError as e:
+        raise HTTPException(status_code=404, detail=str(e))
 
 @app.get("/api/v1/integrations/{integration_id}/mappings")
 def get_mappings(integration_id: str, x_organisation_id: str = Depends(get_tenant_id)):
-    return service.get_mappings(integration_id)
+    try:
+        return service.get_mappings(integration_id, organization_id=x_organisation_id)
+    except IntegrationError as e:
+        raise HTTPException(status_code=404, detail=str(e))
 
 @app.put("/api/v1/integrations/{integration_id}/mappings")
 def update_mappings(integration_id: str, payload: Dict[str, Any], x_organisation_id: str = Depends(get_tenant_id)):
     entity_type = payload.get("entity_type", "part")
     rules = payload.get("rules", [])
-    return service.update_mappings(integration_id, entity_type, rules)
+    try:
+        return service.update_mappings(integration_id, x_organisation_id, entity_type, rules)
+    except IntegrationError as e:
+        raise HTTPException(status_code=404, detail=str(e))
 
 @app.post("/api/v1/integrations/test-mapping")
 def test_mapping(payload: Dict[str, Any], x_organisation_id: str = Depends(get_tenant_id)):

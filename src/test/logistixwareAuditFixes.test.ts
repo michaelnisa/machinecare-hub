@@ -9,6 +9,12 @@ import {
   getDriverMoneyCategoryLabel,
 } from "@/services/driverMoneyRequestService";
 import {
+  serializeDriverPayload,
+  verifyDriverPinServer,
+  setupOrResetDriverPinServer,
+  changeDriverPinServer,
+} from "@/lib/fleet-metadata";
+import {
   computeTripBillingEstimate,
   isTripLinkedToActiveInvoice,
   isImmediateCashFuelLog,
@@ -335,6 +341,78 @@ describe("Logistixware Audit Fixes — Regression Suite", () => {
           { method: "mobile_money", reference: "  " },
         ),
       ).rejects.toThrow(/reference/i);
+    });
+  });
+
+  describe("Critical & High Security Hardening", () => {
+    it("never serializes plaintext login_pin into drivers.notes", () => {
+      const payload = serializeDriverPayload({
+        full_name: "Hassan Juma",
+        phone: "+255712000111",
+        status: "active",
+        login_pin: "4321",
+      });
+      const notes = JSON.parse(payload.notes);
+      expect(notes.login_pin).toBeNull();
+
+      const hashedPayload = serializeDriverPayload({
+        full_name: "Hassan Juma",
+        phone: "+255712000111",
+        status: "active",
+        login_pin: "sha256:v1:abcdef1234",
+      });
+      const hashedNotes = JSON.parse(hashedPayload.notes);
+      expect(hashedNotes.login_pin).toBe("sha256:v1:abcdef1234");
+    });
+
+    it("authenticates, resets, and changes driver PINs via server-side RPCs", async () => {
+      const origRpc = (supabase as any).rpc;
+      const rpcSpy = vi.fn(async (fnName: string, params: any) => {
+        if (fnName === "verify_driver_pin_public") {
+          expect(params._identifier).toBe("+255712345678");
+          expect(params._pin).toBe("1234");
+          return {
+            data: {
+              success: true,
+              session_token: "signed-session-tok-abc",
+              driver: { id: "drv-1", full_name: "Hassan Juma", status: "active" },
+            },
+            error: null,
+          };
+        }
+        if (fnName === "setup_or_reset_driver_pin_public") {
+          expect(params._identity_secret).toBe("DRV-001");
+          return {
+            data: {
+              success: true,
+              session_token: "signed-session-tok-xyz",
+              driver: { id: "drv-1", full_name: "Hassan Juma", status: "active" },
+            },
+            error: null,
+          };
+        }
+        if (fnName === "change_driver_pin_public") {
+          expect(params._session_token).toBe("signed-session-tok-xyz");
+          return { data: { success: true }, error: null };
+        }
+        return { data: null, error: null };
+      });
+      (supabase as any).rpc = rpcSpy;
+
+      try {
+        const loginRes = await verifyDriverPinServer(" +255712345678 ", "1234");
+        expect(loginRes.success).toBe(true);
+        expect(loginRes.session_token).toBe("signed-session-tok-abc");
+
+        const resetRes = await setupOrResetDriverPinServer("+255712345678", "DRV-001", "5678");
+        expect(resetRes.success).toBe(true);
+        expect(resetRes.session_token).toBe("signed-session-tok-xyz");
+
+        const changeRes = await changeDriverPinServer("signed-session-tok-xyz", "5678", "9012");
+        expect(changeRes.success).toBe(true);
+      } finally {
+        (supabase as any).rpc = origRpc;
+      }
     });
   });
 });

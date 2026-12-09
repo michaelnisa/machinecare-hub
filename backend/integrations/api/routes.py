@@ -3,10 +3,12 @@ MachineCare ERP Integration Platform - REST API Layer (/api/v1/integrations)
 Provides endpoints for Marketplace, Connection management, Testing, Sync orchestration, Mappings, and Errors.
 """
 
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
+import ipaddress
 import uuid
 import time
 from datetime import datetime
+from urllib.parse import urlparse
 
 from backend.integrations.connectors.registry import ConnectorRegistry
 from backend.integrations.credentials.vault import CredentialVault
@@ -27,10 +29,42 @@ class IntegrationAPIService:
         self.logger = SafeStructuredLogger()
 
         # In-memory storage for active integration connections
+        # SECURITY: Credentials are stored strictly as AES-GCM encrypted tuples (ciphertext, iv, auth_tag)
         self._integrations: Dict[str, Dict[str, Any]] = {}
-        self._credentials: Dict[str, Dict[str, Any]] = {}
+        self._credentials: Dict[str, Tuple[str, str, str]] = {}
         self._mappings: Dict[str, Dict[str, List[Dict[str, Any]]]] = {}
         self._sync_history: List[Dict[str, Any]] = []
+
+    @staticmethod
+    def _validate_external_base_url(base_url: str) -> str:
+        cleaned = (base_url or "").strip()
+        if not cleaned:
+            return ""
+        parsed = urlparse(cleaned)
+        if parsed.scheme != "https" or not parsed.hostname:
+            raise IntegrationError("Integration base_url must be a valid public HTTPS URL")
+        host = parsed.hostname.lower()
+        if host in ("localhost", "metadata.google.internal") or host.endswith((".local", ".internal")):
+            raise IntegrationError("Refused private or internal integration base_url")
+        try:
+            ip = ipaddress.ip_address(host)
+            if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
+                raise IntegrationError("Refused private or reserved IP address in base_url")
+        except ValueError:
+            pass
+        return cleaned
+
+    def _get_owned_integration(self, integration_id: str, organization_id: str) -> Dict[str, Any]:
+        int_data = self._integrations.get(integration_id)
+        if not int_data or int_data.get("organization_id") != organization_id:
+            raise IntegrationError(f"Integration {integration_id} not found for this organisation")
+        return int_data
+
+    def _decrypt_credentials(self, integration_id: str) -> Dict[str, Any]:
+        enc_tuple = self._credentials.get(integration_id)
+        if not enc_tuple:
+            return {}
+        return self.vault.decrypt(enc_tuple[0], enc_tuple[1], enc_tuple[2])
 
     # 1. GET /api/v1/integrations/marketplace
     def list_marketplace(self) -> List[Dict[str, Any]]:
@@ -46,7 +80,7 @@ class IntegrationAPIService:
                 safe_copy = dict(int_data)
                 # Attach masked credentials preview
                 if int_id in self._credentials:
-                    decrypted = self._credentials[int_id]
+                    decrypted = self._decrypt_credentials(int_id)
                     safe_copy["credentials_preview"] = self.vault.mask_credentials(decrypted)
                 results.append(safe_copy)
         return results
@@ -59,10 +93,11 @@ class IntegrationAPIService:
         if not catalog_item:
             raise IntegrationError(f"Unknown connector type '{connector_type}'")
 
-        integration_id = payload.get("id") or f"int_{uuid.uuid4().hex[:12]}"
+        integration_id = f"int_{uuid.uuid4().hex[:12]}"
         credentials = payload.get("credentials", {})
+        safe_base_url = self._validate_external_base_url(payload.get("base_url", ""))
 
-        # Encrypt credentials
+        # Encrypt credentials and store ONLY the ciphertext tuple
         enc_payload, iv, auth_tag = self.vault.encrypt(credentials)
 
         integration_record = {
@@ -72,7 +107,7 @@ class IntegrationAPIService:
             "connector_type": connector_type,
             "category": catalog_item.get("category", "ERP"),
             "status": "connected",
-            "base_url": payload.get("base_url", ""),
+            "base_url": safe_base_url,
             "environment": payload.get("environment", "production"),
             "company_identifier": payload.get("company_identifier", ""),
             "sync_frequency": payload.get("sync_frequency", "15m"),
@@ -85,7 +120,7 @@ class IntegrationAPIService:
         }
 
         self._integrations[integration_id] = integration_record
-        self._credentials[integration_id] = credentials
+        self._credentials[integration_id] = (enc_payload, iv, auth_tag)
         # Initialize default mappings from catalog
         self._mappings[integration_id] = catalog_item.get("default_mappings", {})
 
@@ -103,17 +138,15 @@ class IntegrationAPIService:
         return safe_record
 
     # 4. POST /api/v1/integrations/{id}/test
-    async def test_integration(self, integration_id: str) -> Dict[str, Any]:
+    async def test_integration(self, integration_id: str, organization_id: str) -> Dict[str, Any]:
         """Runs live connection test against target ERP."""
-        int_data = self._integrations.get(integration_id)
-        if not int_data:
-            raise IntegrationError(f"Integration {integration_id} not found")
+        int_data = self._get_owned_integration(integration_id, organization_id)
 
         connector_cls = ConnectorRegistry.get_connector_class(int_data["connector_type"])
         if not connector_cls:
             raise IntegrationError(f"No connector implementation for {int_data['connector_type']}")
 
-        credentials = self._credentials.get(integration_id, {})
+        credentials = self._decrypt_credentials(integration_id)
         connector = connector_cls(config=int_data, credentials=credentials)
 
         test_result = await connector.test_connection()
@@ -131,14 +164,12 @@ class IntegrationAPIService:
         }
 
     # 5. POST /api/v1/integrations/{id}/sync
-    async def trigger_sync(self, integration_id: str, entity_type: str, limit: int = 100) -> Dict[str, Any]:
+    async def trigger_sync(self, integration_id: str, organization_id: str, entity_type: str, limit: int = 100) -> Dict[str, Any]:
         """Triggers manual synchronization for an entity type."""
-        int_data = self._integrations.get(integration_id)
-        if not int_data:
-            raise IntegrationError(f"Integration {integration_id} not found")
+        int_data = self._get_owned_integration(integration_id, organization_id)
 
         connector_cls = ConnectorRegistry.get_connector_class(int_data["connector_type"])
-        credentials = self._credentials.get(integration_id, {})
+        credentials = self._decrypt_credentials(integration_id)
         connector = connector_cls(config=int_data, credentials=credentials)
 
         entity_mappings = self._mappings.get(integration_id, {}).get(entity_type, [])
@@ -171,15 +202,18 @@ class IntegrationAPIService:
         return result.to_dict()
 
     # 6. GET /api/v1/integrations/{id}/sync-history
-    def get_sync_history(self, integration_id: str) -> List[Dict[str, Any]]:
+    def get_sync_history(self, integration_id: str, organization_id: str) -> List[Dict[str, Any]]:
+        self._get_owned_integration(integration_id, organization_id)
         return [job for job in self._sync_history if job["integration_id"] == integration_id]
 
     # 7. GET /api/v1/integrations/{id}/mappings
-    def get_mappings(self, integration_id: str) -> Dict[str, List[Dict[str, Any]]]:
+    def get_mappings(self, integration_id: str, organization_id: str) -> Dict[str, List[Dict[str, Any]]]:
+        self._get_owned_integration(integration_id, organization_id)
         return self._mappings.get(integration_id, {})
 
     # 8. PUT /api/v1/integrations/{id}/mappings
-    def update_mappings(self, integration_id: str, entity_type: str, rules: List[Dict[str, Any]]) -> Dict[str, Any]:
+    def update_mappings(self, integration_id: str, organization_id: str, entity_type: str, rules: List[Dict[str, Any]]) -> Dict[str, Any]:
+        self._get_owned_integration(integration_id, organization_id)
         if integration_id not in self._mappings:
             self._mappings[integration_id] = {}
         self._mappings[integration_id][entity_type] = rules

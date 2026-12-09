@@ -70,6 +70,9 @@ import {
   saveDriverPin,
   verifyDriverPin,
   verifyDriverIdentitySecret,
+  verifyDriverPinServer,
+  setupOrResetDriverPinServer,
+  changeDriverPinServer,
   type FleetVehicle,
   type FleetDriver,
 } from "@/lib/fleet-metadata";
@@ -104,6 +107,8 @@ export default function DriverPortal() {
 
   // Self-Service PIN Creation / Setup state
   const [setupDriver, setSetupDriver] = useState<FleetDriver | null>(null);
+  const [setupServerMode, setSetupServerMode] = useState(false);
+  const [setupIdentifier, setSetupIdentifier] = useState("");
   const [setupStep, setSetupStep] = useState<"verify" | "pin">("pin");
   const [setupSecret, setSetupSecret] = useState("");
   const [newPin, setNewPin] = useState("");
@@ -128,27 +133,50 @@ export default function DriverPortal() {
     e.preventDefault();
     setSubmittingLogin(true);
     try {
-      let q = supabase.from("drivers").select(SAFE_DRIVER_COLUMNS).eq("status", "active");
+      let rawDriverRows: any[] = [];
       if (organisation?.id) {
-        q = q.eq("organisation_id", organisation.id);
-      }
-      const { data, error } = await q;
-      let rawDriverRows: any[] = !error && Array.isArray(data) ? data : [];
-
-      // Public /driver portal fallback: when driver opens /driver on mobile without a staff Supabase Auth session,
-      // look up ONLY the matching phone via SECURITY DEFINER RPC so RLS never blocks driver sign-in.
-      if (rawDriverRows.length === 0 && inlinePhone.trim()) {
-        const { data: rpcRows, error: rpcErr } = await (supabase as any).rpc(
-          "lookup_driver_for_portal_by_phone",
-          { _phone: inlinePhone.trim() }
-        );
-        if (!rpcErr && Array.isArray(rpcRows)) {
-          rawDriverRows = rpcRows;
-        } else if (error) {
-          throw error;
+        const { data, error } = await supabase
+          .from("drivers")
+          .select(SAFE_DRIVER_COLUMNS)
+          .eq("status", "active")
+          .eq("organisation_id", organisation.id);
+        if (!error && Array.isArray(data)) {
+          rawDriverRows = data;
         }
-      } else if (error) {
-        throw error;
+      }
+
+      // Public /driver portal (unauthenticated mobile driver): authenticate strictly on the server
+      // using bcrypt verification, server-side rate-limit lockout, and signed session tokens.
+      if (rawDriverRows.length === 0) {
+        const serverRes = await verifyDriverPinServer(inlinePhone, inlinePin);
+        if (serverRes.needs_setup && serverRes.driver) {
+          setSetupDriver({
+            id: serverRes.driver.id,
+            full_name: serverRes.driver.full_name,
+            phone: serverRes.driver.phone || inlinePhone.trim(),
+            status: "active",
+          } as FleetDriver);
+          setSetupServerMode(true);
+          setSetupIdentifier(inlinePhone.trim());
+          setSetupStep("verify");
+          setSetupSecret("");
+          setNewPin("");
+          setConfirmPin("");
+          return;
+        }
+        if (!serverRes.success || !serverRes.driver) {
+          toast.error(serverRes.error || "Authentication failed");
+          return;
+        }
+        const session = saveActiveDriverSession(
+          serverRes.driver as any,
+          serverRes.session_token || null,
+        );
+        setActiveDriver(session);
+        toast.success(`${isSwahili ? "Karibu kazini" : "Driver signed in successfully"}, ${serverRes.driver.full_name}!`);
+        setInlinePhone("");
+        setInlinePin("");
+        return;
       }
 
       const parsedDrivers = rawDriverRows.map((raw, idx) => parseDriver(raw, idx));
@@ -156,6 +184,8 @@ export default function DriverPortal() {
 
       if (res.needsSetup && res.driver) {
         setSetupDriver(res.driver);
+        setSetupServerMode(false);
+        setSetupIdentifier(inlinePhone.trim());
         setSetupStep("verify");
         setSetupSecret("");
         setNewPin("");
@@ -192,24 +222,62 @@ export default function DriverPortal() {
       return;
     }
     setSavingPin(true);
-    const res = await saveDriverPin(setupDriver.id, p);
-    setSavingPin(false);
-    if (!res.success) {
-      toast.error(res.error || "Failed to save PIN");
-      return;
+    try {
+      if (setupServerMode) {
+        const srv = await setupOrResetDriverPinServer(
+          setupIdentifier || setupDriver.phone || "",
+          setupSecret,
+          p,
+        );
+        if (!srv.success || !srv.driver) {
+          toast.error(srv.error || "Identity verification or PIN setup failed.");
+          setSetupStep("verify");
+          return;
+        }
+        const session = saveActiveDriverSession(srv.driver as any, srv.session_token || null);
+        setActiveDriver(session);
+        setSetupDriver(null);
+        setSetupServerMode(false);
+        setInlinePhone("");
+        setInlinePin("");
+        toast.success(isSwahili ? "PIN imehifadhiwa! Karibu kazini." : "PIN created! Welcome on duty.");
+        return;
+      }
+
+      const res = await saveDriverPin(setupDriver.id, p);
+      if (!res.success) {
+        toast.error(res.error || "Failed to save PIN");
+        return;
+      }
+      if (setupSecret.trim()) {
+        void setupOrResetDriverPinServer(setupIdentifier || setupDriver.phone || "", setupSecret, p);
+      }
+      const session = saveActiveDriverSession(setupDriver);
+      setActiveDriver(session);
+      setSetupDriver(null);
+      setInlinePhone("");
+      setInlinePin("");
+      toast.success(isSwahili ? "PIN imehifadhiwa! Karibu kazini." : "PIN created! Welcome on duty.");
+    } finally {
+      setSavingPin(false);
     }
-    setupDriver.login_pin = p;
-    const session = saveActiveDriverSession(setupDriver);
-    setActiveDriver(session);
-    setSetupDriver(null);
-    setInlinePhone("");
-    setInlinePin("");
-    toast.success(isSwahili ? "PIN imehifadhiwa! Karibu kazini." : "PIN created! Welcome on duty.");
   };
 
   const handleInlineVerifySetupSecret = (e: React.FormEvent) => {
     e.preventDefault();
     if (!setupDriver) return;
+    if (setupServerMode) {
+      if (setupSecret.trim().length < 4) {
+        toast.error(
+          isSwahili
+            ? "Weka Driver ID yako (mf. DRV-001) au Namba ya Leseni."
+            : "Enter your Driver ID (e.g. DRV-001) or Driving Licence number.",
+        );
+        return;
+      }
+      setSetupStep("pin");
+      return;
+    }
     const ok = verifyDriverIdentitySecret(setupDriver, setupSecret);
     if (!ok) {
       toast.error(
@@ -230,6 +298,20 @@ export default function DriverPortal() {
   const handleInlineVerifySecret = (e: React.FormEvent) => {
     e.preventDefault();
     if (!forgotDriver) return;
+    if (setupServerMode) {
+      if (verifySecret.trim().length < 4) {
+        toast.error(isSwahili ? "Weka Driver ID au Namba ya Leseni." : "Please enter your Driver ID or Licence number.");
+        return;
+      }
+      const target = forgotDriver;
+      setForgotDriver(null);
+      setSetupDriver(target);
+      setSetupSecret(verifySecret.trim());
+      setSetupStep("pin");
+      setNewPin("");
+      setConfirmPin("");
+      return;
+    }
     const ok = verifyDriverIdentitySecret(forgotDriver, verifySecret);
 
     if (!ok) {
@@ -239,6 +321,7 @@ export default function DriverPortal() {
     const target = forgotDriver;
     setForgotDriver(null);
     setSetupDriver(target);
+    setSetupSecret(verifySecret.trim());
     setSetupStep("pin");
     setNewPin("");
     setConfirmPin("");
@@ -249,10 +332,33 @@ export default function DriverPortal() {
     e.preventDefault();
     if (!activeDriver) return;
 
-    // Security check: ALWAYS verify current PIN before allowing change (even on a fresh device)
+    const p = changeNewPin.trim();
+    if (p.length < 4) {
+      toast.error(isSwahili ? "PIN mpya lazima iwe angalau tarakimu 4." : "New PIN must be at least 4 digits.");
+      return;
+    }
+    if (p !== changeConfirmPin.trim()) {
+      toast.error(isSwahili ? "PIN mpya hazilingani." : "New PINs do not match.");
+      return;
+    }
+
+    // Server-verified Change PIN when authenticated with a signed Driver Portal session token
+    if (activeDriver.session_token) {
+      setSavingChangePin(true);
+      const srvRes = await changeDriverPinServer(activeDriver.session_token, currentPin, p);
+      setSavingChangePin(false);
+      if (!srvRes.success) {
+        toast.error(srvRes.error || (isSwahili ? "PIN ya sasa siyo sahihi." : "Current PIN is incorrect."));
+        return;
+      }
+      setChangePinOpen(false);
+      toast.success(isSwahili ? "PIN yako imebadilishwa kikamilifu!" : "Your PIN has been changed successfully!");
+      return;
+    }
+
+    // Staff-logged-in fallback: verify stored PIN hash before allowing change
     const savedPin =
       (typeof window !== "undefined" ? localStorage.getItem(`fleet_driver_pin_${activeDriver.id}`) : null) ||
-      activeDriver.login_pin ||
       null;
     if (!savedPin) {
       toast.error(
@@ -268,15 +374,6 @@ export default function DriverPortal() {
       return;
     }
 
-    const p = changeNewPin.trim();
-    if (p.length < 4) {
-      toast.error(isSwahili ? "PIN mpya lazima iwe angalau tarakimu 4." : "New PIN must be at least 4 digits.");
-      return;
-    }
-    if (p !== changeConfirmPin.trim()) {
-      toast.error(isSwahili ? "PIN mpya hazilingani." : "New PINs do not match.");
-      return;
-    }
     setSavingChangePin(true);
     const res = await saveDriverPin(activeDriver.id, p);
     setSavingChangePin(false);
@@ -386,9 +483,10 @@ export default function DriverPortal() {
         if (vehicleData) {
           setAssignedVehicle(parseMachine(vehicleData));
         } else {
-          // Public /driver portal fallback when unauthenticated mobile driver hits RLS on machines/trips
+          // Public /driver portal fallback: passes signed session_token verified server-side
           const { data: ctxData } = await (supabase as any).rpc("get_driver_portal_context", {
             _driver_id: activeDriver.id,
+            _session_token: activeDriver.session_token || null,
           });
           if (ctxData && typeof ctxData === "object") {
             if (ctxData.vehicle) {
@@ -398,16 +496,12 @@ export default function DriverPortal() {
             }
             if (ctxData.trip) {
               const tr = ctxData.trip;
-              const parsedCargo = tr.cargo_description ? parseCargoMeta(tr.cargo_description) : null;
-              const rawClient =
-                parsedCargo?.client ||
-                (tr.purpose?.startsWith("Client:") ? tr.purpose.replace(/^Client:\s*/i, "") : null);
               setActiveTrip({
                 ...tr,
-                client_name: rawClient ? rawClient.replace(/^[,\s]+|[,\s]+$/g, "").trim() : null,
-                clean_cargo: extractCleanCargo(tr.cargo_description, tr.purpose),
-                origin: tr.origin ? tr.origin.replace(/^[,\s]+|[,\s]+$/g, "").trim() : null,
-                destination: tr.destination ? tr.destination.replace(/^[,\s]+|[,\s]+$/g, "").trim() : null,
+                client_name: tr.client_name || null,
+                clean_cargo: tr.clean_cargo || tr.purpose || null,
+                origin: tr.origin ? String(tr.origin).replace(/^[,\s]+|[,\s]+$/g, "").trim() : null,
+                destination: tr.destination ? String(tr.destination).replace(/^[,\s]+|[,\s]+$/g, "").trim() : null,
               });
             }
             if (Array.isArray(ctxData.expenses)) {
@@ -789,11 +883,37 @@ export default function DriverPortal() {
                         return;
                       }
                       try {
-                        const { data } = await supabase.from("drivers").select(SAFE_DRIVER_COLUMNS).eq("status", "active");
-                        const parsed = (data || []).map((raw, idx) => parseDriver(raw, idx));
-                        const matched = findDriverByIdentifier(parsed, inlinePhone);
-                        if (matched) {
-                          setForgotDriver(matched);
+                        if (organisation?.id) {
+                          const { data } = await supabase
+                            .from("drivers")
+                            .select(SAFE_DRIVER_COLUMNS)
+                            .eq("status", "active")
+                            .eq("organisation_id", organisation.id);
+                          const parsed = (data || []).map((raw, idx) => parseDriver(raw, idx));
+                          const matched = findDriverByIdentifier(parsed, inlinePhone);
+                          if (matched) {
+                            setSetupServerMode(false);
+                            setSetupIdentifier(inlinePhone.trim());
+                            setForgotDriver(matched);
+                            setVerifySecret("");
+                            return;
+                          }
+                        }
+                        // Unauthenticated /driver phone lookup (privacy-safe minimal metadata only)
+                        const { data: rpcRows } = await (supabase as any).rpc(
+                          "lookup_driver_for_portal_by_phone",
+                          { _phone: inlinePhone.trim() },
+                        );
+                        const hit = Array.isArray(rpcRows) ? rpcRows[0] : null;
+                        if (hit?.id) {
+                          setSetupServerMode(true);
+                          setSetupIdentifier(inlinePhone.trim());
+                          setForgotDriver({
+                            id: hit.id,
+                            full_name: hit.full_name,
+                            phone: inlinePhone.trim(),
+                            status: "active",
+                          } as FleetDriver);
                           setVerifySecret("");
                         } else {
                           toast.error(isSwahili ? "Dereva hajapatikana." : "Driver not found.");

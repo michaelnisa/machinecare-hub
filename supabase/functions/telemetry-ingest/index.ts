@@ -448,6 +448,23 @@ serve(async (req) => {
     const vehicleId = assignment.vehicle_id;
     const orgId = device.organisation_id;
 
+    // SECURITY: Verify assigned vehicle actually belongs to this GPS device's organisation
+    const { data: ownedVehicle } = await supabase
+      .from("machines")
+      .select("id")
+      .eq("id", vehicleId)
+      .eq("organisation_id", orgId)
+      .maybeSingle();
+
+    if (!ownedVehicle) {
+      return new Response(
+        JSON.stringify({
+          error: "Forbidden: Assigned vehicle does not belong to the GPS device organisation.",
+        }),
+        { status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
+
     // Fetch previous position for offline black-box replay detection, multipath jump check & fuel-drop detection
     const { data: prevPos } = await supabase
       .from("latest_vehicle_positions")

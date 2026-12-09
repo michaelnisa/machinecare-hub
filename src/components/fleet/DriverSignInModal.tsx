@@ -54,6 +54,7 @@ export interface ActiveDriverSession {
   driver_code?: string | null;
   photo_url?: string | null;
   assigned_vehicle?: string | null;
+  session_token?: string | null;
   signed_in_at: string;
 }
 
@@ -70,7 +71,10 @@ export function getActiveDriverSession(): ActiveDriverSession | null {
   }
 }
 
-export function saveActiveDriverSession(driver: FleetDriver): ActiveDriverSession {
+export function saveActiveDriverSession(
+  driver: Partial<FleetDriver> & { id: string; full_name: string },
+  sessionToken?: string | null,
+): ActiveDriverSession {
   const session: ActiveDriverSession = {
     id: driver.id,
     full_name: driver.full_name,
@@ -80,6 +84,7 @@ export function saveActiveDriverSession(driver: FleetDriver): ActiveDriverSessio
     driver_code: driver.driver_code || null,
     photo_url: driver.photo_url || null,
     assigned_vehicle: driver.assigned_vehicle || null,
+    session_token: sessionToken ?? null,
     signed_in_at: new Date().toISOString(),
   };
   try {

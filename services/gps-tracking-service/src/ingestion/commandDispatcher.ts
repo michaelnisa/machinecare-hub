@@ -90,28 +90,49 @@ export class CommandDispatcher {
     this.processingIds.add(cmd.id);
 
     try {
-      // Resolve device & traccar_device_id
-      let traccarDeviceId = cmd.traccar_device_id ? Number(cmd.traccar_device_id) : null;
+      // SECURITY: Verify target vehicle belongs strictly to cmd.organisation_id
+      const { data: vehicleRow } = await this.supabase
+        .from("machines")
+        .select("id, organisation_id")
+        .eq("id", cmd.vehicle_id)
+        .eq("organisation_id", cmd.organisation_id)
+        .maybeSingle();
+
+      if (!vehicleRow) {
+        throw new Error("Blocked cross-tenant GPS command: vehicle does not belong to command organisation.");
+      }
+
+      // Resolve device & traccar_device_id strictly within cmd.organisation_id
+      let traccarDeviceId: number | null = null;
       let deviceRecord: any = null;
 
       if (cmd.device_id) {
         const { data } = await this.supabase
           .from("gps_devices")
-          .select("id, imei, name, traccar_device_id")
+          .select("id, organisation_id, imei, name, traccar_device_id")
           .eq("id", cmd.device_id)
+          .eq("organisation_id", cmd.organisation_id)
           .maybeSingle();
         deviceRecord = data;
       } else {
         const { data } = await this.supabase
           .from("vehicle_gps_assignments")
-          .select("gps_devices:device_id (id, imei, name, traccar_device_id)")
+          .select("gps_devices:device_id (id, organisation_id, imei, name, traccar_device_id)")
           .eq("vehicle_id", cmd.vehicle_id)
+          .eq("organisation_id", cmd.organisation_id)
           .eq("status", "active")
           .maybeSingle();
-        deviceRecord = (data as any)?.gps_devices || null;
+        const candidate = (data as any)?.gps_devices || null;
+        if (candidate && candidate.organisation_id === cmd.organisation_id) {
+          deviceRecord = candidate;
+        }
       }
 
-      if (!traccarDeviceId && deviceRecord?.traccar_device_id) {
+      if (!deviceRecord) {
+        throw new Error("No verified organisation-owned GPS hardware device assigned to this vehicle.");
+      }
+
+      if (deviceRecord.traccar_device_id) {
         traccarDeviceId = Number(deviceRecord.traccar_device_id);
       }
 
@@ -138,6 +159,7 @@ export class CommandDispatcher {
           .from("latest_vehicle_positions")
           .select("speed_kmh")
           .eq("vehicle_id", cmd.vehicle_id)
+          .eq("organisation_id", cmd.organisation_id)
           .maybeSingle();
 
         const liveSpeed = Number(latest?.speed_kmh || 0);

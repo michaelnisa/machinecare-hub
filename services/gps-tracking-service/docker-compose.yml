@@ -8,7 +8,7 @@ services:
     environment:
       - POSTGRES_DB=traccar
       - POSTGRES_USER=traccar
-      - POSTGRES_PASSWORD=${TRACCAR_DB_PASSWORD:-TraccarSecurePassword2026!}
+      - POSTGRES_PASSWORD=${TRACCAR_DB_PASSWORD:?TRACCAR_DB_PASSWORD must be set in environment}
     volumes:
       - traccar_pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -24,8 +24,11 @@ services:
     depends_on:
       traccar-db:
         condition: service_healthy
+    environment:
+      - CONFIG_USE_ENVIRONMENT_VARIABLES=true
+      - DATABASE_PASSWORD=${TRACCAR_DB_PASSWORD:?TRACCAR_DB_PASSWORD must be set in environment}
     ports:
-      - "8082:8082" # Web & REST API (Reverse proxy via Nginx SSL)
+      - "127.0.0.1:8082:8082" # Web & REST API (Loopback only — reverse proxy via Nginx SSL)
       - "5027:5027" # Teltonika FMB/FMC 2G & 4G + FMC650/TSM232 Iridium Satellite (TCP/UDP)
       - "5027:5027/udp"
       - "5023:5023" # GT06 / Jimi IoT VL103 / VL802 / Concox / Wanway (2G & 4G)

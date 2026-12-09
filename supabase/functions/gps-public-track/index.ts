@@ -87,6 +87,7 @@ serve(async (req) => {
             "id, name, plate_number, make, model, status, current_odometer_km, telematics_latitude, telematics_longitude, telematics_speed, telematics_ignition, telematics_battery_volt, telematics_last_at"
           )
           .eq("id", shareLink.vehicle_id)
+          .eq("organisation_id", shareLink.organisation_id)
           .maybeSingle(),
         supabase
           .from("latest_vehicle_positions")
@@ -94,11 +95,13 @@ serve(async (req) => {
             "latitude, longitude, speed_kmh, heading, altitude, ignition, battery_voltage, motion_status, satellite_count, accuracy_m, odometer_km, address, connection_mode, satellite_provider, temperature_c, recorded_at"
           )
           .eq("vehicle_id", shareLink.vehicle_id)
+          .eq("organisation_id", shareLink.organisation_id)
           .maybeSingle(),
         supabase
           .from("vehicle_positions")
           .select("latitude, longitude, recorded_at")
           .eq("vehicle_id", shareLink.vehicle_id)
+          .eq("organisation_id", shareLink.organisation_id)
           .not("latitude", "is", null)
           .not("longitude", "is", null)
           .order("recorded_at", { ascending: false })

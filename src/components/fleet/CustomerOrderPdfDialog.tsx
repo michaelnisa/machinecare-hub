@@ -24,6 +24,7 @@ import {
 } from "lucide-react";
 import html2canvas from "html2canvas";
 import jsPDF from "jspdf";
+import { escapeHtml } from "@/lib/escapeHtml";
 import { toast } from "sonner";
 import { RealisticBarcode } from "@/components/fleet/WaybillDocumentView";
 import { formatDate } from "@/lib/format";
@@ -139,7 +140,7 @@ export function CustomerOrderPdfDialog({
       <!DOCTYPE html>
       <html>
         <head>
-          <title>Customer Order Request - ${order.order_number}</title>
+          <title>Customer Order Request - ${escapeHtml(order.order_number || "")}</title>
           ${styles}
           <style>
             @page { size: A4 portrait; margin: 10mm; }

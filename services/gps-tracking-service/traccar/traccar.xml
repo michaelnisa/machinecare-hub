@@ -9,7 +9,8 @@
     <entry key='database.driver'>org.postgresql.Driver</entry>
     <entry key='database.url'>jdbc:postgresql://traccar-db:5432/traccar</entry>
     <entry key='database.user'>traccar</entry>
-    <entry key='database.password'>TraccarSecurePassword2026!</entry>
+    <!-- SECURITY: Set DATABASE_PASSWORD env var via docker-compose / deployment secrets; never commit plaintext passwords -->
+    <entry key='database.password'>CHANGE_ME_SET_VIA_ENV</entry>
 
     <!-- =================================================================== -->
     <!-- WEB & REST API INTERFACE (Proxied behind Nginx SSL on VPS)          -->

@@ -84,7 +84,7 @@ serve(async (req) => {
     const caller = userData.user;
     const { data: profile } = await supabase
       .from("profiles")
-      .select("id, full_name, organisation_id, role, email")
+      .select("id, full_name, organisation_id, role")
       .eq("id", caller.id)
       .maybeSingle();
 
@@ -95,30 +95,34 @@ serve(async (req) => {
       .maybeSingle();
     const isPlatformAdmin = Boolean(platformAdminRow?.user_id);
 
-    async function assertOrgManagerAccess(targetOrganisationId: string): Promise<{ ok: boolean; error?: string }> {
-      if (isPlatformAdmin) return { ok: true };
-      if (!targetOrganisationId) return { ok: false, error: "Forbidden: Target organisation could not be verified." };
+    async function assertOrgManagerAccess(targetOrganisationId: string): Promise<{ ok: boolean; isOwner: boolean; error?: string }> {
+      if (isPlatformAdmin) return { ok: true, isOwner: true };
+      if (!targetOrganisationId) return { ok: false, isOwner: false, error: "Forbidden: Target organisation could not be verified." };
 
-      const { data: membership } = await supabase
-        .from("user_organisations")
+      const { data: roleRows } = await supabase
+        .from("user_roles")
         .select("role")
         .eq("user_id", caller.id)
-        .eq("organisation_id", targetOrganisationId)
-        .maybeSingle();
+        .eq("organisation_id", targetOrganisationId);
 
-      const resolvedRole = String(
-        membership?.role ||
-          (profile?.organisation_id === targetOrganisationId ? profile?.role : "") ||
-          ""
-      ).toLowerCase();
+      const roles = (Array.isArray(roleRows) ? roleRows : [])
+        .map((r: any) => String(r?.role || "").toLowerCase())
+        .filter(Boolean);
 
-      if (!resolvedRole) {
-        return { ok: false, error: "Forbidden: You do not belong to this vehicle's organisation." };
+      if (roles.length === 0 && profile?.organisation_id === targetOrganisationId && profile?.role) {
+        roles.push(String(profile.role).toLowerCase());
       }
-      if (!["owner", "admin", "manager", "supervisor", "engineer"].includes(resolvedRole)) {
-        return { ok: false, error: "Forbidden: Only Fleet Managers, Owners, or Engineers may dispatch GPS hardware commands." };
+
+      if (roles.length === 0) {
+        return { ok: false, isOwner: false, error: "Forbidden: You do not belong to this vehicle's organisation." };
       }
-      return { ok: true };
+
+      const isOwner = roles.includes("owner") || roles.includes("admin");
+      const canDispatch = roles.some((r) => ["owner", "admin", "manager", "supervisor", "engineer"].includes(r));
+      if (!canDispatch) {
+        return { ok: false, isOwner: false, error: "Forbidden: Only Fleet Managers, Owners, or Engineers may dispatch GPS hardware commands." };
+      }
+      return { ok: true, isOwner };
     }
 
     const body = await req.json();
@@ -213,24 +217,11 @@ serve(async (req) => {
       );
     }
 
-    const [{ data: vehicle }, { data: pos }, { data: activeAssign }] = await Promise.all([
-      supabase
-        .from("machines")
-        .select("id, name, plate_number, organisation_id")
-        .eq("id", vehicleId)
-        .maybeSingle(),
-      supabase
-        .from("latest_vehicle_positions")
-        .select("*")
-        .eq("vehicle_id", vehicleId)
-        .maybeSingle(),
-      supabase
-        .from("vehicle_gps_assignments")
-        .select("device_id, gps_devices:device_id (id, imei, name, traccar_device_id, connectivity_mode)")
-        .eq("vehicle_id", vehicleId)
-        .eq("status", "active")
-        .maybeSingle(),
-    ]);
+    const { data: vehicle } = await supabase
+      .from("machines")
+      .select("id, name, plate_number, organisation_id")
+      .eq("id", vehicleId)
+      .maybeSingle();
 
     if (!vehicle) {
       return new Response(JSON.stringify({ error: "Vehicle not found" }), {
@@ -239,15 +230,39 @@ serve(async (req) => {
       });
     }
 
-    const targetOrgId = vehicle.organisation_id || orgId;
-    const cmdAuth = await assertOrgManagerAccess(String(targetOrgId || ""));
+    const targetOrgId = String(vehicle.organisation_id || "");
+    const cmdAuth = await assertOrgManagerAccess(targetOrgId);
     if (!cmdAuth.ok) {
       return new Response(JSON.stringify({ error: cmdAuth.error }), {
         status: 403,
         headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
     }
-    const dev = (activeAssign as any)?.gps_devices || null;
+
+    if (safetyOverride && !cmdAuth.isOwner && !isPlatformAdmin) {
+      return new Response(
+        JSON.stringify({ error: "Forbidden: Only the Organisation Owner or Platform Admin may use safety_override on remote engine cut-off." }),
+        { status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
+
+    const [{ data: pos }, { data: activeAssign }] = await Promise.all([
+      supabase
+        .from("latest_vehicle_positions")
+        .select("*")
+        .eq("vehicle_id", vehicleId)
+        .eq("organisation_id", targetOrgId)
+        .maybeSingle(),
+      supabase
+        .from("vehicle_gps_assignments")
+        .select("device_id, organisation_id, gps_devices:device_id (id, organisation_id, imei, name, traccar_device_id, connectivity_mode)")
+        .eq("vehicle_id", vehicleId)
+        .eq("organisation_id", targetOrgId)
+        .eq("status", "active")
+        .maybeSingle(),
+    ]);
+    const rawDev = (activeAssign as any)?.gps_devices || null;
+    const dev = rawDev && String(rawDev.organisation_id || "") === targetOrgId ? rawDev : null;
     const currentSpeed = Number(pos?.speed_kmh || 0);
     const channel = dev?.connectivity_mode === "satellite" ? "satellite" : "traccar";
 

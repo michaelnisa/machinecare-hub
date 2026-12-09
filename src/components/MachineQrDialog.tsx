@@ -794,8 +794,8 @@ export function MachineQrDialog({
           ? `<div class="meta-line">
               ${[
                 safeMakeModel,
-                year ? `Year: ${year}` : null,
-                serialNumber ? `S/N: ${serialNumber}` : null,
+                year ? `Year: ${escapeHtml(String(year))}` : null,
+                serialNumber ? `S/N: ${escapeHtml(serialNumber)}` : null,
               ]
                 .filter(Boolean)
                 .join(" • ")}

@@ -80,15 +80,16 @@ Deno.serve(async (req) => {
         )
       }
 
-      const invitePosition = (invite as any).position || body.position || null
+      // SECURITY: Never accept client-supplied position/department overrides from invitee body
+      const invitePosition = (invite as any).position || null
       const profilePayloadA: Record<string, any> = {
         id: user.id,
         organisation_id: orgId,
-        department: invite.department || body.department || null,
+        department: invite.department || null,
         full_name: user.user_metadata?.full_name || user.email?.split('@')[0] || 'User',
         role: assignedRole,
+        position: invitePosition,
       }
-      if (invitePosition) profilePayloadA.position = invitePosition
       const { error: profErrA } = await adminClient
         .from('profiles')
         .upsert(profilePayloadA, { onConflict: 'id' })
@@ -151,8 +152,9 @@ Deno.serve(async (req) => {
   }
 
   const fullName = body.full_name ? String(body.full_name).trim() : invite.email.split('@')[0]
-  const inviteDepartment = invite.department || body.department || null
-  const invitePosition = (invite as any).position || body.position || null
+  // SECURITY: Strictly derive department and position from the server-side invite row
+  const inviteDepartment = invite.department || null
+  const invitePosition = (invite as any).position || null
   let userId: string | null = null
 
   // Create user directly with auto-confirmed email

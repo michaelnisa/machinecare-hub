@@ -1169,10 +1169,84 @@ export async function saveDriverPin(
       // ignore storage errors
     }
 
-    return { success: true };
+  return { success: true };
   } catch (err: any) {
     return { success: false, error: err?.message || "Failed to save driver PIN" };
   }
+}
+
+export interface ServerDriverAuthResult {
+  success: boolean;
+  needs_setup?: boolean;
+  is_locked?: boolean;
+  error?: string;
+  session_token?: string | null;
+  driver?: {
+    id: string;
+    organisation_id?: string | null;
+    full_name: string;
+    phone?: string | null;
+    driver_code?: string | null;
+    photo_url?: string | null;
+    assigned_vehicle?: string | null;
+    status?: string | null;
+  } | null;
+}
+
+/**
+ * Server-side driver PIN authentication (bcrypt + server-side lockout + signed session token).
+ * Never exposes drivers.notes, NIDA, passport, licence_number, or PIN hashes to anon clients.
+ */
+export async function verifyDriverPinServer(
+  phoneOrCode: string,
+  pin: string,
+): Promise<ServerDriverAuthResult> {
+  const { data, error } = await (supabase as any).rpc("verify_driver_pin_public", {
+    _identifier: phoneOrCode.trim(),
+    _pin: pin.trim(),
+  });
+  if (error) {
+    return { success: false, error: error.message || "Driver sign-in failed" };
+  }
+  return (data || { success: false, error: "Driver sign-in failed" }) as ServerDriverAuthResult;
+}
+
+/**
+ * Server-side driver identity verification (Driver ID or Driving Licence) + bcrypt PIN setup/reset.
+ */
+export async function setupOrResetDriverPinServer(
+  phoneOrCode: string,
+  identitySecret: string,
+  newPin: string,
+): Promise<ServerDriverAuthResult> {
+  const { data, error } = await (supabase as any).rpc("setup_or_reset_driver_pin_public", {
+    _identifier: phoneOrCode.trim(),
+    _identity_secret: identitySecret.trim(),
+    _new_pin: newPin.trim(),
+  });
+  if (error) {
+    return { success: false, error: error.message || "Could not verify identity or save PIN" };
+  }
+  return (data || { success: false, error: "Could not verify identity or save PIN" }) as ServerDriverAuthResult;
+}
+
+/**
+ * Server-side PIN change requiring an active signed driver session token + current PIN.
+ */
+export async function changeDriverPinServer(
+  sessionToken: string,
+  currentPin: string,
+  newPin: string,
+): Promise<{ success: boolean; error?: string }> {
+  const { data, error } = await (supabase as any).rpc("change_driver_pin_public", {
+    _session_token: sessionToken,
+    _current_pin: currentPin.trim(),
+    _new_pin: newPin.trim(),
+  });
+  if (error) {
+    return { success: false, error: error.message || "Failed to change PIN" };
+  }
+  return (data || { success: false, error: "Failed to change PIN" }) as { success: boolean; error?: string };
 }
 
 const MAX_FAILED_PIN_ATTEMPTS = 5;
@@ -1298,10 +1372,13 @@ export function serializeDriverPayload(data: {
 }) {
   const code = data.driver_code && data.driver_code.trim() ? data.driver_code.trim().toUpperCase() : generateDriverCode();
   const normalizedTrakzeeKey = data.trakzee_driver_key ? normalizeTrakzeeDriverKey(data.trakzee_driver_key) : null;
+  const rawLoginPin = data.login_pin?.trim() || "";
+  const safeStoredPin = rawLoginPin.startsWith("sha256:v1:") ? rawLoginPin : null;
   const meta = {
     driver_code: code,
     email: data.email ?? null,
-    login_pin: data.login_pin?.trim() || null,
+    // SECURITY: Never serialize plaintext login_pin into drivers.notes
+    login_pin: safeStoredPin,
     license_number: data.license_number ?? data.licence_number ?? null,
     licence_class: data.licence_class ?? null,
     licence_expiry: data.licence_expiry ?? null,

@@ -1466,6 +1466,15 @@ export default function FleetApprovals() {
                       >
                         {dmr.status}
                       </span>
+                      {dmr.phone_verified ? (
+                        <span className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold border bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30">
+                          <ShieldCheck className="h-3 w-3" /> Registered Driver Phone Verified
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold border bg-amber-500/15 text-amber-800 dark:text-amber-300 border-amber-500/40">
+                          <AlertTriangle className="h-3 w-3" /> Unverified Payout Number — Confirm Before Paying
+                        </span>
+                      )}
                     </div>
 
                     <h3 className="text-base font-semibold tracking-tight text-foreground flex flex-wrap items-center gap-2">
