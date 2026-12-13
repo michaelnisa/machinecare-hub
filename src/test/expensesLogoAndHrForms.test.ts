@@ -159,6 +159,16 @@ describe("Company Logo Resolution for Printed Documents & PDFs", () => {
     ).toBe(LOGISTIXWARE_DEFAULT_LOGO);
 
     expect(resolveCompanyLogoUrl(null, "LOGISTIXWARE LOGISTICS")).toBe(LOGISTIXWARE_DEFAULT_LOGO);
+
+    // Non-Logistixware accounts must never inherit Logistixware's logo
+    expect(
+      resolveCompanyLogoUrl({
+        id: "org-other",
+        name: "Acme Freight Ltd",
+        logo_url: null,
+      })
+    ).toBeNull();
+    expect(resolveCompanyLogoUrl(null, null)).toBeNull();
   });
 });
 
