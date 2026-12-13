@@ -7,7 +7,7 @@ export const LOGISTIXWARE_DEFAULT_LOGO =
 /**
  * Resolves the effective company logo URL for all printed sheets, PDFs, and letterheads.
  * Uses the organisation's uploaded logo_url first, and falls back to the official
- * Logistixware brand logo for Logistixware or unnamed company printouts.
+ * Logistixware brand logo strictly for Logistixware accounts.
  */
 export function resolveCompanyLogoUrl(
   org?: { id?: string | null; name?: string | null; logo_url?: string | null } | null,
@@ -18,7 +18,6 @@ export function resolveCompanyLogoUrl(
   }
   const name = String(org?.name || fallbackCompanyName || "").toLowerCase();
   const isLogistix =
-    !name ||
     name.includes("logistix") ||
     org?.id === "df6b0c4b-e56b-4694-838a-0381eb480043";
   return isLogistix ? LOGISTIXWARE_DEFAULT_LOGO : null;

@@ -498,7 +498,7 @@ export function resolveCompanyContactDetails(
   const isPlaceholderPhone = !rawPhone || rawPhone === "+255 784 000 000";
   const rawEmail = String(org?.email || "").trim();
 
-  if (!org || isLogistixwareAccount(org)) {
+  if (isLogistixwareAccount(org)) {
     return {
       address: isPlaceholderAddr ? LOGISTIXWARE_COMPANY_INFO.address : rawAddr,
       email: rawEmail || LOGISTIXWARE_COMPANY_INFO.email,
@@ -507,9 +507,9 @@ export function resolveCompanyContactDetails(
   }
 
   return {
-    address: rawAddr || LOGISTIXWARE_COMPANY_INFO.address,
-    email: rawEmail || LOGISTIXWARE_COMPANY_INFO.email,
-    phone: rawPhone || LOGISTIXWARE_COMPANY_INFO.phone,
+    address: rawAddr,
+    email: rawEmail,
+    phone: rawPhone,
   };
 }
 
