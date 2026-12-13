@@ -1329,12 +1329,12 @@ export default function HrDashboard() {
         <div className="flex items-center gap-3">
           <CompanyBrandLogo
             logoUrl={organisation?.logo_url}
-            companyName={organisation?.name || "LOGISTIXWARE LOGISTICS LIMITED"}
+            companyName={organisation?.name || "MachineCare Fleet Operations"}
             className="h-12 w-12 rounded-lg border border-slate-200"
           />
           <div>
             <div className="text-lg font-black uppercase tracking-tight text-slate-900">
-              {organisation?.name || "LOGISTIXWARE LOGISTICS LIMITED"}
+              {organisation?.name || "MachineCare Fleet Operations"}
             </div>
             <div className="text-[10px] text-slate-600 uppercase tracking-wider">
               Human Resources &amp; Personnel Department

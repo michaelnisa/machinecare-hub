@@ -490,7 +490,7 @@ export default function FinanceExpenses() {
     return {
       fileName: `Fleet_Expenses_Ledger_${todaySlug}.pdf`,
       orientation: "landscape",
-      organisationName: organisation?.name || "LOGISTIXWARE LOGISTICS",
+      organisationName: organisation?.name || "MachineCare Fleet",
       logoUrl: resolveCompanyLogoUrl(organisation),
       title: "FLEET & OPERATIONAL EXPENSES LEDGER",
       subtitle: `Consolidated disbursement register covering ${filteredExpenses.length} expense record(s).`,
@@ -538,7 +538,7 @@ export default function FinanceExpenses() {
         "Reviewed By (Finance Manager)",
         "Approved By (Management / MD)",
       ],
-      footerNote: `${organisation?.name || "LOGISTIXWARE"} · Fleet & Operational Expenses Ledger`,
+      footerNote: `${organisation?.name || "MachineCare Fleet"} · Fleet & Operational Expenses Ledger`,
     };
   };
 

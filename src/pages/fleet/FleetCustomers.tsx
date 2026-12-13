@@ -176,7 +176,11 @@ export default function FleetCustomers() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `logistixware-customers-${new Date().toISOString().slice(0, 10)}.csv`;
+    const slug = (organisation?.name || "fleet")
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "") || "fleet";
+    a.download = `${slug}-customers-${new Date().toISOString().slice(0, 10)}.csv`;
     a.click();
     URL.revokeObjectURL(url);
     toast.success("Exported Customer Directory CSV");

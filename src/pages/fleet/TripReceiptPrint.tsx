@@ -276,7 +276,7 @@ export default function TripReceiptPrint() {
     ? (trip.client_order_no.toUpperCase().startsWith("INV-") ? trip.client_order_no.toUpperCase() : `INV-${trip.client_order_no.toUpperCase()}`)
     : `INV-${trip.id.slice(0, 8).toUpperCase()}`;
 
-  const companyName = org?.name || authOrg?.name || "LOGISTIXWARE TANZANIA LIMITED";
+  const companyName = org?.name || authOrg?.name || "MachineCare Fleet Operations";
   const companyContact = resolveCompanyContactDetails(org || authOrg);
   const companyPhone = companyContact.phone;
   const companyAddress = companyContact.address;

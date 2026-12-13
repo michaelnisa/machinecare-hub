@@ -167,7 +167,7 @@ export function TripReceiptDialog({
 
     // Company branding (resolved with official Logistixware address/email/phone fallback)
     const contact = resolveCompanyContactDetails(org);
-    setCompanyName(org?.name || "LOGISTIXWARE TANZANIA LIMITED");
+    setCompanyName(org?.name || "MachineCare Fleet Operations");
     setCompanyPhone(contact.phone);
     setCompanyAddress(contact.address);
     setCompanyEmail(contact.email);
