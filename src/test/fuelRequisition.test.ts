@@ -88,14 +88,18 @@ describe("Enterprise vs Standard Fleet Gating for Fuel Requisition Department", 
     expect(getFriendlyInviteRoleTitle("viewer", "Fuel Requisition")).toBe("Fuel Requisition Officer");
   });
 
-  it("restricts Fuel Requisition approval and rejection to Managers, GMs, Owners, and Admins", () => {
+  it("restricts Fuel Requisition approval and rejection to Executive Management (GM / Owner / Admin) and excludes Fleet Operations Manager", () => {
     expect(canApproveFuelRequisitions({ role: "owner", isOwner: true })).toBe(true);
-    expect(canApproveFuelRequisitions({ role: "manager", isManager: true })).toBe(true);
     expect(canApproveFuelRequisitions({ isAdmin: true })).toBe(true);
-    expect(canApproveFuelRequisitions({ departmentScope: "fleet_manager" })).toBe(true);
-    expect(canApproveFuelRequisitions({ position: "Operations Manager" })).toBe(true);
+    expect(canApproveFuelRequisitions({ departmentScope: "executive" })).toBe(true);
+    expect(canApproveFuelRequisitions({ position: "General Manager" })).toBe(true);
+    expect(canApproveFuelRequisitions({ position: "Managing Director" })).toBe(true);
 
-    // Non-managerial roles must NOT approve or reject fuel requests
+    // Fleet Operations Manager & non-executive roles must NOT approve or reject fuel requests
+    expect(canApproveFuelRequisitions({ role: "manager", isManager: true })).toBe(false);
+    expect(canApproveFuelRequisitions({ departmentScope: "fleet_manager" })).toBe(false);
+    expect(canApproveFuelRequisitions({ position: "Fleet Operations Manager" })).toBe(false);
+    expect(canApproveFuelRequisitions({ position: "Operations Manager" })).toBe(false);
     expect(
       canApproveFuelRequisitions({
         role: "viewer",

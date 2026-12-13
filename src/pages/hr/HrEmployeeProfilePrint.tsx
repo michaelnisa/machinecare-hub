@@ -13,6 +13,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { CoverImage } from "@/components/CoverImage";
 import { CompanyBrandLogo } from "@/components/CompanyBrandLogo";
+import { resolveCompanyContactDetails } from "@/services/customerService";
 import { formatDate, formatMoney } from "@/lib/format";
 import { Printer, ArrowLeft, User, Phone, MapPin, ShieldCheck } from "lucide-react";
 
@@ -162,6 +163,12 @@ export default function HrEmployeeProfilePrint() {
                 </h1>
                 <p className="text-xs text-slate-600 uppercase tracking-widest mt-0.5">
                   Human Resources &amp; Personnel Department
+                </p>
+                <p className="text-[10px] text-slate-500 mt-0.5">
+                  {resolveCompanyContactDetails(organisation).address}
+                </p>
+                <p className="text-[10px] text-slate-500">
+                  Tel: {resolveCompanyContactDetails(organisation).phone} · Email: {resolveCompanyContactDetails(organisation).email}
                 </p>
               </div>
             </div>

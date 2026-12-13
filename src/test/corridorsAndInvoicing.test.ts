@@ -4,12 +4,13 @@ import {
   REGIONAL_CURRENCIES,
   convertUsdToLocal,
   formatCorridorAmount,
+  buildCorridorPoshoExpenses,
 } from "../services/crossBorderCorridors";
 import { parseCargoMeta, extractCleanCargo } from "../lib/fleet-metadata";
 
 describe("Cross-Border Transit Corridors, Driver Posho, Clients & Fuel Stations", () => {
-  it("contains ONLY the custom configured cross-border corridors with exact checkpoints and Driver Posho", () => {
-    expect(CROSS_BORDER_CORRIDORS).toHaveLength(10);
+  it("contains all 13 configured cross-border corridors with exact checkpoints and Driver Posho", () => {
+    expect(CROSS_BORDER_CORRIDORS).toHaveLength(13);
 
     const congo = CROSS_BORDER_CORRIDORS.find((c) => c.id === "dar_congo_lubumbashi");
     expect(congo).toBeDefined();
@@ -67,6 +68,80 @@ describe("Cross-Border Transit Corridors, Driver Posho, Clients & Fuel Stations"
 
     const zmDar = CROSS_BORDER_CORRIDORS.find((c) => c.id === "zambia_dar_es_salaam");
     expect(zmDar?.driverPosho?.tzs).toBe(450000);
+
+    const kyelaRw = CROSS_BORDER_CORRIDORS.find((c) => c.id === "kyela_rwanda");
+    expect(kyelaRw).toBeDefined();
+    expect(kyelaRw?.defaultOrigin).toBe("Kyela");
+    expect(kyelaRw?.defaultDestination).toBe("Rwanda");
+    expect(kyelaRw?.driverPosho?.tzs).toBe(800000);
+
+    const ifakaraRw = CROSS_BORDER_CORRIDORS.find((c) => c.id === "ifakara_rwanda");
+    expect(ifakaraRw).toBeDefined();
+    expect(ifakaraRw?.defaultOrigin).toBe("Ifakara");
+    expect(ifakaraRw?.defaultDestination).toBe("Rwanda");
+    expect(ifakaraRw?.driverPosho?.tzs).toBe(800000);
+
+    const darSzUg = CROSS_BORDER_CORRIDORS.find((c) => c.id === "dar_eswatini_uganda");
+    expect(darSzUg).toBeDefined();
+    expect(darSzUg?.driverPosho?.tzs).toBe(450000);
+    expect(darSzUg?.driverPosho?.tzsOptions).toEqual([450000, 300000]);
+    expect(darSzUg?.driverPosho?.usd).toBe(500);
+
+    // Switching selectable local Posho tier from 450,000 to 300,000 keeps $500 USD intact
+    const posho300 = buildCorridorPoshoExpenses(darSzUg!, 2600, 300000);
+    const tzsLine = posho300.find((p) => p.localCurrency === "TZS");
+    const usdLine = posho300.find((p) => p.localCurrency === "USD");
+    expect(tzsLine?.defaultAmountTzs).toBe(300000);
+    expect(usdLine?.defaultAmountUsd).toBe(500);
+  });
+
+  it("resolves official Logistixware address, email, and phone and stores full customer profiles", async () => {
+    const {
+      LOGISTIXWARE_COMPANY_INFO,
+      resolveCompanyContactDetails,
+      saveCustomCustomer,
+      getRegisteredCustomers,
+      deleteCustomCustomer,
+    } = await import("../services/customerService");
+
+    const contact = resolveCompanyContactDetails({
+      id: "df6b0c4b-e56b-4694-838a-0381eb480043",
+      name: "LOGISTIXWARE TANZANIA LIMITED",
+      address: "",
+      phone: "+255 784 000 000",
+    });
+    expect(contact.address).toBe(LOGISTIXWARE_COMPANY_INFO.address);
+    expect(contact.address).toContain("P.O BOX 72675 DAR ES SALAAM");
+    expect(contact.address).toContain("SHAMO TOWER GF");
+    expect(contact.email).toBe("info@logistixware.co.tz");
+    expect(contact.phone).toBe("+255769882024");
+
+    const saved = saveCustomCustomer({
+      name: "KIGALI FREIGHT PARTNERS",
+      shortName: "Kigali Freight",
+      industryCategory: "Cross-Border Freight",
+      defaultCargo: "Containerized Cargo",
+      defaultPaymentTerms: "Within 30 Days",
+      address: "KN 5 Rd, Nyarugenge",
+      contactDetails: "Jean Paul — Operations Lead",
+      tin: "109-887-654",
+      vrn: "40-991822-K",
+      phone: "+250788112233",
+      email: "ops@kigalifreight.rw",
+      country: "Rwanda",
+      city: "Kigali",
+    });
+    const list = getRegisteredCustomers({
+      id: "df6b0c4b-e56b-4694-838a-0381eb480043",
+      name: "LOGISTIXWARE",
+    });
+    const found = list.find((c) => c.id === saved.id);
+    expect(found?.tin).toBe("109-887-654");
+    expect(found?.vrn).toBe("40-991822-K");
+    expect(found?.country).toBe("Rwanda");
+    expect(found?.city).toBe("Kigali");
+    expect(found?.contactDetails).toBe("Jean Paul — Operations Lead");
+    deleteCustomCustomer(saved.id);
   });
 
   it("exposes all 8 official Logistixware clients and 4 default fuel stations", async () => {

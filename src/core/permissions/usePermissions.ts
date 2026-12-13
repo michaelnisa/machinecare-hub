@@ -240,17 +240,16 @@ export function canApproveFuelRequisitions(params: {
   isManager?: boolean;
   isAdmin?: boolean;
 }): boolean {
-  if (params.isAdmin || params.isOwner || params.isManager) return true;
-  if (params.role === "owner" || params.role === "manager") return true;
-  if (params.departmentScope === "executive" || params.departmentScope === "fleet_manager") {
-    return true;
+  // Only Executive Management (Owner / GM / Managing Director / Platform Admin) approves Fuel Requisitions.
+  // Fleet Operations Managers (role: "manager" / scope: "fleet_manager") create, edit (before approval),
+  // print authorized PDFs, and track fuel — they do NOT perform fuel approvals.
+  if (params.isAdmin || params.isOwner || params.role === "owner") return true;
+  if (params.departmentScope === "executive") return true;
+  if (params.departmentScope === "fleet_manager" || params.departmentScope === "fleet_operations") {
+    return false;
   }
   const combined = `${params.department || ""} ${params.position || ""}`.toLowerCase();
-  if (
-    /\b(general manager|fleet manager|operations manager|transport manager|managing director)\b/.test(
-      combined
-    )
-  ) {
+  if (/\b(general manager|managing director|fleet director|ceo|chief executive)\b/.test(combined)) {
     return true;
   }
   return false;

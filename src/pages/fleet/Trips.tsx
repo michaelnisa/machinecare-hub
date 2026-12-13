@@ -70,6 +70,7 @@ import { CustomerSelect } from "@/components/fleet/CustomerSelect";
 import {
   isLogistixwareAccount,
   getRegisteredCustomers,
+  resolveCompanyContactDetails,
 } from "@/services/customerService";
 import { RegisterCustomerModal } from "@/components/fleet/RegisterCustomerModal";
 import { CreateCrossBorderRouteModal } from "@/components/fleet/CreateCrossBorderRouteModal";
@@ -1826,6 +1827,7 @@ export function TripFormDialog({
   const [submitting, setSubmitting] = useState(false);
   const [form, setForm] = useState<NewTripForm>(EMPTY_NEW_TRIP);
   const [corridorId, setCorridorId] = useState<string>("custom");
+  const [selectedPoshoTzsOption, setSelectedPoshoTzsOption] = useState<number | null>(null);
   const [createRouteOpen, setCreateRouteOpen] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [, setCorridorsVersion] = useState(0);
@@ -1956,9 +1958,24 @@ export function TripFormDialog({
     }
   }, [open, editingTrip, initialCorridor, initialVehicleId, machines]);
 
-  const applyCorridor = (c: CrossBorderCorridor, rateOverride?: number) => {
+  const applyCorridor = (c: CrossBorderCorridor, rateOverride?: number, poshoTzsOverride?: number) => {
     const activeRate = rateOverride && rateOverride > 0 ? rateOverride : exchangeRate;
     setCorridorId(c.id);
+    const chosenTzs =
+      typeof poshoTzsOverride === "number" && poshoTzsOverride > 0
+        ? poshoTzsOverride
+        : c.driverPosho?.tzsOptions?.[0] ?? c.driverPosho?.tzs ?? null;
+    setSelectedPoshoTzsOption(chosenTzs);
+
+    const activePoshoLabel = c.driverPosho
+      ? [
+          chosenTzs && chosenTzs > 0 ? `TZS ${chosenTzs.toLocaleString()}` : "",
+          c.driverPosho.usd && c.driverPosho.usd > 0 ? `$${c.driverPosho.usd.toLocaleString()} USD` : "",
+        ]
+          .filter(Boolean)
+          .join(" + ") || c.driverPosho.label
+      : "";
+
     const estDays = Math.max(1, Math.round(Number(c.estimatedRoundtripHours || 48) / 24));
     setForm((prev) => ({
       ...prev,
@@ -1967,7 +1984,7 @@ export function TripFormDialog({
       roundtrip_days_est: String(estDays),
       route_notes: `Via: ${c.borderPost}`,
       purpose: prev.purpose || `Transit Run: ${c.name}`,
-      safari_float_notes: c.driverPosho ? `Route Posho: ${c.driverPosho.label}` : prev.safari_float_notes,
+      safari_float_notes: activePoshoLabel ? `Route Posho: ${activePoshoLabel}` : prev.safari_float_notes,
     }));
 
     // Always auto-add ONLY this route's Driver Posho line(s) while preserving any user-added custom expenses!
@@ -1979,7 +1996,11 @@ export function TripFormDialog({
       );
 
     if (!alreadyHasSavedPosho) {
-      const poshoRows: EditableCorridorExpense[] = buildCorridorPoshoExpenses(c, activeRate).map((e) => {
+      const poshoRows: EditableCorridorExpense[] = buildCorridorPoshoExpenses(
+        c,
+        activeRate,
+        chosenTzs ?? undefined
+      ).map((e) => {
         const nativeCur: "USD" | "TZS" = String(e.localCurrency || "TZS").toUpperCase() === "USD" ? "USD" : "TZS";
         return {
           id: `posho_${e.id}`,
@@ -2003,6 +2024,50 @@ export function TripFormDialog({
         return [...poshoRows, ...keptUserExpenses];
       });
     }
+  };
+
+  const handleSelectPoshoTier = (tierTzs: number) => {
+    if (!selectedCorridor) return;
+    setSelectedPoshoTzsOption(tierTzs);
+    const activePoshoLabel = [
+      `TZS ${tierTzs.toLocaleString()}`,
+      selectedCorridor.driverPosho?.usd ? `$${selectedCorridor.driverPosho.usd.toLocaleString()} USD` : "",
+    ]
+      .filter(Boolean)
+      .join(" + ");
+
+    setForm((prev) => ({
+      ...prev,
+      safari_float_notes: `Route Posho: ${activePoshoLabel}`,
+    }));
+
+    const poshoRows: EditableCorridorExpense[] = buildCorridorPoshoExpenses(
+      selectedCorridor,
+      exchangeRate,
+      tierTzs
+    ).map((e) => {
+      const nativeCur: "USD" | "TZS" = String(e.localCurrency || "TZS").toUpperCase() === "USD" ? "USD" : "TZS";
+      return {
+        id: `posho_${e.id}`,
+        title: e.title,
+        category: e.category,
+        amountUsd: e.defaultAmountUsd,
+        amountTzs: e.defaultAmountTzs,
+        rowCurrency: nativeCur,
+        localCurrency: nativeCur,
+        defaultAmountLocal: e.defaultAmountLocal,
+        countryStage: "Driver Posho",
+        selected: true,
+        isRequired: true,
+        isAutoPosho: true,
+        notes: e.notes,
+      };
+    });
+
+    setExpenseItems((prev) => {
+      const keptUserExpenses = prev.filter((item) => !item.isAutoPosho && item.countryStage !== "Driver Posho");
+      return [...poshoRows, ...keptUserExpenses];
+    });
   };
 
   const handleCorridorChange = (newId: string) => {
@@ -2243,9 +2308,18 @@ export function TripFormDialog({
     let safariFloatPayload: SafariFloatRecord | null = editingTrip?.safari_float || null;
     if (form.enable_safari_float && Number(form.safari_float_amount) > 0) {
       const floatAmt = Number(form.safari_float_amount);
+      const effectivePoshoTzs = selectedPoshoTzsOption ?? selectedCorridor?.driverPosho?.tzs ?? 0;
       const routePoshoTzs = selectedCorridor?.driverPosho
-        ? selectedCorridor.driverPosho.tzs + Math.round((selectedCorridor.driverPosho.usd || 0) * exchangeRate)
+        ? effectivePoshoTzs + Math.round((selectedCorridor.driverPosho.usd || 0) * exchangeRate)
         : 0;
+      const effectivePoshoLabel = selectedCorridor?.driverPosho
+        ? [
+            effectivePoshoTzs > 0 ? `TZS ${effectivePoshoTzs.toLocaleString()}` : "",
+            selectedCorridor.driverPosho.usd ? `$${selectedCorridor.driverPosho.usd.toLocaleString()} USD` : "",
+          ]
+            .filter(Boolean)
+            .join(" + ") || selectedCorridor.driverPosho.label
+        : (editingTrip?.safari_float as any)?.posho_route_label;
 
       safariFloatPayload = {
         ...(editingTrip?.safari_float || {}),
@@ -2257,9 +2331,9 @@ export function TripFormDialog({
         driver_id: form.driver_id || null,
         driver_name: drivers.find((d) => d.id === form.driver_id)?.full_name || null,
         posho_amount: routePoshoTzs > 0 ? routePoshoTzs : undefined,
-        posho_route_label: selectedCorridor?.driverPosho?.label || (editingTrip?.safari_float as any)?.posho_route_label,
+        posho_route_label: effectivePoshoLabel,
         emergency_float: floatAmt,
-        notes: form.safari_float_notes.trim() || (selectedCorridor?.driverPosho ? `Route Posho: ${selectedCorridor.driverPosho.label}` : undefined),
+        notes: form.safari_float_notes.trim() || (effectivePoshoLabel ? `Route Posho: ${effectivePoshoLabel}` : undefined),
         surrendered: editingTrip?.safari_float?.surrendered ?? false,
         surrender_status: editingTrip?.safari_float?.surrender_status ?? "pending",
         receipts: editingTrip?.safari_float?.receipts ?? [],
@@ -2680,15 +2754,54 @@ export function TripFormDialog({
                     </SelectContent>
                   </Select>
                   {selectedCorridor && (
-                    <div className="rounded-lg bg-primary/5 border border-primary/20 px-3 py-1.5 text-[11px] flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-muted-foreground">
-                        Pass: <strong className="text-foreground">{selectedCorridor.borderPost}</strong>
-                      </span>
-                      {selectedCorridor.driverPosho && (
-                        <span className="font-bold text-emerald-700 dark:text-emerald-400">
-                          Route Posho: {selectedCorridor.driverPosho.label} (in Expenses)
+                    <div className="rounded-lg bg-primary/5 border border-primary/20 px-3 py-2 text-[11px] space-y-1.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-muted-foreground">
+                          Pass: <strong className="text-foreground">{selectedCorridor.borderPost}</strong>
                         </span>
-                      )}
+                        {selectedCorridor.driverPosho && (
+                          <span className="font-bold text-emerald-700 dark:text-emerald-400">
+                            Route Posho:{" "}
+                            {selectedCorridor.driverPosho.tzsOptions?.length
+                              ? [
+                                  `TZS ${(selectedPoshoTzsOption ?? selectedCorridor.driverPosho.tzs).toLocaleString()}`,
+                                  selectedCorridor.driverPosho.usd ? `$${selectedCorridor.driverPosho.usd.toLocaleString()} USD` : "",
+                                ]
+                                  .filter(Boolean)
+                                  .join(" + ")
+                              : selectedCorridor.driverPosho.label}{" "}
+                            (auto-added to Expenses)
+                          </span>
+                        )}
+                      </div>
+                      {selectedCorridor.driverPosho?.tzsOptions &&
+                        selectedCorridor.driverPosho.tzsOptions.length > 1 && (
+                          <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-primary/15">
+                            <span className="text-[10.5px] font-semibold text-muted-foreground">
+                              Select Local Posho Tier:
+                            </span>
+                            {selectedCorridor.driverPosho.tzsOptions.map((opt) => {
+                              const active = (selectedPoshoTzsOption ?? selectedCorridor.driverPosho!.tzs) === opt;
+                              return (
+                                <button
+                                  key={opt}
+                                  type="button"
+                                  onClick={() => handleSelectPoshoTier(opt)}
+                                  className={`px-2 py-0.5 rounded-md border text-[10.5px] font-bold transition-colors ${
+                                    active
+                                      ? "bg-emerald-600 text-white border-emerald-600"
+                                      : "bg-background text-foreground border-border hover:border-emerald-500/50"
+                                  }`}
+                                >
+                                  TZS {opt.toLocaleString()}
+                                  {selectedCorridor.driverPosho?.usd
+                                    ? ` + $${selectedCorridor.driverPosho.usd.toLocaleString()} USD`
+                                    : ""}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
                     </div>
                   )}
                 </div>
@@ -3999,7 +4112,13 @@ export function SafariFloatSurrenderDialog({
   const [submitting, setSubmitting] = useState(false);
   const [printVoucherOpen, setPrintVoucherOpen] = useState(false);
 
-  const allCorridors = useMemo(() => getAllCorridors(), []);
+  const [corridorListTick, setCorridorListTick] = useState(0);
+  useEffect(() => {
+    const onCorridorsChanged = () => setCorridorListTick((v) => v + 1);
+    window.addEventListener("mc_corridors_updated", onCorridorsChanged);
+    return () => window.removeEventListener("mc_corridors_updated", onCorridorsChanged);
+  }, []);
+  const allCorridors = useMemo(() => getAllCorridors(), [corridorListTick]);
   const resolveDefaultCorridorId = (t: Trip): string => {
     if (t.safari_float?.posho_corridor_id) return t.safari_float.posho_corridor_id;
     if (t.corridor_id && allCorridors.some((c) => c.id === t.corridor_id)) return t.corridor_id;
@@ -4737,8 +4856,12 @@ export function SafariFloatSurrenderDialog({
                   <p className="text-xs text-slate-600 font-medium">
                     Commercial Fleet Operations · Road Cash &amp; Safari Float Reconciliation
                   </p>
-                  <p className="text-[11px] text-slate-500 font-mono mt-0.5">
-                    Dar es Salaam, Tanzania · Official Settlement Voucher
+                  <p className="text-[11px] text-slate-600 mt-0.5">
+                    {resolveCompanyContactDetails(organisation).address}
+                  </p>
+                  <p className="text-[10.5px] text-slate-500 font-mono mt-0.5">
+                    Tel: {resolveCompanyContactDetails(organisation).phone} · Email:{" "}
+                    {resolveCompanyContactDetails(organisation).email} · Official Settlement Voucher
                   </p>
                 </div>
                 <div className="text-right">

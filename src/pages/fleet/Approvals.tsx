@@ -516,7 +516,9 @@ export default function FleetApprovals() {
     const fleetPending = requests.filter((r) => r.status.startsWith("pending")).length;
     const driverMoneyPending = driverMoneyRequests.filter((d) => d.status === "pending").length;
     const hrPending = hrRequests.filter((h) => h.status === "pending").length;
-    const fuelPending = fuelRequisitions.filter((f) => f.status === "pending_approval").length;
+    const fuelPending = canApproveFuel
+      ? fuelRequisitions.filter((f) => f.status === "pending_approval").length
+      : 0;
     const budgetPending = budgetEntries.filter(
       (b) => normalizeBudgetApprovalStatus(b.approval_status) === "pending_approval"
     ).length;
@@ -539,9 +541,11 @@ export default function FleetApprovals() {
       (d) => d.status === "approved" || d.status === "disbursed",
     ).length;
     const hrApproved = hrRequests.filter((h) => h.status === "approved").length;
-    const fuelApproved = fuelRequisitions.filter((f) =>
-      ["approved", "pending_allocation", "allocated", "closed"].includes(f.status)
-    ).length;
+    const fuelApproved = canApproveFuel
+      ? fuelRequisitions.filter((f) =>
+          ["approved", "pending_allocation", "allocated", "closed"].includes(f.status)
+        ).length
+      : 0;
     const budgetApprovedBatches = budgetBatches.filter(
       (b) => b.summary.approvedCount > 0 && b.summary.pendingCount === 0
     ).length;
@@ -557,14 +561,16 @@ export default function FleetApprovals() {
     const hrLoanCommitted = hrRequests
       .filter((h) => h.kind === "loan" && h.status === "approved")
       .reduce((sum, h) => sum + h.amountTzs, 0);
-    const fuelCommitted = fuelRequisitions
-      .filter((f) => ["approved", "pending_allocation", "allocated", "closed"].includes(f.status))
-      .reduce(
-        (sum, f) =>
-          sum +
-          (Number(f.actual_amount_tzs) || convertToTzs(Number(f.actual_amount ?? f.requested_amount ?? 0), f.currency)),
-        0
-      );
+    const fuelCommitted = canApproveFuel
+      ? fuelRequisitions
+          .filter((f) => ["approved", "pending_allocation", "allocated", "closed"].includes(f.status))
+          .reduce(
+            (sum, f) =>
+              sum +
+              (Number(f.actual_amount_tzs) || convertToTzs(Number(f.actual_amount ?? f.requested_amount ?? 0), f.currency)),
+            0
+          )
+      : 0;
     const budgetCommitted = budgetEntries
       .filter((b) => normalizeBudgetApprovalStatus(b.approval_status) === "approved")
       .reduce(
@@ -586,7 +592,7 @@ export default function FleetApprovals() {
       approvedCount,
       totalCommitted,
     };
-  }, [requests, driverMoneyRequests, hrRequests, fuelRequisitions, budgetEntries, budgetBatches]);
+  }, [requests, driverMoneyRequests, hrRequests, fuelRequisitions, budgetEntries, budgetBatches, canApproveFuel]);
 
   // Tab Filtering (Daily Budget Batches sent by Accountant)
   const filteredBudgetBatches = useMemo(() => {
@@ -662,9 +668,9 @@ export default function FleetApprovals() {
     });
   }, [requests, activeTab, searchQuery]);
 
-  // Tab Filtering (Enterprise Fuel Requisitions)
+  // Tab Filtering (Enterprise Fuel Requisitions — Executive/Management Fuel Approvers Only)
   const filteredFuelRequisitions = useMemo(() => {
-    if (!isEnterprise) return [];
+    if (!isEnterprise || !canApproveFuel) return [];
     if (!["all", "pending", "fuel", "approved", "rejected"].includes(activeTab)) {
       return [];
     }
@@ -687,11 +693,11 @@ export default function FleetApprovals() {
       if (activeTab === "rejected") return f.status === "rejected" || f.status === "returned";
       return true;
     });
-  }, [isEnterprise, fuelRequisitions, activeTab, searchQuery]);
+  }, [isEnterprise, canApproveFuel, fuelRequisitions, activeTab, searchQuery]);
 
   const handleQuickApproveFuel = async (req: FuelRequisitionRecord) => {
     if (!canApproveFuel) {
-      return toast.error("Only Management (Fleet Manager / GM / Owner) can approve fuel requisitions.");
+      return toast.error("Only Executive Management (GM / Owner / Managing Director) can approve fuel requisitions.");
     }
     try {
       const updated = await approveFuelRequisition(req, fuelActor);
@@ -1353,7 +1359,7 @@ export default function FleetApprovals() {
             { id: "pending", label: "Pending Review", count: metrics.pendingReview },
             { id: "driver_money", label: "Driver Cash (QR)", count: metrics.driverMoneyPending },
             { id: "budget", label: "Budget Approvals", count: metrics.budgetPending },
-            ...(isEnterprise
+            ...(isEnterprise && canApproveFuel
               ? [{ id: "fuel", label: "Fuel Requisitions", count: metrics.fuelPending }]
               : []),
             { id: "hr", label: "HR & Staff Requests", count: metrics.hrPending },
@@ -1908,6 +1914,16 @@ export default function FleetApprovals() {
                     <div className="flex flex-wrap items-center gap-2">
                       {isPending && canApproveFuel && (
                         <>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            asChild
+                            className="gap-1 text-xs h-8"
+                          >
+                            <Link to={`/fleet/fuel-requisition?edit=${encodeURIComponent(freq.id)}`}>
+                              Edit Before Approval
+                            </Link>
+                          </Button>
                           <Button
                             size="sm"
                             variant="outline"

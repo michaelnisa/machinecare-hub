@@ -21,11 +21,11 @@ import {
   CrossBorderCorridor,
   CorridorExpenseItem,
   saveCustomCorridor,
-  DEFAULT_USD_TO_TZS_RATE,
   convertUsdToTzs,
+  convertTzsToUsd,
   daysAndHoursToHours,
 } from "@/services/crossBorderCorridors";
-import { Plus, Trash2, Route, DollarSign, Clock } from "lucide-react";
+import { Plus, Trash2, DollarSign, Clock, Wallet } from "lucide-react";
 import { toast } from "sonner";
 
 interface Props {
@@ -62,6 +62,8 @@ export function CreateCrossBorderRouteModal({
   const [defaultDestination, setDefaultDestination] = useState("Lusaka / Kitwe");
   const [estDays, setEstDays] = useState<number | string>(7);
   const [estHours, setEstHours] = useState<number | string>(0);
+  const [poshoTzs, setPoshoTzs] = useState<string>("");
+  const [poshoUsd, setPoshoUsd] = useState<string>("");
   const [description, setDescription] = useState("");
 
   const [expenses, setExpenses] = useState<CorridorExpenseItem[]>([
@@ -138,6 +140,8 @@ export function CreateCrossBorderRouteModal({
     setDefaultDestination("Lusaka / Kitwe");
     setEstDays(7);
     setEstHours(0);
+    setPoshoTzs("");
+    setPoshoUsd("");
     setDescription("");
   };
 
@@ -153,6 +157,43 @@ export function CreateCrossBorderRouteModal({
     try {
       const totalHours = daysAndHoursToHours(estDays, estHours) || 168;
       const corridorId = `corridor_custom_${Date.now()}`;
+      const cleanPoshoTzs = Math.max(0, Math.round(Number(poshoTzs) || 0));
+      const cleanPoshoUsd = Math.max(0, Number(poshoUsd) || 0);
+
+      const poshoParts: string[] = [];
+      if (cleanPoshoTzs > 0) poshoParts.push(`TZS ${cleanPoshoTzs.toLocaleString()}`);
+      if (cleanPoshoUsd > 0) poshoParts.push(`$${cleanPoshoUsd.toLocaleString()} USD`);
+      const poshoLabel = poshoParts.join(" + ");
+
+      const autoPoshoExpenses: CorridorExpenseItem[] = [];
+      if (cleanPoshoTzs > 0) {
+        autoPoshoExpenses.push({
+          id: `${corridorId}_driver_posho_tzs`,
+          title: `Driver Posho (${cleanName})`,
+          category: "other",
+          defaultAmountUsd: convertTzsToUsd(cleanPoshoTzs),
+          defaultAmountTzs: cleanPoshoTzs,
+          localCurrency: "TZS",
+          defaultAmountLocal: cleanPoshoTzs,
+          countryStage: "Driver Posho",
+          isRequired: true,
+          notes: `Automatic Driver Posho for ${cleanName} (TZS ${cleanPoshoTzs.toLocaleString()}).`,
+        });
+      }
+      if (cleanPoshoUsd > 0) {
+        autoPoshoExpenses.push({
+          id: `${corridorId}_driver_posho_usd`,
+          title: `Driver Posho — Cross-Border Allowance ($${cleanPoshoUsd.toLocaleString()} USD)`,
+          category: "other",
+          defaultAmountUsd: cleanPoshoUsd,
+          defaultAmountTzs: convertUsdToTzs(cleanPoshoUsd),
+          localCurrency: "USD",
+          defaultAmountLocal: cleanPoshoUsd,
+          countryStage: "Driver Posho",
+          isRequired: true,
+          notes: `Automatic USD Driver Posho for ${cleanName} ($${cleanPoshoUsd.toLocaleString()} USD).`,
+        });
+      }
 
       const newCorridor: CrossBorderCorridor = {
         id: corridorId,
@@ -167,15 +208,26 @@ export function CreateCrossBorderRouteModal({
         description:
           description.trim() ||
           `Custom statutory heavy commercial cross-border route via ${borderPost}.`,
-        expenses: expenses.map((exp, index) => ({
-          ...exp,
-          id: `${corridorId}_exp_${index + 1}`,
-          title: exp.title.trim() || `Transit Fee ${index + 1}`,
-          defaultAmountUsd: Number(exp.defaultAmountUsd) || 0,
-          defaultAmountTzs:
-            Number(exp.defaultAmountTzs) ||
-            convertUsdToTzs(Number(exp.defaultAmountUsd) || 0),
-        })),
+        driverPosho:
+          cleanPoshoTzs > 0 || cleanPoshoUsd > 0
+            ? {
+                tzs: cleanPoshoTzs,
+                usd: cleanPoshoUsd,
+                label: poshoLabel,
+              }
+            : undefined,
+        expenses: [
+          ...autoPoshoExpenses,
+          ...expenses.map((exp, index) => ({
+            ...exp,
+            id: `${corridorId}_exp_${index + 1}`,
+            title: exp.title.trim() || `Transit Fee ${index + 1}`,
+            defaultAmountUsd: Number(exp.defaultAmountUsd) || 0,
+            defaultAmountTzs:
+              Number(exp.defaultAmountTzs) ||
+              convertUsdToTzs(Number(exp.defaultAmountUsd) || 0),
+          })),
+        ],
       };
 
       saveCustomCorridor(newCorridor);
@@ -268,6 +320,59 @@ export function CreateCrossBorderRouteModal({
                 className="h-9 text-xs"
               />
             </div>
+          </div>
+
+          {/* Automatic Driver Posho Allowance */}
+          <div className="space-y-2 rounded-lg border border-emerald-500/30 p-3 bg-emerald-500/5">
+            <div className="flex items-center justify-between gap-2">
+              <Label className="text-xs font-bold text-emerald-700 dark:text-emerald-400 flex items-center gap-1.5">
+                <Wallet className="h-3.5 w-3.5" />
+                Route Driver Posho (Auto-Onboarded to Every Trip on This Route)
+              </Label>
+              {(Number(poshoTzs) > 0 || Number(poshoUsd) > 0) && (
+                <span className="text-[10.5px] font-bold font-mono px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
+                  {[
+                    Number(poshoTzs) > 0 ? `TZS ${Math.round(Number(poshoTzs)).toLocaleString()}` : "",
+                    Number(poshoUsd) > 0 ? `$${Number(poshoUsd).toLocaleString()} USD` : "",
+                  ]
+                    .filter(Boolean)
+                    .join(" + ")}
+                </span>
+              )}
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-0.5">
+              <div className="space-y-1">
+                <span className="text-[11px] text-muted-foreground font-medium">
+                  Driver Posho (TZS)
+                </span>
+                <Input
+                  type="number"
+                  min={0}
+                  step="1000"
+                  value={poshoTzs}
+                  onChange={(e) => setPoshoTzs(e.target.value)}
+                  placeholder="e.g. 800000"
+                  className="h-8 text-xs font-mono font-bold bg-background"
+                />
+              </div>
+              <div className="space-y-1">
+                <span className="text-[11px] text-muted-foreground font-medium">
+                  Cross-Border Posho (USD $ — Optional)
+                </span>
+                <Input
+                  type="number"
+                  min={0}
+                  step="10"
+                  value={poshoUsd}
+                  onChange={(e) => setPoshoUsd(e.target.value)}
+                  placeholder="e.g. 500"
+                  className="h-8 text-xs font-mono font-bold bg-background"
+                />
+              </div>
+            </div>
+            <p className="text-[10px] text-muted-foreground">
+              Any Driver Posho entered here is automatically added as a Driver Posho expense line whenever a trip is created using this route.
+            </p>
           </div>
 
           {/* Estimated Turnaround Time */}

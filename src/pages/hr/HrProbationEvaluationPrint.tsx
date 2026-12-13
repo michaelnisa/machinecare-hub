@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { useAuth } from "@/contexts/AuthContext";
+import { resolveCompanyContactDetails } from "@/services/customerService";
 import { useUserRole } from "@/hooks/useUserRole";
 import { isRouteAllowedForScope } from "@/core/permissions/usePermissions";
 import { syncHrDataFromCloud, getProbationEvaluations, type ProbationEvaluation } from "@/services/hrService";
@@ -88,6 +89,12 @@ export default function HrProbationEvaluationPrint() {
               </h1>
               <p className="text-xs text-slate-600 uppercase tracking-widest mt-0.5">
                 Human Resources & Personnel Department
+              </p>
+              <p className="text-[10px] text-slate-500 mt-0.5">
+                {resolveCompanyContactDetails(organisation).address}
+              </p>
+              <p className="text-[10px] text-slate-500">
+                Tel: {resolveCompanyContactDetails(organisation).phone} · Email: {resolveCompanyContactDetails(organisation).email}
               </p>
             </div>
             <div className="text-right">

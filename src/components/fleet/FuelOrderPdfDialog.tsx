@@ -27,7 +27,7 @@ import { toast } from "sonner";
 import { RealisticBarcode } from "@/components/fleet/WaybillDocumentView";
 import { formatDate, formatMoney, formatNumber } from "@/lib/format";
 import { convertToTzs } from "@/services/crossBorderCorridors";
-import { isLogistixwareAccount } from "@/services/customerService";
+import { isLogistixwareAccount, resolveCompanyContactDetails } from "@/services/customerService";
 import {
   canGenerateAuthorizedPdf,
   type FuelRequisitionRecord,
@@ -59,9 +59,10 @@ export function FuelOrderPdfDialog({
   const isLogistix = isLogistixwareAccount(organisation);
   const companyName =
     organisation?.name || (isLogistix ? "LOGISTIXWARE TANZANIA LIMITED" : "MachineCare Fleet Operations");
-  const companyAddress =
-    organisation?.address || "Kurasini Industrial Area, Port Access Corridor · Dar es Salaam, Tanzania";
-  const companyPhone = organisation?.phone || "+255 784 000 000";
+  const companyContact = resolveCompanyContactDetails(organisation);
+  const companyAddress = companyContact.address;
+  const companyPhone = companyContact.phone;
+  const companyEmail = companyContact.email;
   const totalTzs = convertToTzs(requisition.requested_amount, requisition.currency);
 
   const buildPdfDocument = async (): Promise<jsPDF> => {
@@ -403,8 +404,14 @@ export function FuelOrderPdfDialog({
                     <MapPin className="h-3 w-3 text-slate-400 shrink-0" />
                     <span>{companyAddress}</span>
                   </div>
-                  <div className="text-[10px] text-slate-500">
-                    Tel: <strong className="text-slate-700">{companyPhone}</strong>
+                  <div className="text-[10px] text-slate-500 flex flex-wrap items-center gap-x-2">
+                    <span>Tel: <strong className="text-slate-700">{companyPhone}</strong></span>
+                    {companyEmail && (
+                      <>
+                        <span>·</span>
+                        <span>Email: <strong className="text-slate-700">{companyEmail}</strong></span>
+                      </>
+                    )}
                   </div>
                 </div>
               </div>

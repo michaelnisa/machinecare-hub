@@ -28,7 +28,7 @@ import { escapeHtml } from "@/lib/escapeHtml";
 import { toast } from "sonner";
 import { RealisticBarcode } from "@/components/fleet/WaybillDocumentView";
 import { formatDate } from "@/lib/format";
-import { isLogistixwareAccount } from "@/services/customerService";
+import { isLogistixwareAccount, resolveCompanyContactDetails } from "@/services/customerService";
 import type { CustomerOrderRequest } from "@/services/customerOrderRequestService";
 
 interface CustomerOrderPdfDialogProps {
@@ -52,9 +52,10 @@ export function CustomerOrderPdfDialog({
   const isLogistix = isLogistixwareAccount(organisation);
   const companyName =
     organisation?.name || (isLogistix ? "LOGISTIXWARE TANZANIA LIMITED" : "MachineCare Fleet Operations");
-  const companyAddress =
-    organisation?.address || "Kurasini Industrial Area, Port Access Corridor · Dar es Salaam, Tanzania";
-  const companyPhone = organisation?.phone || "+255 784 000 000";
+  const companyContact = resolveCompanyContactDetails(organisation);
+  const companyAddress = companyContact.address;
+  const companyPhone = companyContact.phone;
+  const companyEmail = companyContact.email;
 
   const handleDownloadPdf = async () => {
     if (!sheetRef.current) return;
@@ -211,7 +212,10 @@ export function CustomerOrderPdfDialog({
                     {companyName}
                   </h1>
                   <p className="text-[11px] text-slate-600 mt-0.5">{companyAddress}</p>
-                  <p className="text-[11px] text-slate-600">Tel: {companyPhone}</p>
+                  <p className="text-[11px] text-slate-600">
+                    Tel: {companyPhone}
+                    {companyEmail ? ` · Email: ${companyEmail}` : ""}
+                  </p>
                 </div>
               </div>
 

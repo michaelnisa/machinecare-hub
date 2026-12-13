@@ -145,6 +145,16 @@ export default function CustomerOrderRequestPage() {
     void loadAll();
   }, [loadAll]);
 
+  useEffect(() => {
+    const refreshCust = () => setCustomers(getRegisteredCustomers(organisation));
+    window.addEventListener("mc_customers_updated", refreshCust);
+    window.addEventListener("mc_org_data_synced", refreshCust);
+    return () => {
+      window.removeEventListener("mc_customers_updated", refreshCust);
+      window.removeEventListener("mc_org_data_synced", refreshCust);
+    };
+  }, [organisation]);
+
   const resetForm = (existingOrders: CustomerOrderRequest[] = orders) => {
     const today = new Date().toISOString().slice(0, 10);
     setEditingOrder(null);

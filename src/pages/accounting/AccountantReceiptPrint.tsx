@@ -26,6 +26,7 @@ import {
 import html2canvas from "html2canvas";
 import jsPDF from "jspdf";
 import { toast } from "sonner";
+import { resolveCompanyContactDetails } from "@/services/customerService";
 
 function BarcodeGraphic({ code }: { code: string }) {
   const bars = [2, 1, 3, 1, 1, 4, 2, 1, 3, 2, 1, 4, 1, 2, 3, 1, 2, 4, 1, 3, 2, 1, 3, 1, 2, 4, 1, 2, 3, 2, 1, 3];
@@ -188,11 +189,18 @@ export default function AccountantReceiptPrint() {
                 </div>
               </div>
             </div>
-            {org?.address && <div className="text-[11px] text-slate-600">{org.address}</div>}
-            <div className="text-[10px] text-slate-500">
-              {org?.phone && <span>Phone: {org.phone} • </span>}
-              {org?.email && <span>Email: {org.email}</span>}
-            </div>
+            {(() => {
+              const c = resolveCompanyContactDetails(org);
+              return (
+                <>
+                  {c.address && <div className="text-[11px] text-slate-600">{c.address}</div>}
+                  <div className="text-[10px] text-slate-500">
+                    {c.phone && <span>Phone: {c.phone} • </span>}
+                    {c.email && <span>Email: {c.email}</span>}
+                  </div>
+                </>
+              );
+            })()}
           </div>
 
           <div className="text-right space-y-1.5">

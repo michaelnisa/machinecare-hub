@@ -148,8 +148,9 @@ export default function HrDashboard() {
   const { isManager } = useUserRole();
   const orgId = organisation?.id || profile?.organisation_id || "";
 
-  // Data states (Staff & Employees register excludes fleet drivers, who have dedicated Driver Management)
+  // Data states (HR Staff register + Live Fleet Drivers merged for HR Metrics, Leave Matrix & Probation)
   const [employees, setEmployees] = useState<HrEmployee[]>([]);
+  const [driverPersonnel, setDriverPersonnel] = useState<HrEmployee[]>([]);
   const [driverCount, setDriverCount] = useState<number>(0);
   const [leaveBalances, setLeaveBalances] = useState<LeaveBalanceRecord[]>([]);
   const [leaveApplications, setLeaveApplications] = useState<LeaveApplication[]>([]);
@@ -162,6 +163,8 @@ export default function HrDashboard() {
   const [statusFilter, setStatusFilter] = useState("all");
   const [employmentTypeFilter, setEmploymentTypeFilter] = useState("all");
   const [leaveSearch, setLeaveSearch] = useState("");
+  const [leaveRoleFilter, setLeaveRoleFilter] = useState<"all" | "staff" | "drivers">("all");
+  const [probationSearch, setProbationSearch] = useState("");
 
   // Modals
   const [employeeModalOpen, setEmployeeModalOpen] = useState(false);
@@ -316,6 +319,7 @@ export default function HrDashboard() {
   const loadDriverCount = async (targetOrgId: string) => {
     if (!targetOrgId) {
       setDriverCount(0);
+      setDriverPersonnel([]);
       return;
     }
     try {
@@ -336,7 +340,7 @@ export default function HrDashboard() {
       });
       const parsed = visibleRows.map((raw, idx) => parseDriver(raw, idx));
       const seenKeys = new Set<string>();
-      let count = 0;
+      const mappedDrivers: HrEmployee[] = [];
       for (const d of parsed) {
         const normKey = normalizeTrakzeeDriverKey(d.full_name);
         const trakzeeKey = normalizeTrakzeeDriverKey(d.trakzee_driver_key);
@@ -347,12 +351,85 @@ export default function HrDashboard() {
         const alreadyTracked =
           (normKey && seenKeys.has(normKey)) || (trakzeeKey && seenKeys.has(trakzeeKey));
         if (!alreadyTracked) {
-          count += 1;
           if (normKey) seenKeys.add(normKey);
           if (trakzeeKey) seenKeys.add(trakzeeKey);
+
+          const rawStatus = String(d.status || "active").toLowerCase().trim();
+          const rawContract = String(d.contract_type || "").toLowerCase().trim();
+          const joiningDate = d.date_of_joining || new Date().toISOString().slice(0, 10);
+          const daysSinceJoin = d.date_of_joining
+            ? Math.floor((Date.now() - new Date(d.date_of_joining).getTime()) / 86400000)
+            : 999;
+          const isDriverProbation =
+            rawStatus === "probation" ||
+            rawContract.includes("probation") ||
+            (Number.isFinite(daysSinceJoin) && daysSinceJoin >= 0 && daysSinceJoin <= 90);
+
+          const mappedStatus: HrEmployee["status"] =
+            rawStatus === "probation" || isDriverProbation
+              ? "probation"
+              : rawStatus === "on_leave"
+              ? "on_leave"
+              : rawStatus === "suspended"
+              ? "suspended"
+              : rawStatus === "inactive" || rawStatus === "terminated"
+              ? "terminated"
+              : "active";
+
+          const mappedEmpType: EmploymentType = isDriverProbation
+            ? "probation"
+            : rawContract.includes("3")
+            ? "three_year_contract"
+            : "permanent";
+
+          const probEnd = d.date_of_joining
+            ? new Date(new Date(d.date_of_joining).getTime() + 90 * 86400000).toISOString().slice(0, 10)
+            : undefined;
+
+          mappedDrivers.push({
+            id: `drv-${d.id}`,
+            organisation_id: targetOrgId,
+            employee_id: d.driver_code || `DRV-${String(d.id).slice(0, 6).toUpperCase()}`,
+            full_name: d.full_name,
+            department: "Fleet Operations",
+            designation: d.licence_class
+              ? `Heavy Commercial Driver (${d.licence_class})`
+              : "Commercial Fleet Driver",
+            employment_type: mappedEmpType,
+            location: "Dar-es-salaam",
+            phone: d.phone || "",
+            email: d.email || undefined,
+            nida_number: d.nida_number || undefined,
+            residential_address: d.residential_address || d.address || "",
+            date_of_joining: joiningDate,
+            probation_end_date: isDriverProbation ? probEnd : undefined,
+            base_salary_tzs: Number((d as any).base_salary_tzs || (d as any).monthly_salary_tzs || 0),
+            payment_method: "bank",
+            status: mappedStatus,
+            next_of_kin_1: {
+              name: d.next_of_kin_name || "",
+              relation: d.next_of_kin_relation || "",
+              phone: d.next_of_kin_phone || "",
+              address: d.next_of_kin_address || "",
+              nida: d.next_of_kin_nida || undefined,
+            },
+            next_of_kin_2: d.next_of_kin_2_name
+              ? {
+                  name: d.next_of_kin_2_name,
+                  relation: d.next_of_kin_2_relation || "",
+                  phone: d.next_of_kin_2_phone || "",
+                  address: d.next_of_kin_2_address || "",
+                  nida: d.next_of_kin_2_nida || undefined,
+                }
+              : undefined,
+            is_driver: true,
+            driver_id: d.id,
+            created_at: new Date().toISOString(),
+          });
         }
       }
-      setDriverCount(count);
+      setDriverPersonnel(mappedDrivers);
+      setDriverCount(mappedDrivers.length);
     } catch {
       // Non-fatal if drivers count fails transiently
     }
@@ -633,7 +710,7 @@ export default function HrDashboard() {
       leaveApplications.map((a) => a.application_number),
       3,
     );
-    const matchedEmployee = employees.find(
+    const matchedEmployee = allPersonnel.find(
       (emp) =>
         (leaveAppForm.employee_id && emp.employee_id === leaveAppForm.employee_id) ||
         String(emp?.full_name || "").trim().toLowerCase() === String(leaveAppForm.employee_name || "").trim().toLowerCase(),
@@ -749,7 +826,8 @@ export default function HrDashboard() {
       b.maternity_taken = (b.maternity_taken || 0) + days;
       b.maternity_balance = Math.max(0, b.maternity_due - b.maternity_taken);
     }
-    saveLeaveBalance(orgId, b);
+    const { is_driver: _ignored, ...cleanBalance } = b as LeaveBalanceRecord & { is_driver?: boolean };
+    saveLeaveBalance(orgId, cleanBalance);
     loadData();
     setLeaveLogModalOpen(false);
     toast.success(`Recorded ${days} days ${leaveLogForm.leave_type} leave for ${b.employee_name}`);
@@ -990,7 +1068,118 @@ export default function HrDashboard() {
     toast.info(`Probation evaluation ${prb.evaluation_number} marked as probation extended.`);
   };
 
-  // Filtered employees (permanent / HR staff only — drivers are managed in Driver Management)
+  // Combined Workforce: ALL HR Staff + ALL Fleet Drivers (deduplicated) for HR Metrics, Leave Matrix & Probation
+  const allPersonnel = useMemo(() => {
+    const combined: HrEmployee[] = [];
+    const seenIds = new Set<string>();
+    const seenNames = new Set<string>();
+
+    for (const emp of employees) {
+      if (!emp) continue;
+      const idKey = String(emp.employee_id || emp.id || "").trim().toLowerCase();
+      const nameKey = String(emp.full_name || "").trim().toLowerCase();
+      if (idKey) seenIds.add(idKey);
+      if (nameKey) seenNames.add(nameKey);
+      combined.push(emp);
+    }
+
+    for (const drv of driverPersonnel) {
+      if (!drv) continue;
+      const idKey = String(drv.employee_id || drv.id || "").trim().toLowerCase();
+      const nameKey = String(drv.full_name || "").trim().toLowerCase();
+      if ((idKey && seenIds.has(idKey)) || (nameKey && seenNames.has(nameKey))) continue;
+      if (idKey) seenIds.add(idKey);
+      if (nameKey) seenNames.add(nameKey);
+      combined.push(drv);
+    }
+
+    return combined;
+  }, [employees, driverPersonnel]);
+
+  // Personnel currently on probation (includes BOTH Staff AND Drivers; excludes anyone already confirmed permanent)
+  const probationPersonnel = useMemo(() => {
+    const confirmedNames = new Set(
+      probations
+        .filter((p) => p.status === "confirmed_permanent")
+        .map((p) => String(p.employee_name || "").trim().toLowerCase()),
+    );
+    const confirmedIds = new Set(
+      probations
+        .filter((p) => p.status === "confirmed_permanent")
+        .map((p) => String(p.employee_id || "").trim().toLowerCase()),
+    );
+
+    return allPersonnel.filter((p) => {
+      const nameKey = String(p.full_name || "").trim().toLowerCase();
+      const idKey = String(p.employee_id || "").trim().toLowerCase();
+      if (confirmedNames.has(nameKey) || confirmedIds.has(idKey)) return false;
+      return p.employment_type === "probation" || p.status === "probation";
+    });
+  }, [allPersonnel, probations]);
+
+  // Unified Leave Tracking Matrix covering ALL Staff AND ALL Drivers (preserving any saved balances)
+  const combinedLeaveBalances = useMemo(() => {
+    const driverIdSet = new Set(driverPersonnel.map((d) => String(d.employee_id || "").trim().toLowerCase()));
+    const driverNameSet = new Set(driverPersonnel.map((d) => String(d.full_name || "").trim().toLowerCase()));
+
+    const byKey = new Map<string, LeaveBalanceRecord & { is_driver?: boolean }>();
+    const result: Array<LeaveBalanceRecord & { is_driver?: boolean }> = [];
+
+    for (const b of leaveBalances) {
+      if (!b) continue;
+      const idKey = String(b.employee_id || "").trim().toLowerCase();
+      const nameKey = String(b.employee_name || "").trim().toLowerCase();
+      const isDriver =
+        idKey.startsWith("drv") ||
+        driverIdSet.has(idKey) ||
+        driverNameSet.has(nameKey) ||
+        String(b.job_name || "").toLowerCase().includes("driver");
+      const item = { ...b, is_driver: isDriver };
+      result.push(item);
+      if (idKey) byKey.set(`id:${idKey}`, item);
+      if (nameKey) byKey.set(`name:${nameKey}`, item);
+    }
+
+    for (const p of allPersonnel) {
+      const safeId = String(p.employee_id || p.id || "").trim();
+      const idKey = safeId.toLowerCase();
+      const nameKey = String(p.full_name || "").trim().toLowerCase();
+      if ((idKey && byKey.has(`id:${idKey}`)) || (nameKey && byKey.has(`name:${nameKey}`))) {
+        continue;
+      }
+      const generated: LeaveBalanceRecord & { is_driver?: boolean } = {
+        id: `lb-${idKey || Date.now()}`,
+        employee_id: safeId,
+        employee_name: p.full_name,
+        job_name: p.designation || (p.is_driver ? "Commercial Fleet Driver" : "Staff"),
+        location_name: p.location || "Dar-es-salaam",
+        vacpack_name: "Tanzania Standard Holiday",
+        annual_due: 28,
+        annual_taken: 0,
+        annual_balance: 28,
+        compassionate_due: 7,
+        compassionate_taken: 0,
+        compassionate_balance: 7,
+        sick_due: 126,
+        sick_taken: 0,
+        sick_balance: 126,
+        paternity_due: 7,
+        paternity_taken: 0,
+        paternity_balance: 7,
+        maternity_due: 84,
+        maternity_taken: 0,
+        maternity_balance: 84,
+        is_driver: Boolean(p.is_driver),
+      };
+      result.push(generated);
+      if (idKey) byKey.set(`id:${idKey}`, generated);
+      if (nameKey) byKey.set(`name:${nameKey}`, generated);
+    }
+
+    return result;
+  }, [leaveBalances, allPersonnel, driverPersonnel]);
+
+  // Filtered employees (permanent / HR staff register)
   const filteredEmployees = useMemo(() => {
     const q = String(search || "").toLowerCase();
     return employees.filter((e) => {
@@ -1011,40 +1200,48 @@ export default function HrDashboard() {
   }, [employees, search, deptFilter, statusFilter, employmentTypeFilter]);
 
   const filteredLeaveBalances = useMemo(() => {
-    if (!String(leaveSearch || "").trim()) return leaveBalances;
-    const q = String(leaveSearch || "").toLowerCase();
-    return leaveBalances.filter(
-      (b) =>
-        Boolean(b) &&
-        (String(b.employee_name || "").toLowerCase().includes(q) ||
-          String(b.employee_id || "").toLowerCase().includes(q) ||
-          String(b.job_name || "").toLowerCase().includes(q) ||
-          String(b.location_name || "").toLowerCase().includes(q)),
-    );
-  }, [leaveBalances, leaveSearch]);
+    const q = String(leaveSearch || "").trim().toLowerCase();
+    return combinedLeaveBalances.filter((b) => {
+      if (!b) return false;
+      if (leaveRoleFilter === "staff" && b.is_driver) return false;
+      if (leaveRoleFilter === "drivers" && !b.is_driver) return false;
+      if (!q) return true;
+      return (
+        String(b.employee_name || "").toLowerCase().includes(q) ||
+        String(b.employee_id || "").toLowerCase().includes(q) ||
+        String(b.job_name || "").toLowerCase().includes(q) ||
+        String(b.location_name || "").toLowerCase().includes(q)
+      );
+    });
+  }, [combinedLeaveBalances, leaveSearch, leaveRoleFilter]);
 
-  // HR Overview Dashboard Analytics
+  // HR Overview Dashboard Analytics (ALL Staff + ALL Drivers combined)
   const hrMetrics = useMemo(() => {
-    const totalPayrollTzs = employees
-      .filter((e) => e.status !== "terminated" && e.status !== "suspended")
-      .reduce((sum, e) => sum + (Number(e.base_salary_tzs) || 0), 0);
+    const totalPersonnel = allPersonnel.length;
+    const activePersonnel = allPersonnel.filter(
+      (e) => e.status !== "terminated" && e.status !== "suspended",
+    );
+    const totalPayrollTzs = activePersonnel.reduce(
+      (sum, e) => sum + (Number(e.base_salary_tzs) || 0),
+      0,
+    );
 
-    const dualNokCount = employees.filter(
+    const dualNokCount = allPersonnel.filter(
       (e) => Boolean(e.next_of_kin_1?.name && e.next_of_kin_2?.name),
     ).length;
     const kycCompliancePct =
-      employees.length > 0 ? Math.round((dualNokCount / employees.length) * 100) : 0;
+      totalPersonnel > 0 ? Math.round((dualNokCount / totalPersonnel) * 100) : 0;
 
     const deptCounts = new Map<string, number>();
-    for (const emp of employees) {
-      const d = emp.department || "Unassigned";
+    for (const emp of allPersonnel) {
+      const d = emp.department || (emp.is_driver ? "Fleet Operations" : "Unassigned");
       deptCounts.set(d, (deptCounts.get(d) || 0) + 1);
     }
     const departmentBreakdown = Array.from(deptCounts.entries())
       .map(([department, count]) => ({
         department,
         count,
-        pct: employees.length > 0 ? Math.round((count / employees.length) * 100) : 0,
+        pct: totalPersonnel > 0 ? Math.round((count / totalPersonnel) * 100) : 0,
       }))
       .sort((a, b) => b.count - a.count);
 
@@ -1057,7 +1254,7 @@ export default function HrDashboard() {
     const totalPendingApprovals =
       pendingLeaves.length + pendingLoans.length + pendingProbations.length;
 
-    const leaveTotals = leaveBalances.reduce(
+    const leaveTotals = combinedLeaveBalances.reduce(
       (acc, b) => {
         acc.annualDue += b.annual_due || 0;
         acc.annualTaken += b.annual_taken || 0;
@@ -1075,6 +1272,8 @@ export default function HrDashboard() {
       .reduce((sum, l) => sum + (l.remaining_balance_tzs || 0), 0);
 
     return {
+      totalPersonnel,
+      activePersonnelCount: activePersonnel.length,
       totalPayrollTzs,
       dualNokCount,
       kycCompliancePct,
@@ -1086,7 +1285,7 @@ export default function HrDashboard() {
       leaveTotals,
       outstandingLoanBalance,
     };
-  }, [employees, leaveApplications, loans, probations, leaveBalances]);
+  }, [allPersonnel, leaveApplications, loans, probations, combinedLeaveBalances]);
 
   // Export leave matrix to CSV
   const handleExportLeaveMatrixCsv = () => {
@@ -1107,7 +1306,7 @@ export default function HrDashboard() {
       "Sick Leave Balance",
     ];
 
-    const rows = leaveBalances.map((b, idx) => [
+    const rows = filteredLeaveBalances.map((b, idx) => [
       idx + 1,
       `"${b.employee_name}"`,
       `"${b.job_name}"`,
@@ -1181,7 +1380,7 @@ export default function HrDashboard() {
               <Users className="h-3.5 w-3.5" />
             </div>
           </div>
-          <div className="mt-2 text-2xl font-bold text-foreground">{employees.length + driverCount}</div>
+          <div className="mt-2 text-2xl font-bold text-foreground">{hrMetrics.totalPersonnel}</div>
           <p className="text-[11px] text-muted-foreground mt-0.5">
             {employees.length} staff + {driverCount} drivers
           </p>
@@ -1225,10 +1424,10 @@ export default function HrDashboard() {
             </div>
           </div>
           <div className="mt-2 text-2xl font-bold text-foreground">
-            {employees.filter((e) => e.employment_type === "probation" || e.status === "probation").length}
+            {probationPersonnel.length}
           </div>
           <p className="text-[11px] text-muted-foreground mt-0.5">
-            {probations.length} evaluation{probations.length === 1 ? "" : "s"} logged
+            Staff &amp; drivers · {probations.length} evaluation{probations.length === 1 ? "" : "s"} logged
           </p>
         </div>
 
@@ -1296,7 +1495,7 @@ export default function HrDashboard() {
                 {formatMoney(hrMetrics.totalPayrollTzs)}
               </div>
               <p className="text-[11px] text-muted-foreground mt-1">
-                Across {employees.filter((e) => e.status !== "terminated").length} active personnel
+                Across {hrMetrics.activePersonnelCount} active staff &amp; drivers
               </p>
             </div>
 
@@ -1327,7 +1526,7 @@ export default function HrDashboard() {
                 {hrMetrics.kycCompliancePct}%
               </div>
               <p className="text-[11px] text-muted-foreground mt-1">
-                {hrMetrics.dualNokCount} of {employees.length} dossiers with 2 emergency contacts
+                {hrMetrics.dualNokCount} of {hrMetrics.totalPersonnel} staff &amp; driver dossiers with 2 NOK
               </p>
             </div>
 
@@ -1838,17 +2037,39 @@ export default function HrDashboard() {
           <div className="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-3 bg-card p-3 rounded-xl border">
             <div>
               <h3 className="text-sm font-bold text-foreground flex items-center gap-2">
-                <FileSpreadsheet className="h-4 w-4 text-primary" /> Annual &amp; Statutory Leave Matrix
+                <FileSpreadsheet className="h-4 w-4 text-primary" /> Annual &amp; Statutory Leave Matrix ({filteredLeaveBalances.length})
               </h3>
               <p className="text-xs text-muted-foreground">
-                Annual (28d) • Compassionate (7d) • Sick (126d) • Paternity (7d) • Maternity (84d)
+                Covers ALL Staff &amp; Drivers · Annual (28d) • Compassionate (7d) • Sick (126d) • Paternity (7d) • Maternity (84d)
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto">
-              <div className="relative flex-1 sm:w-56">
+              <div className="inline-flex items-center rounded-lg border border-border bg-muted/40 p-0.5 text-[11px]">
+                {(
+                  [
+                    { id: "all", label: `All (${combinedLeaveBalances.length})` },
+                    { id: "staff", label: `Staff (${combinedLeaveBalances.filter((b) => !b.is_driver).length})` },
+                    { id: "drivers", label: `Drivers (${combinedLeaveBalances.filter((b) => b.is_driver).length})` },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setLeaveRoleFilter(opt.id)}
+                    className={`px-2 py-1 rounded-md font-semibold transition-colors ${
+                      leaveRoleFilter === opt.id
+                        ? "bg-primary text-primary-foreground shadow-xs"
+                        : "text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+              <div className="relative flex-1 sm:w-52">
                 <Search className="absolute left-2.5 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
                 <Input
-                  placeholder="Filter staff..."
+                  placeholder="Filter staff or drivers..."
                   value={leaveSearch}
                   onChange={(e) => setLeaveSearch(e.target.value)}
                   className="pl-8 h-8 text-xs"
@@ -1933,7 +2154,14 @@ export default function HrDashboard() {
                     <tr key={b.id} className="hover:bg-muted/30 font-mono">
                       <td className="py-2.5 px-3 border-r text-muted-foreground font-sans">{idx + 1}</td>
                       <td className="py-2.5 px-3 border-r font-sans font-bold text-foreground">
-                        {b.employee_name}
+                        <div className="flex items-center gap-1.5">
+                          <span>{b.employee_name}</span>
+                          {b.is_driver && (
+                            <Badge variant="outline" className="text-[9px] px-1.5 py-0 bg-sky-500/10 text-sky-700 dark:text-sky-300 border-sky-500/30">
+                              Driver
+                            </Badge>
+                          )}
+                        </div>
                       </td>
                       <td className="py-2.5 px-3 border-r font-sans text-muted-foreground">{b.job_name}</td>
                       <td className="py-2.5 px-3 border-r font-sans text-muted-foreground">{b.location_name}</td>
@@ -2005,7 +2233,7 @@ export default function HrDashboard() {
             </div>
             <Button
               onClick={() => {
-                const first = employees[0];
+                const first = allPersonnel[0];
                 if (first) {
                   setLeaveAppForm({
                     employee_id: first.employee_id,
@@ -2148,14 +2376,14 @@ export default function HrDashboard() {
         <TabsContent value="probation" className="space-y-4">
           <div className="flex flex-col sm:flex-row items-center justify-between gap-3 bg-card p-3 rounded-xl border">
             <div>
-              <h3 className="text-sm font-bold text-foreground">Probationary Period Evaluation Forms</h3>
+              <h3 className="text-sm font-bold text-foreground">Probationary Period Evaluation Forms (Staff &amp; Drivers)</h3>
               <p className="text-xs text-muted-foreground">
-                5-Section statutory assessment under Tanzania Employment and Labour Relations Act 2004
+                5-Section statutory assessment covering all HR Staff and Fleet Drivers ({allPersonnel.length} total personnel · {probationPersonnel.length} currently under probation)
               </p>
             </div>
             <Button
               onClick={() => {
-                const probationer = employees.find((e) => e.employment_type === "probation") || employees[0];
+                const probationer = probationPersonnel[0] || allPersonnel[0];
                 if (probationer) {
                   setProbationForm((prev) => ({
                     ...prev,
@@ -2163,6 +2391,8 @@ export default function HrDashboard() {
                     employee_name: probationer.full_name,
                     job_title: probationer.designation,
                     department: probationer.department,
+                    probation_start_date: probationer.date_of_joining || prev.probation_start_date,
+                    probation_end_date: probationer.probation_end_date || prev.probation_end_date,
                   }));
                 }
                 setProbationModalOpen(true);
@@ -2172,6 +2402,97 @@ export default function HrDashboard() {
               <Plus className="h-4 w-4" /> Complete Evaluation Form
             </Button>
           </div>
+
+          {/* Active Probation Roster — All Staff & Drivers */}
+          {allPersonnel.length > 0 && (
+            <div className="rounded-xl border border-amber-500/30 bg-amber-500/[0.04] p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h4 className="text-xs font-bold uppercase tracking-wider text-amber-800 dark:text-amber-300 flex items-center gap-1.5">
+                    <Clock className="h-3.5 w-3.5" />
+                    Staff &amp; Drivers Probation Tracker ({probationPersonnel.length} Under Probation · {allPersonnel.length} Total Eligible)
+                  </h4>
+                  <p className="text-[11px] text-muted-foreground">
+                    Click &quot;Evaluate&quot; next to any staff member or driver to launch their pre-filled 5-section probation form.
+                  </p>
+                </div>
+                <div className="relative w-full sm:w-56">
+                  <Search className="absolute left-2.5 top-2 h-3.5 w-3.5 text-muted-foreground" />
+                  <Input
+                    value={probationSearch}
+                    onChange={(e) => setProbationSearch(e.target.value)}
+                    placeholder="Search staff or driver..."
+                    className="pl-8 h-8 text-xs bg-background"
+                  />
+                </div>
+              </div>
+
+              <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3 max-h-56 overflow-y-auto pr-1">
+                {(probationSearch.trim()
+                  ? allPersonnel.filter((p) => {
+                      const q = probationSearch.trim().toLowerCase();
+                      return (
+                        String(p.full_name || "").toLowerCase().includes(q) ||
+                        String(p.employee_id || "").toLowerCase().includes(q) ||
+                        String(p.designation || "").toLowerCase().includes(q) ||
+                        String(p.department || "").toLowerCase().includes(q)
+                      );
+                    })
+                  : probationPersonnel.length > 0
+                  ? probationPersonnel
+                  : allPersonnel.slice(0, 12)
+                ).map((person) => {
+                  const isUnderProb =
+                    person.employment_type === "probation" || person.status === "probation";
+                  return (
+                    <div
+                      key={person.id}
+                      className="flex items-center justify-between gap-2 rounded-lg border border-border bg-card px-3 py-2 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-bold text-foreground truncate">{person.full_name}</span>
+                          <Badge
+                            variant="outline"
+                            className={`text-[9px] px-1 py-0 shrink-0 ${
+                              person.is_driver
+                                ? "bg-sky-500/10 text-sky-700 dark:text-sky-300 border-sky-500/30"
+                                : "bg-primary/10 text-primary border-primary/20"
+                            }`}
+                          >
+                            {person.is_driver ? "Driver" : "Staff"}
+                          </Badge>
+                        </div>
+                        <div className="text-[10.5px] text-muted-foreground truncate">
+                          {person.employee_id} · {person.designation}
+                          {isUnderProb ? " · On Probation" : ""}
+                        </div>
+                      </div>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="h-7 px-2 text-[11px] shrink-0"
+                        onClick={() => {
+                          setProbationForm((prev) => ({
+                            ...prev,
+                            employee_id: person.employee_id,
+                            employee_name: person.full_name,
+                            job_title: person.designation,
+                            department: person.department || (person.is_driver ? "Fleet Operations" : "Workshop & Engineering"),
+                            probation_start_date: person.date_of_joining || prev.probation_start_date,
+                            probation_end_date: person.probation_end_date || prev.probation_end_date,
+                          }));
+                          setProbationModalOpen(true);
+                        }}
+                      >
+                        Evaluate
+                      </Button>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           {probations.length === 0 ? (
             <div className="rounded-xl border border-dashed bg-card p-10 text-center space-y-2">
@@ -2266,7 +2587,7 @@ export default function HrDashboard() {
             </div>
             <Button
               onClick={() => {
-                const first = employees[0];
+                const first = allPersonnel[0];
                 if (first) {
                   setLoanForm({
                     employee_id: first.employee_id,
@@ -2950,13 +3271,13 @@ export default function HrDashboard() {
 
           <form onSubmit={handleSubmitLeaveApp} className="space-y-4 pt-2">
             <div className="grid gap-3 sm:grid-cols-2">
-              {employees.length > 0 && (
+              {allPersonnel.length > 0 && (
                 <div className="space-y-1">
-                  <Label className="text-xs">Quick Select Registered Employee</Label>
+                  <Label className="text-xs">Quick Select Staff or Driver ({allPersonnel.length})</Label>
                   <Select
                     value={leaveAppForm.employee_id}
                     onValueChange={(val) => {
-                      const emp = employees.find((e) => e.employee_id === val);
+                      const emp = allPersonnel.find((e) => e.employee_id === val);
                       if (emp) {
                         setLeaveAppForm((prev) => ({
                           ...prev,
@@ -2972,11 +3293,11 @@ export default function HrDashboard() {
                       }
                     }}
                   >
-                    <SelectTrigger className="h-9 text-xs"><SelectValue placeholder="Select staff member..." /></SelectTrigger>
+                    <SelectTrigger className="h-9 text-xs"><SelectValue placeholder="Select staff or driver..." /></SelectTrigger>
                     <SelectContent>
-                      {employees.map((e) => (
+                      {allPersonnel.map((e) => (
                         <SelectItem key={e.id} value={e.employee_id}>
-                          {e.full_name} ({e.employee_id})
+                          {e.full_name} ({e.employee_id}){e.is_driver ? " · Driver" : " · Staff"}
                         </SelectItem>
                       ))}
                     </SelectContent>
@@ -3152,13 +3473,13 @@ export default function HrDashboard() {
             <div className="p-3 bg-muted/30 rounded-lg space-y-2 border">
               <span className="font-bold text-foreground uppercase">Section 1: Employee Details</span>
               <div className="grid gap-2 sm:grid-cols-2">
-                {employees.length > 0 && (
+                {allPersonnel.length > 0 && (
                   <div>
-                    <Label className="text-[11px]">Quick Select Registered Employee</Label>
+                    <Label className="text-[11px]">Quick Select Staff or Driver ({allPersonnel.length})</Label>
                     <Select
                       value={probationForm.employee_id}
                       onValueChange={(val) => {
-                        const emp = employees.find((e) => e.employee_id === val);
+                        const emp = allPersonnel.find((e) => e.employee_id === val);
                         if (emp) {
                           setProbationForm((prev) => ({
                             ...prev,
@@ -3166,15 +3487,18 @@ export default function HrDashboard() {
                             employee_name: emp.full_name,
                             job_title: emp.designation,
                             department: emp.department,
+                            probation_start_date: emp.date_of_joining || prev.probation_start_date,
+                            probation_end_date: emp.probation_end_date || prev.probation_end_date,
                           }));
                         }
                       }}
                     >
-                      <SelectTrigger className="h-8 text-xs"><SelectValue placeholder="Select staff..." /></SelectTrigger>
+                      <SelectTrigger className="h-8 text-xs"><SelectValue placeholder="Select staff or driver..." /></SelectTrigger>
                       <SelectContent>
-                        {employees.map((e) => (
+                        {allPersonnel.map((e) => (
                           <SelectItem key={e.id} value={e.employee_id}>
-                            {e.full_name} ({e.employee_id})
+                            {e.full_name} ({e.employee_id}){e.is_driver ? " · Driver" : " · Staff"}
+                            {e.employment_type === "probation" || e.status === "probation" ? " [Probation]" : ""}
                           </SelectItem>
                         ))}
                       </SelectContent>
@@ -3446,13 +3770,13 @@ export default function HrDashboard() {
 
           <form onSubmit={handleSubmitLoan} className="space-y-4 pt-2">
             <div className="grid gap-3 sm:grid-cols-2">
-              {employees.length > 0 && (
+              {allPersonnel.length > 0 && (
                 <div className="space-y-1 sm:col-span-2">
-                  <Label className="text-xs">Quick Select Registered Employee</Label>
+                  <Label className="text-xs">Quick Select Staff or Driver ({allPersonnel.length})</Label>
                   <Select
                     value={loanForm.employee_id}
                     onValueChange={(val) => {
-                      const emp = employees.find((e) => e.employee_id === val);
+                      const emp = allPersonnel.find((e) => e.employee_id === val);
                       if (emp) {
                         setLoanForm((prev) => ({
                           ...prev,
@@ -3460,18 +3784,18 @@ export default function HrDashboard() {
                           employee_name: emp.full_name,
                           department: emp.department,
                           designation: emp.designation,
-                          basic_salary_tzs: emp.base_salary_tzs,
+                          basic_salary_tzs: emp.base_salary_tzs || prev.basic_salary_tzs,
                           payment_disbursement_channel: emp.payment_method === "airtel_money" ? "airtel_money" : emp.payment_method === "bank" ? "bank" : emp.payment_method === "cash" ? "cash" : "mpesa",
                           bank_or_mobile_account: emp.bank_account_no || emp.mobile_money_no || emp.phone,
                         }));
                       }
                     }}
                   >
-                    <SelectTrigger className="h-9 text-xs"><SelectValue placeholder="Select staff..." /></SelectTrigger>
+                    <SelectTrigger className="h-9 text-xs"><SelectValue placeholder="Select staff or driver..." /></SelectTrigger>
                     <SelectContent>
-                      {employees.map((e) => (
+                      {allPersonnel.map((e) => (
                         <SelectItem key={e.id} value={e.employee_id}>
-                          {e.full_name} ({e.employee_id})
+                          {e.full_name} ({e.employee_id}){e.is_driver ? " · Driver" : " · Staff"}
                         </SelectItem>
                       ))}
                     </SelectContent>

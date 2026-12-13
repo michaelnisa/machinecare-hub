@@ -219,7 +219,7 @@ export default function FuelRequisition() {
 
   const rawTab = searchParams.get("tab") || "";
   const pageMode: FuelPageMode =
-    rawTab === "approvals"
+    rawTab === "approvals" && canApprove
       ? "approvals"
       : rawTab === "issue"
       ? "issue"
@@ -227,14 +227,16 @@ export default function FuelRequisition() {
       ? "pending-allocation"
       : "requisitions";
 
-  // Redirect legacy accounts/audit tab links to the dedicated Truck & Trip Fuel Accounts page
+  // Redirect legacy accounts/audit tab links and block non-approvers (e.g. Fleet Operations Manager) from Approvals tab
   useEffect(() => {
     if (rawTab === "accounts") {
       navigate("/fleet/fuel-accounts", { replace: true });
     } else if (rawTab === "audit") {
       navigate("/fleet/fuel-accounts?tab=audit", { replace: true });
+    } else if (rawTab === "approvals" && !canApprove) {
+      navigate("/fleet/fuel-requisition", { replace: true });
     }
-  }, [rawTab, navigate]);
+  }, [rawTab, canApprove, navigate]);
 
   const actor: FuelRequisitionActor = useMemo(
     () => ({
@@ -614,6 +616,10 @@ export default function FuelRequisition() {
   };
 
   const openEditForm = (req: FuelRequisitionRecord) => {
+    if (!canEditRequisition(req.status)) {
+      toast.error("Approved fuel requisitions are locked and cannot be edited.");
+      return;
+    }
     setEditingReq(req);
     setForm({
       machine_id: req.machine_id,
@@ -634,6 +640,23 @@ export default function FuelRequisition() {
     });
     setFormOpen(true);
   };
+
+  // Support deep-link ?edit=<requisition_id> (only opens when requisition is still before approval)
+  const editParamId = searchParams.get("edit");
+  useEffect(() => {
+    if (!editParamId || loading || requisitions.length === 0) return;
+    const match = requisitions.find((r) => r.id === editParamId);
+    if (match) {
+      if (canEditRequisition(match.status)) {
+        openEditForm(match);
+      } else {
+        toast.info(`Fuel Order ${match.requisition_number} is already approved and locked from editing.`);
+      }
+      const next = new URLSearchParams(searchParams);
+      next.delete("edit");
+      setSearchParams(next, { replace: true });
+    }
+  }, [editParamId, loading, requisitions]);
 
   const handleVehicleSelect = (vehicleId: string) => {
     const v = machines.find((m) => m.id === vehicleId);
@@ -2028,11 +2051,19 @@ export default function FuelRequisition() {
                 title="No approved fuel orders awaiting issuance"
                 description="Once Management approves a fuel requisition, it automatically appears here with its official Fuel Order PDF unlocked."
                 action={
-                  <Button size="sm" variant="outline" asChild>
-                    <Link to="/fleet/fuel-requisition?tab=approvals">
-                      Check Fuel Approvals <ArrowRight className="h-3.5 w-3.5 ml-1.5" />
-                    </Link>
-                  </Button>
+                  canApprove ? (
+                    <Button size="sm" variant="outline" asChild>
+                      <Link to="/fleet/fuel-requisition?tab=approvals">
+                        Check Fuel Approvals <ArrowRight className="h-3.5 w-3.5 ml-1.5" />
+                      </Link>
+                    </Button>
+                  ) : (
+                    <Button size="sm" variant="outline" asChild>
+                      <Link to="/fleet/fuel-requisition">
+                        View Fuel Requisitions <ArrowRight className="h-3.5 w-3.5 ml-1.5" />
+                      </Link>
+                    </Button>
+                  )
                 }
               />
             ) : (
@@ -3339,7 +3370,7 @@ export default function FuelRequisition() {
               </div>
 
               <DialogFooter className="gap-2 flex-wrap">
-                {canEditRequisition(detailReq.status) && (
+                {canEditRequisition(detailReq.status) ? (
                   <Button
                     type="button"
                     variant="outline"
@@ -3350,18 +3381,14 @@ export default function FuelRequisition() {
                     }}
                     className="gap-1.5"
                   >
-                    <Pencil className="h-3.5 w-3.5" /> Edit Requisition
+                    <Pencil className="h-3.5 w-3.5" /> Edit Before Approval
                   </Button>
-                )}
-                {canAdjustConfirmedRequisition(detailReq) && (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    onClick={() => openAdjustModal(detailReq)}
-                    className="gap-1.5"
-                  >
-                    <Pencil className="h-3.5 w-3.5" /> Adjust Actuals / Receipt
-                  </Button>
+                ) : (
+                  detailReq.status !== "rejected" && (
+                    <span className="inline-flex items-center gap-1.5 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
+                      <ShieldCheck className="h-3.5 w-3.5" /> Approved · Locked (Cannot Edit)
+                    </span>
+                  )
                 )}
                 {canReallocateRequisitionTrip(detailReq) && (
                   <Button
