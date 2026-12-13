@@ -227,11 +227,7 @@ export function PlatformAdminOrgSwitcher({ compact = false }: { compact?: boolea
   const hasGpsOrg = orgs.some(
     (o) =>
       o.industry_profile === "gps_tracking" ||
-      (o.industry?.toLowerCase() === "gps_tracking" &&
-        o.industry_profile !== "manufacturing" &&
-        o.industry_profile !== "fleet_logistics" &&
-        o.industry_profile !== "garage" &&
-        o.industry_profile !== "mixed")
+      o.industry?.toLowerCase() === "gps_tracking"
   );
 
   const hasTransportOrg = orgs.some((o) =>
@@ -310,11 +306,7 @@ export function PlatformAdminOrgSwitcher({ compact = false }: { compact?: boolea
               const isActive = org.id === organisation?.id;
               const isGps =
                 org.industry_profile === "gps_tracking" ||
-                (org.industry?.toLowerCase() === "gps_tracking" &&
-                  org.industry_profile !== "manufacturing" &&
-                  org.industry_profile !== "fleet_logistics" &&
-                  org.industry_profile !== "garage" &&
-                  org.industry_profile !== "mixed");
+                org.industry?.toLowerCase() === "gps_tracking";
               return (
                 <DropdownMenuItem
                   key={org.id}

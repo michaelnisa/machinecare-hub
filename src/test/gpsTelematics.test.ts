@@ -8,8 +8,14 @@ import {
   classifyOfflineReplayPacket,
   generateTrackerSmsCommands,
   aggregateDailyDistanceFromPositions,
+  resolveTraccarProtocol,
+  resolveVehicleMotionStatus,
+  escapeHtml,
+  toEatDateString,
+  computeDeviceHealthSummary,
   GPS_HARDWARE_PROFILES,
   type RouteBreadcrumb,
+  type GpsDevice,
 } from "../services/gpsService";
 import { computeOdoPmStatus } from "../services/fleetPmService";
 
@@ -325,6 +331,157 @@ describe("GPS Telematics Engine & Geofencing Math", () => {
       expect(overdueStatus.status).toBe("overdue");
       expect(overdueStatus.remainingKm).toBe(-350);
       expect(overdueStatus.progressPct).toBe(100);
+    });
+  });
+
+  describe("Real-Hardware Teltonika & Multi-Brand Production Guards", () => {
+    it("should map every supported hardware brand to exact Traccar 6.x protocol identifiers", () => {
+      expect(resolveTraccarProtocol("Teltonika")).toBe("teltonika");
+      expect(resolveTraccarProtocol("Concox")).toBe("gt06");
+      expect(resolveTraccarProtocol("Jimi IoT")).toBe("gt06");
+      expect(resolveTraccarProtocol("SinoTrack")).toBe("h02");
+      expect(resolveTraccarProtocol("Ruptela")).toBe("ruptela");
+      expect(resolveTraccarProtocol("Queclink")).toBe("gl200");
+      expect(resolveTraccarProtocol("Meitrack")).toBe("meitrack");
+      expect(resolveTraccarProtocol("Suntech")).toBe("suntech");
+      expect(resolveTraccarProtocol("Coban")).toBe("gps103");
+      expect(resolveTraccarProtocol("Wialon IPS")).toBe("wialon");
+      expect(resolveTraccarProtocol("Iridium SBD")).toBe("t622iridium");
+      expect(resolveTraccarProtocol("OsmAnd")).toBe("osmand");
+    });
+
+    it("should advertise corrected Traccar 6.x ports for Teltonika, Coban, Queclink, Wialon, and Iridium", () => {
+      const byId = Object.fromEntries(GPS_HARDWARE_PROFILES.map((p) => [p.id, p]));
+      expect(byId.teltonika_4g_2g?.port).toBe(5027);
+      expect(byId.coban?.port).toBe(5001);
+      expect(byId.queclink?.port).toBe(5004);
+      expect(byId.wialon_ips?.port).toBe(5039);
+      expect(byId.iridium_direct?.port).toBe(6248);
+    });
+
+    it("should classify cellular (2h) vs satellite (12h) offline thresholds and 15m stale signals", () => {
+      const now = new Date("2026-12-09T12:00:00Z").getTime();
+      const fix = { latitude: -6.8235, longitude: 39.2695 };
+      // Fresh moving
+      const moving = resolveVehicleMotionStatus({
+        ...fix,
+        speedKmh: 62,
+        ignition: true,
+        recordedAt: new Date(now - 2 * 60000).toISOString(),
+        nowMs: now,
+      });
+      expect(moving.motionStatus).toBe("moving");
+      expect(moving.signalStale).toBe(false);
+
+      // 30 min old cellular -> still parked/stopped (NOT offline yet), but marked stale
+      const staleParked = resolveVehicleMotionStatus({
+        ...fix,
+        speedKmh: 0,
+        ignition: false,
+        recordedAt: new Date(now - 30 * 60000).toISOString(),
+        nowMs: now,
+      });
+      expect(staleParked.motionStatus).toBe("stopped");
+      expect(staleParked.signalStale).toBe(true);
+
+      // 3 hours old cellular -> offline
+      const offlineCell = resolveVehicleMotionStatus({
+        ...fix,
+        speedKmh: 50,
+        ignition: true,
+        recordedAt: new Date(now - 3 * 3600000).toISOString(),
+        connectionMode: "cellular",
+        nowMs: now,
+      });
+      expect(offlineCell.motionStatus).toBe("offline");
+
+      // 5 hours old satellite -> still NOT offline (<12h)
+      const activeSat = resolveVehicleMotionStatus({
+        ...fix,
+        speedKmh: 0,
+        ignition: false,
+        recordedAt: new Date(now - 5 * 3600000).toISOString(),
+        connectionMode: "satellite",
+        nowMs: now,
+      });
+      expect(activeSat.motionStatus).toBe("stopped");
+
+      // 13 hours old satellite -> offline
+      const offlineSat = resolveVehicleMotionStatus({
+        ...fix,
+        speedKmh: 0,
+        ignition: false,
+        recordedAt: new Date(now - 13 * 3600000).toISOString(),
+        connectionMode: "satellite",
+        nowMs: now,
+      });
+      expect(offlineSat.motionStatus).toBe("offline");
+    });
+
+    it("should sanitize HTML entities to block XSS in Leaflet map popups and print templates", () => {
+      expect(escapeHtml(`<img src=x onerror="alert('xss')">`)).toBe(
+        "&lt;img src=x onerror=&quot;alert(&#39;xss&#39;)&quot;&gt;"
+      );
+      expect(escapeHtml("T 428 DXY & Trailer")).toBe("T 428 DXY &amp; Trailer");
+    });
+
+    it("should convert UTC timestamps to East Africa Time (EAT UTC+3) calendar days", () => {
+      // 21:30 UTC on Dec 09 is 00:30 EAT on Dec 10!
+      expect(toEatDateString("2026-12-09T21:30:00Z")).toBe("2026-12-10");
+      // 20:59 UTC on Dec 09 is 23:59 EAT on Dec 09
+      expect(toEatDateString("2026-12-09T20:59:00Z")).toBe("2026-12-09");
+    });
+
+    it("should evaluate dual-voltage device health cleanly without confusing 24V external and 3.7V internal cells", () => {
+      const baseDev = {
+        organisation_id: "org-1",
+        manufacturer: "Teltonika",
+        model: "FMC920 4G",
+        protocol: "teltonika",
+        created_at: "2026-12-09T00:00:00Z",
+      };
+      const devices: GpsDevice[] = [
+        {
+          ...baseDev,
+          id: "d1",
+          imei: "352093082451982",
+          name: "Healthy 24V Truck",
+          status: "active",
+          last_communication_at: new Date().toISOString(),
+          active_assignment: { id: "a1", vehicle_id: "v1", installed_at: "2026-12-09T00:00:00Z" },
+          telematics_health: {
+            external_power: true,
+            external_voltage_v: 24.4,
+            internal_battery_v: 4.05,
+            internal_battery_pct: 95,
+            hours_since_ping: 0.1,
+          },
+        },
+        {
+          ...baseDev,
+          id: "d2",
+          imei: "352093082451990",
+          name: "Tampered Low Cell",
+          status: "active",
+          last_communication_at: new Date().toISOString(),
+          active_assignment: { id: "a2", vehicle_id: "v2", installed_at: "2026-12-09T00:00:00Z" },
+          telematics_health: {
+            external_power: false,
+            external_voltage_v: 0.2,
+            internal_battery_v: 3.5,
+            internal_battery_pct: 12,
+            hours_since_ping: 0.2,
+          },
+        },
+      ];
+
+      const summary = computeDeviceHealthSummary(devices);
+      expect(summary.total).toBe(2);
+      expect(summary.active).toBe(2);
+      expect(summary.healthy).toBe(1);
+      expect(summary.powerCutTamper).toBe(1);
+      expect(summary.lowBackupBattery).toBe(1);
+      expect(summary.offlineOver24h).toBe(0);
     });
   });
 });

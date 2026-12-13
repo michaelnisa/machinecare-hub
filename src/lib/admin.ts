@@ -55,15 +55,20 @@ export async function switchAdminOrganisation(targetOrgId: string): Promise<{ su
 /**
  * Idempotently provision the MachineCare GPS Tracking suite and demo telemetry.
  */
-export async function provisionMachineCareGpsAccount(): Promise<{ success: boolean; orgId?: string; isNew?: boolean; error?: string }> {
+export async function provisionMachineCareGpsAccount(
+  options: { seedDemoData?: boolean } = {}
+): Promise<{ success: boolean; orgId?: string; isNew?: boolean; error?: string }> {
+  const seedDemoData = Boolean(options.seedDemoData);
   try {
     const { data: { user } } = await supabase.auth.getUser();
     if (!user || !isPlatformAdmin(user.email)) {
       return { success: false, error: "Unauthorized. Platform Admin required." };
     }
 
-    // 1. Try security definer RPC
-    const { data: rpcData, error: rpcErr } = await (supabase as any).rpc("admin_provision_machinecare_gps");
+    // 1. Try security definer RPC (defaults to clean real-hardware org without fake demo data)
+    const { data: rpcData, error: rpcErr } = await (supabase as any).rpc("admin_provision_machinecare_gps", {
+      p_seed_demo: seedDemoData,
+    });
     if (!rpcErr && rpcData?.success) {
       return {
         success: true,
@@ -76,64 +81,27 @@ export async function provisionMachineCareGpsAccount(): Promise<{ success: boole
     const { data: existingOrg } = await supabase
       .from("organisations")
       .select("id, name, industry_profile, industry")
-      .ilike("name", "%MachineCare GPS%")
+      .or("name.ilike.%MachineCare GPS%,industry.eq.gps_tracking,industry_profile.eq.gps_tracking")
       .limit(1)
       .maybeSingle();
 
     if (existingOrg) {
-      // Ensure vehicles have active GPS coordinates so map & TV display them immediately
-      try {
-        const { data: existingMachines } = await supabase
-          .from("machines")
-          .select("id, name, telematics_latitude")
-          .eq("organisation_id", existingOrg.id);
-
-        if (existingMachines && existingMachines.some((m: any) => !m.telematics_latitude)) {
-          const nowIso = new Date().toISOString();
-          await supabase.from("machines").update({
-            telematics_latitude: -6.7924,
-            telematics_longitude: 39.2083,
-            telematics_speed: 68,
-            telematics_ignition: true,
-            telematics_battery_volt: 24.6,
-            telematics_last_at: nowIso,
-          } as any).eq("organisation_id", existingOrg.id).ilike("name", "%Scania%");
-
-          await supabase.from("machines").update({
-            telematics_latitude: -3.3869,
-            telematics_longitude: 36.6830,
-            telematics_speed: 0,
-            telematics_ignition: true,
-            telematics_battery_volt: 24.2,
-            telematics_last_at: nowIso,
-          } as any).eq("organisation_id", existingOrg.id).ilike("name", "%Mercedes%");
-
-          await supabase.from("machines").update({
-            telematics_latitude: -6.1630,
-            telematics_longitude: 35.7516,
-            telematics_speed: 0,
-            telematics_ignition: false,
-            telematics_battery_volt: 12.6,
-            telematics_last_at: new Date(Date.now() - 3600000).toISOString(),
-          } as any).eq("organisation_id", existingOrg.id).ilike("name", "%Toyota%");
-        }
-      } catch {
-        // ignore
-      }
-
+      // Never overwrite real vehicles or inject fake demo coordinates on re-run
       return { success: true, orgId: existingOrg.id, isNew: false };
     }
 
-    // Insert new MachineCare GPS organisation
-    // Uses 'fleet_logistics' for industry_profile to stay 100% compatible with PostgreSQL enum,
-    // and industry: 'gps_tracking' as text. Does not rely on enabled_modules column existing in schema cache.
+    // Insert clean standalone MachineCare GPS organisation with proper gps_tracking profile
     const { data: newOrg, error: orgErr } = await supabase
       .from("organisations")
       .insert({
         name: "MachineCare GPS Tracking",
-        industry_profile: "fleet_logistics",
+        industry_profile: "gps_tracking",
         industry: "gps_tracking",
         plan: "enterprise",
+        enabled_modules: [
+          "gps_tracking", "live_map", "trip_history", "geofences",
+          "gps_alerts", "gps_devices", "gps_odometer", "gps_kpis", "gps_reports",
+        ],
       } as any)
       .select("id")
       .single();
@@ -143,6 +111,9 @@ export async function provisionMachineCareGpsAccount(): Promise<{ success: boole
     }
 
     const orgId = newOrg.id;
+    if (!seedDemoData) {
+      return { success: true, orgId, isNew: true };
+    }
     const nowIso = new Date().toISOString();
 
     // Seed sample vehicles with live coordinates
@@ -201,7 +172,7 @@ export async function provisionMachineCareGpsAccount(): Promise<{ success: boole
     try {
       const { data: d1 } = await (supabase as any).from("gps_devices").insert({
         organisation_id: orgId,
-        imei: "863452041234561",
+        imei: "352093081234562",
         name: "Teltonika FMC920 #1",
         manufacturer: "Teltonika",
         model: "FMC920",
@@ -212,7 +183,7 @@ export async function provisionMachineCareGpsAccount(): Promise<{ success: boole
 
       const { data: d2 } = await (supabase as any).from("gps_devices").insert({
         organisation_id: orgId,
-        imei: "863452041234562",
+        imei: "352093081234570",
         name: "Teltonika FMC130 #2",
         manufacturer: "Teltonika",
         model: "FMC130",
@@ -223,12 +194,12 @@ export async function provisionMachineCareGpsAccount(): Promise<{ success: boole
 
       const { data: d3 } = await (supabase as any).from("gps_devices").insert({
         organisation_id: orgId,
-        imei: "863452041234563",
-        name: "Concox WeTrack2 #3",
-        manufacturer: "Concox",
-        model: "WeTrack2",
-        protocol: "gt06",
-        sim_carrier: "Tigo TZ",
+        imei: "352093081234588",
+        name: "Teltonika FMB920 #3",
+        manufacturer: "Teltonika",
+        model: "FMB920",
+        protocol: "teltonika",
+        sim_carrier: "Yas TZ",
         status: "active",
       }).select("id").single();
 

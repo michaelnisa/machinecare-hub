@@ -29,6 +29,8 @@ import {
   getOdometerAdjustmentHistory,
   calibrateVehicleOdometer,
   createCustomKmMaintenanceRule,
+  updateKmMaintenanceRule,
+  deleteKmMaintenanceRule,
   createMaintenanceWorkOrderFromOdometer,
   type FleetOdometerReport,
   type VehicleOdometerSummary,
@@ -70,6 +72,8 @@ import {
   History,
   Sparkles,
   Truck,
+  Pencil,
+  Trash2,
 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -107,6 +111,7 @@ export default function GpsOdometer() {
   const [customIntervalDays, setCustomIntervalDays] = useState("60");
   const [customLastOdo, setCustomLastOdo] = useState("");
   const [customInstructions, setCustomInstructions] = useState("");
+  const [editingScheduleId, setEditingScheduleId] = useState<string | null>(null);
   const [savingPm, setSavingPm] = useState(false);
 
   // Record Completed Maintenance Service Modal
@@ -146,9 +151,15 @@ export default function GpsOdometer() {
     void loadData(false);
   }, [loadData]);
 
-  // Realtime updates when live GPS pings advance vehicle odometers or PM schedules update
+  // Debounced, org-scoped Realtime updates (prevents unthrottled reload storms on every GPS ping!)
   useEffect(() => {
     if (!organisation?.id) return;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const scheduleReload = () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => void loadData(true), 2000);
+    };
+
     const ch = supabase
       .channel(`gps-odometer-${organisation.id}`)
       .on(
@@ -159,16 +170,22 @@ export default function GpsOdometer() {
           table: "machines",
           filter: `organisation_id=eq.${organisation.id}`,
         },
-        () => void loadData(true)
+        scheduleReload
       )
       .on(
         "postgres_changes",
-        { event: "*", schema: "public", table: "service_schedules" },
-        () => void loadData(true)
+        {
+          event: "*",
+          schema: "public",
+          table: "gps_odometer_adjustments",
+          filter: `organisation_id=eq.${organisation.id}`,
+        },
+        scheduleReload
       )
       .subscribe();
 
     return () => {
+      if (timer) clearTimeout(timer);
       void supabase.removeChannel(ch);
     };
   }, [organisation?.id, loadData]);
@@ -231,6 +248,7 @@ export default function GpsOdometer() {
 
   const handleOpenPmModal = (v: VehicleOdometerSummary) => {
     setPmVehicle(v);
+    setEditingScheduleId(null);
     setPmMode(v.schedules.length === 0 ? "packages" : "custom");
     setSelectedPackages(["service_a_oil_filter", "service_b_brakes_air"]);
     setCustomRuleName("Engine Oil & Filter Change");
@@ -240,6 +258,31 @@ export default function GpsOdometer() {
     setCustomLastOdo(String(Math.round(v.currentOdometerKm)));
     setCustomInstructions("Change engine oil, oil filter, fuel filter, and inspect belts & brakes.");
     setPmModalOpen(true);
+  };
+
+  const handleOpenEditPmRule = (v: VehicleOdometerSummary, s: OdoPmStatus) => {
+    setPmVehicle(v);
+    setEditingScheduleId(s.scheduleId);
+    setPmMode("custom");
+    setCustomRuleName(s.name);
+    setCustomServiceType("small");
+    setCustomIntervalKm(String(s.intervalKm));
+    setCustomLastOdo(String(Math.max(0, Math.round(s.nextDueOdo - s.intervalKm))));
+    setCustomInstructions("");
+    setPmModalOpen(true);
+  };
+
+  const handleDeletePmRule = async (s: OdoPmStatus) => {
+    if (!window.confirm(`Delete maintenance rule "${s.name}" (Every ${s.intervalKm.toLocaleString()} km)?`)) {
+      return;
+    }
+    const res = await deleteKmMaintenanceRule(s.scheduleId);
+    if (res.success) {
+      toast.success(`Removed rule "${s.name}"`);
+      await loadData(true);
+    } else {
+      toast.error(res.error || "Failed to delete rule");
+    }
   };
 
   const handleSavePm = async () => {
@@ -277,22 +320,42 @@ export default function GpsOdometer() {
           toast.error("Service interval must be at least 100 km.");
           return;
         }
-        const res = await createCustomKmMaintenanceRule({
-          machineId: pmVehicle.vehicleId,
-          name: customRuleName,
-          serviceType: customServiceType,
-          intervalKm: intervalNum,
-          intervalDays: customIntervalDays ? Number(customIntervalDays) : null,
-          currentOdometerKm: pmVehicle.currentOdometerKm,
-          lastServiceOdometerKm: customLastOdo !== "" ? Number(customLastOdo) : pmVehicle.currentOdometerKm,
-          instructions: customInstructions,
-        });
-        if (res.success) {
-          toast.success(`Added "${customRuleName}" (every ${intervalNum.toLocaleString()} km).`);
-          setPmModalOpen(false);
-          await loadData(true);
+        const lastOdoNum = customLastOdo !== "" ? Number(customLastOdo) : pmVehicle.currentOdometerKm;
+        if (editingScheduleId) {
+          const res = await updateKmMaintenanceRule(editingScheduleId, {
+            name: customRuleName,
+            serviceType: customServiceType,
+            intervalKm: intervalNum,
+            lastServiceOdometerKm: lastOdoNum,
+            currentOdometerKm: pmVehicle.currentOdometerKm,
+            instructions: customInstructions || undefined,
+          });
+          if (res.success) {
+            toast.success(`Updated "${customRuleName}" (every ${intervalNum.toLocaleString()} km).`);
+            setPmModalOpen(false);
+            setEditingScheduleId(null);
+            await loadData(true);
+          } else {
+            toast.error(res.error || "Failed to update maintenance rule");
+          }
         } else {
-          toast.error(res.error || "Failed to add maintenance rule");
+          const res = await createCustomKmMaintenanceRule({
+            machineId: pmVehicle.vehicleId,
+            name: customRuleName,
+            serviceType: customServiceType,
+            intervalKm: intervalNum,
+            intervalDays: customIntervalDays ? Number(customIntervalDays) : null,
+            currentOdometerKm: pmVehicle.currentOdometerKm,
+            lastServiceOdometerKm: lastOdoNum,
+            instructions: customInstructions,
+          });
+          if (res.success) {
+            toast.success(`Added "${customRuleName}" (every ${intervalNum.toLocaleString()} km).`);
+            setPmModalOpen(false);
+            await loadData(true);
+          } else {
+            toast.error(res.error || "Failed to add maintenance rule");
+          }
         }
       }
     } finally {
@@ -776,6 +839,11 @@ export default function GpsOdometer() {
                               Calibrated {formatDate(v.odometerCalibratedAt)}
                             </div>
                           )}
+                          {v.engineHours != null && v.engineHours > 0 && (
+                            <div className="text-[10px] text-sky-600 dark:text-sky-400 mt-0.5">
+                              Engine: {Number(v.engineHours).toFixed(1)} hrs
+                            </div>
+                          )}
                         </td>
 
                         {/* Maintenance Intervals & Progress Bars */}
@@ -830,14 +898,32 @@ export default function GpsOdometer() {
                                     <span>
                                       Every {s.intervalKm.toLocaleString()} km · Due @ {s.nextDueOdo.toLocaleString()} km
                                     </span>
-                                    {s.openWorkOrderId && (
-                                      <Link
-                                        to={`/work-orders/${s.openWorkOrderId}`}
-                                        className="text-primary hover:underline font-sans font-semibold inline-flex items-center gap-0.5"
+                                    <div className="flex items-center gap-1.5 print:hidden">
+                                      {s.openWorkOrderId && (
+                                        <Link
+                                          to={`/work-orders/${s.openWorkOrderId}`}
+                                          className="text-primary hover:underline font-sans font-semibold inline-flex items-center gap-0.5"
+                                        >
+                                          Open WO <ExternalLink className="h-2.5 w-2.5" />
+                                        </Link>
+                                      )}
+                                      <button
+                                        type="button"
+                                        title="Edit PM Rule"
+                                        onClick={() => handleOpenEditPmRule(v, s)}
+                                        className="text-muted-foreground hover:text-primary p-0.5"
                                       >
-                                        Open WO <ExternalLink className="h-2.5 w-2.5" />
-                                      </Link>
-                                    )}
+                                        <Pencil className="h-2.5 w-2.5" />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        title="Delete PM Rule"
+                                        onClick={() => void handleDeletePmRule(s)}
+                                        className="text-muted-foreground hover:text-rose-600 p-0.5"
+                                      >
+                                        <Trash2 className="h-2.5 w-2.5" />
+                                      </button>
+                                    </div>
                                   </div>
                                 </div>
                               ))}
@@ -1036,24 +1122,26 @@ export default function GpsOdometer() {
             </DialogDescription>
           </DialogHeader>
 
-          <div className="flex gap-2 border-b border-border pb-3">
-            <Button
-              size="sm"
-              variant={pmMode === "packages" ? "default" : "outline"}
-              className="text-xs"
-              onClick={() => setPmMode("packages")}
-            >
-              Standard Fleet PM Packages
-            </Button>
-            <Button
-              size="sm"
-              variant={pmMode === "custom" ? "default" : "outline"}
-              className="text-xs"
-              onClick={() => setPmMode("custom")}
-            >
-              Custom Km Service Rule
-            </Button>
-          </div>
+          {!editingScheduleId && (
+            <div className="flex gap-2 border-b border-border pb-3">
+              <Button
+                size="sm"
+                variant={pmMode === "packages" ? "default" : "outline"}
+                className="text-xs"
+                onClick={() => setPmMode("packages")}
+              >
+                Standard Fleet PM Packages
+              </Button>
+              <Button
+                size="sm"
+                variant={pmMode === "custom" ? "default" : "outline"}
+                className="text-xs"
+                onClick={() => setPmMode("custom")}
+              >
+                Custom Km Service Rule
+              </Button>
+            </div>
+          )}
 
           {pmMode === "packages" ? (
             <div className="space-y-2.5 py-1">
@@ -1155,7 +1243,7 @@ export default function GpsOdometer() {
               Cancel
             </Button>
             <Button disabled={savingPm} onClick={() => void handleSavePm()}>
-              {savingPm ? "Saving..." : "Apply Maintenance Rule"}
+              {savingPm ? "Saving..." : editingScheduleId ? "Update Maintenance Rule" : "Apply Maintenance Rule"}
             </Button>
           </DialogFooter>
         </DialogContent>

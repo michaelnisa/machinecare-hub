@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useMemo } from "react";
 import {
   View,
   Text,
@@ -19,8 +19,7 @@ import {
   Truck,
   CheckCircle2,
   Cpu,
-  Zap,
-  Activity,
+  AlertTriangle,
 } from "lucide-react-native";
 
 interface TrackerPairingScreenProps {
@@ -29,40 +28,135 @@ interface TrackerPairingScreenProps {
 }
 
 const POPULAR_TRACKERS = [
-  { name: "Teltonika FMB920", proto: "Codec 8" },
-  { name: "Concox GT06N / WeTrack", proto: "GT06" },
-  { name: "Coban TK103 / TK303", proto: "Coban" },
-  { name: "Jimi IoT VL02 (4G LTE)", proto: "Jimi" },
-  { name: "Suntech ST310", proto: "Suntech" },
+  {
+    name: "Teltonika FMC920 / FMC130 (4G)",
+    manufacturer: "Teltonika",
+    model: "FMC920 4G",
+    protocol: "teltonika",
+    protoLabel: "Codec 8E · Port 5027",
+  },
+  {
+    name: "Teltonika FMB920 (2G Compact)",
+    manufacturer: "Teltonika",
+    model: "FMB920 2G",
+    protocol: "teltonika",
+    protoLabel: "Codec 8 · Port 5027",
+  },
+  {
+    name: "Concox / Jimi IoT VL103 / GT06",
+    manufacturer: "Jimi IoT",
+    model: "VL103 / GT06",
+    protocol: "gt06",
+    protoLabel: "GT06 · Port 5023",
+  },
+  {
+    name: "SinoTrack ST-901 (H02)",
+    manufacturer: "SinoTrack",
+    model: "ST-901 4G",
+    protocol: "h02",
+    protoLabel: "H02 · Port 5013",
+  },
+  {
+    name: "Ruptela Pro5 / Trace5",
+    manufacturer: "Ruptela",
+    model: "Pro5 4G",
+    protocol: "ruptela",
+    protoLabel: "Ruptela · Port 5046",
+  },
+  {
+    name: "Coban GPS103 / TK103",
+    manufacturer: "Coban",
+    model: "GPS103 / TK103",
+    protocol: "gps103",
+    protoLabel: "GPS103 · Port 5001",
+  },
+  {
+    name: "Suntech ST4310",
+    manufacturer: "Suntech",
+    model: "ST4310 4G",
+    protocol: "suntech",
+    protoLabel: "Suntech · Port 5011",
+  },
 ];
+
+function validateLuhnImei(raw: string): { valid: boolean; reason?: string } {
+  const clean = raw.trim().replace(/[\s-]/g, "");
+  if (!/^\d{15}$/.test(clean)) {
+    return { valid: false, reason: "IMEI lazima iwe tarakimu 15 kamili (digits only)." };
+  }
+  let sum = 0;
+  for (let i = 0; i < 15; i++) {
+    let digit = parseInt(clean.charAt(i), 10);
+    if (i % 2 === 1) {
+      digit *= 2;
+      if (digit > 9) digit -= 9;
+    }
+    sum += digit;
+  }
+  if (sum % 10 !== 0) {
+    return { valid: false, reason: "IMEI Luhn checksum si sahihi — kagua namba kwenye stika ya kifaa." };
+  }
+  return { valid: true };
+}
 
 export const TrackerPairingScreen: React.FC<TrackerPairingScreenProps> = ({
   onBack,
   onNavigateDiagnostics,
 }) => {
+  const [orgId, setOrgId] = useState<string | null>(null);
+  const [techName, setTechName] = useState<string>("Field Technician");
   const [imei, setImei] = useState("");
   const [plate, setPlate] = useState("");
-  const [trackerModel, setTrackerModel] = useState("Teltonika FMB920");
+  const [selectedTracker, setSelectedTracker] = useState(POPULAR_TRACKERS[0]);
   const [vehicles, setVehicles] = useState<any[]>([]);
   const [matchedVehicle, setMatchedVehicle] = useState<any>(null);
-  const [loading, setLoading] = useState(false);
+  const [loadingVehicles, setLoadingVehicles] = useState(true);
   const [pairing, setPairing] = useState(false);
 
-  useEffect(() => {
-    const fetchVehicles = async () => {
-      try {
-        const { data } = await supabase
-          .from("machines")
-          .select("id, name, plate_number, telematics_imei, make, model, notes")
-          .order("plate_number", { ascending: true })
-          .limit(60);
+  const imeiCheck = useMemo(() => {
+    if (!imei.trim()) return null;
+    return validateLuhnImei(imei);
+  }, [imei]);
 
+  useEffect(() => {
+    const fetchContextAndVehicles = async () => {
+      try {
+        setLoadingVehicles(true);
+        const {
+          data: { user },
+        } = await supabase.auth.getUser();
+
+        let activeOrgId: string | null = null;
+        if (user?.id) {
+          const { data: prof } = await supabase
+            .from("profiles")
+            .select("organisation_id, full_name")
+            .eq("id", user.id)
+            .maybeSingle();
+          if (prof?.organisation_id) activeOrgId = prof.organisation_id;
+          if (prof?.full_name) setTechName(prof.full_name);
+        }
+        setOrgId(activeOrgId);
+
+        let query = supabase
+          .from("machines")
+          .select("id, organisation_id, name, plate_number, telematics_imei, make, model, notes")
+          .order("plate_number", { ascending: true })
+          .limit(120);
+
+        if (activeOrgId) {
+          query = query.eq("organisation_id", activeOrgId);
+        }
+
+        const { data } = await query;
         if (data) setVehicles(data);
       } catch (e) {
         console.warn("Failed to load vehicles:", e);
+      } finally {
+        setLoadingVehicles(false);
       }
     };
-    fetchVehicles();
+    void fetchContextAndVehicles();
   }, []);
 
   const searchVehicle = (term: string) => {
@@ -72,16 +166,19 @@ export const TrackerPairingScreen: React.FC<TrackerPairingScreenProps> = ({
       setMatchedVehicle(null);
       return;
     }
-    const found = vehicles.find((v) =>
-      (v.plate_number || v.name).toLowerCase().includes(q)
+    const found = vehicles.find(
+      (v) =>
+        (v.plate_number || "").toLowerCase().includes(q) ||
+        (v.name || "").toLowerCase().includes(q)
     );
     setMatchedVehicle(found || null);
   };
 
   const handlePairTracker = async () => {
-    const cleanImei = imei.trim();
-    if (!cleanImei || cleanImei.length < 10) {
-      Alert.alert("Nambari ya IMEI", "Tafadhali ingiza IMEI sahihi ya kifaa cha GPS (tarakimu 15).");
+    const cleanImei = imei.trim().replace(/[\s-]/g, "");
+    const check = validateLuhnImei(cleanImei);
+    if (!check.valid) {
+      Alert.alert("Nambari ya IMEI", check.reason || "Tafadhali ingiza IMEI sahihi (tarakimu 15).");
       return;
     }
     if (!matchedVehicle) {
@@ -89,37 +186,132 @@ export const TrackerPairingScreen: React.FC<TrackerPairingScreenProps> = ({
       return;
     }
 
+    const targetOrgId = orgId || matchedVehicle.organisation_id;
+    if (!targetOrgId) {
+      Alert.alert("Hitilafu", "Organisation haijatambulika. Tafadhali ingia tena kwenye akaunti.");
+      return;
+    }
+
     try {
       setPairing(true);
+      const now = new Date().toISOString();
 
-      // Update both column and notes JSON for complete compatibility
+      // 1. Find existing gps_devices record for this IMEI or register a new one
+      const { data: existingDev, error: lookupErr } = await (supabase as any)
+        .from("gps_devices")
+        .select("id, organisation_id")
+        .eq("imei", cleanImei)
+        .maybeSingle();
+
+      if (lookupErr) throw lookupErr;
+
+      let deviceId: string;
+      if (existingDev?.id) {
+        if (existingDev.organisation_id && existingDev.organisation_id !== targetOrgId) {
+          throw new Error("IMEI hii tayari imesajiliwa kwenye kampuni nyingine.");
+        }
+        deviceId = existingDev.id;
+        await (supabase as any)
+          .from("gps_devices")
+          .update({
+            manufacturer: selectedTracker.manufacturer,
+            model: selectedTracker.model,
+            protocol: selectedTracker.protocol,
+            status: "active",
+            updated_at: now,
+          })
+          .eq("id", deviceId);
+      } else {
+        const { data: insertedDev, error: insertErr } = await (supabase as any)
+          .from("gps_devices")
+          .insert({
+            organisation_id: targetOrgId,
+            imei: cleanImei,
+            name: `${selectedTracker.manufacturer} ${matchedVehicle.plate_number || matchedVehicle.name}`,
+            manufacturer: selectedTracker.manufacturer,
+            model: selectedTracker.model,
+            protocol: selectedTracker.protocol,
+            connectivity_mode: "cellular",
+            status: "active",
+          })
+          .select("id")
+          .single();
+
+        if (insertErr) throw insertErr;
+        deviceId = insertedDev.id;
+      }
+
+      // 2. Archive any previous active assignment for this device OR this vehicle
+      await Promise.all([
+        (supabase as any)
+          .from("vehicle_gps_assignments")
+          .update({ status: "historical", removed_at: now })
+          .eq("device_id", deviceId)
+          .eq("status", "active"),
+        (supabase as any)
+          .from("vehicle_gps_assignments")
+          .update({ status: "historical", removed_at: now })
+          .eq("vehicle_id", matchedVehicle.id)
+          .eq("status", "active"),
+      ]);
+
+      // 3. Create active vehicle_gps_assignments link (required by Traccar Bridge & Live Map)
+      const { error: assignErr } = await (supabase as any)
+        .from("vehicle_gps_assignments")
+        .insert({
+          organisation_id: targetOrgId,
+          device_id: deviceId,
+          vehicle_id: matchedVehicle.id,
+          installed_at: now,
+          technician_name: techName,
+          installation_location: "Field Mobile App Pairing",
+          installation_notes: `Paired via MachineCare Mobile (${selectedTracker.name})`,
+          status: "active",
+        });
+
+      if (assignErr) throw assignErr;
+
+      // 4. Mirror IMEI onto machines (without forging telematics_last_at!)
       let notesObj: any = {};
       try {
         if (matchedVehicle.notes) notesObj = JSON.parse(matchedVehicle.notes);
-      } catch {}
+      } catch {
+        notesObj = {};
+      }
       notesObj.telematics_imei = cleanImei;
       notesObj.telematics = {
         ...(notesObj.telematics || {}),
         imei: cleanImei,
+        protocol: selectedTracker.protocol,
       };
 
-      const { error } = await supabase
+      const { error: machineErr } = await supabase
         .from("machines")
         .update({
           telematics_imei: cleanImei,
-          telematics_last_at: new Date().toISOString(),
           notes: JSON.stringify(notesObj),
         })
         .eq("id", matchedVehicle.id);
 
-      if (error) throw error;
+      if (machineErr) throw machineErr;
+
+      // 5. Mark any unmapped ping resolved & trigger immediate Traccar server device sync
+      await Promise.allSettled([
+        (supabase as any)
+          .from("gps_unmapped_pings")
+          .update({ organisation_id: targetOrgId, resolved_device_id: deviceId })
+          .eq("imei", cleanImei),
+        supabase.functions.invoke("gps-command-dispatch", {
+          body: { action: "sync_device", device_id: deviceId },
+        }),
+      ]);
 
       Alert.alert(
         "Tracker Imefungwa Kikamilifu!",
-        `Kifaa cha GPS (IMEI: ${cleanImei}) kimeunganishwa na gari ${matchedVehicle.plate_number || matchedVehicle.name}. Unaweza kuangalia mawasiliano ya satelaiti sasa.`,
+        `Kifaa cha ${selectedTracker.manufacturer} (IMEI: ${cleanImei}) kimesajiliwa kwenye Traccar na kuunganishwa na ${matchedVehicle.plate_number || matchedVehicle.name}.`,
         [
           {
-            text: "Fanya Diagnostics",
+            text: "Angalia Live Diagnostics",
             onPress: () =>
               onNavigateDiagnostics?.(cleanImei, matchedVehicle.plate_number || matchedVehicle.name),
           },
@@ -127,7 +319,7 @@ export const TrackerPairingScreen: React.FC<TrackerPairingScreenProps> = ({
         ]
       );
     } catch (e: any) {
-      Alert.alert("Hitilafu ya Kuunganisha", e.message || "Failed to pair tracker.");
+      Alert.alert("Hitilafu ya Kuunganisha", e?.message || "Failed to pair tracker.");
     } finally {
       setPairing(false);
     }
@@ -157,7 +349,7 @@ export const TrackerPairingScreen: React.FC<TrackerPairingScreenProps> = ({
             <ScanBarcode size={20} color={colors.primary} />
             <TextInput
               style={styles.textInput}
-              placeholder="Weka IMEI ya kifaa (mf. 864201048291039)"
+              placeholder="Weka IMEI tarakimu 15 kutoka kwenye kifaa"
               placeholderTextColor={colors.textDim}
               keyboardType="numeric"
               maxLength={15}
@@ -166,19 +358,25 @@ export const TrackerPairingScreen: React.FC<TrackerPairingScreenProps> = ({
             />
           </View>
 
-          {/* Quick preset IMEI for test / field demo */}
-          <View style={styles.presetRow}>
-            <Text style={styles.presetLabel}>Test Demo IMEI:</Text>
-            {["864201048291039", "358249021948102"].map((testImei) => (
-              <TouchableOpacity
-                key={testImei}
-                style={styles.presetChip}
-                onPress={() => setImei(testImei)}
+          {imeiCheck && (
+            <View style={styles.validationRow}>
+              {imeiCheck.valid ? (
+                <CheckCircle2 size={14} color={colors.emerald} />
+              ) : (
+                <AlertTriangle size={14} color={colors.rose} />
+              )}
+              <Text
+                style={[
+                  styles.validationText,
+                  { color: imeiCheck.valid ? colors.emerald : colors.rose },
+                ]}
               >
-                <Text style={styles.presetChipText}>{testImei.slice(-6)}</Text>
-              </TouchableOpacity>
-            ))}
-          </View>
+                {imeiCheck.valid
+                  ? "IMEI sahihi (15 digits, Luhn checksum OK)"
+                  : imeiCheck.reason}
+              </Text>
+            </View>
+          )}
         </Card>
 
         {/* Step 2: Tracker Model & Hardware Protocol */}
@@ -191,24 +389,24 @@ export const TrackerPairingScreen: React.FC<TrackerPairingScreenProps> = ({
           </View>
 
           <View style={styles.modelGrid}>
-            {POPULAR_TRACKERS.map((t) => (
-              <TouchableOpacity
-                key={t.name}
-                style={[
-                  styles.modelPill,
-                  trackerModel === t.name && styles.modelPillActive,
-                ]}
-                onPress={() => setTrackerModel(t.name)}
-              >
-                <Cpu size={14} color={trackerModel === t.name ? colors.primary : colors.textMuted} />
-                <View>
-                  <Text style={[styles.modelName, trackerModel === t.name && styles.modelNameActive]}>
-                    {t.name}
-                  </Text>
-                  <Text style={styles.modelProto}>{t.proto}</Text>
-                </View>
-              </TouchableOpacity>
-            ))}
+            {POPULAR_TRACKERS.map((t) => {
+              const active = selectedTracker.name === t.name;
+              return (
+                <TouchableOpacity
+                  key={t.name}
+                  style={[styles.modelPill, active && styles.modelPillActive]}
+                  onPress={() => setSelectedTracker(t)}
+                >
+                  <Cpu size={14} color={active ? colors.primary : colors.textMuted} />
+                  <View>
+                    <Text style={[styles.modelName, active && styles.modelNameActive]}>
+                      {t.name}
+                    </Text>
+                    <Text style={styles.modelProto}>{t.protoLabel}</Text>
+                  </View>
+                </TouchableOpacity>
+              );
+            })}
           </View>
         </Card>
 
@@ -233,27 +431,30 @@ export const TrackerPairingScreen: React.FC<TrackerPairingScreenProps> = ({
             />
           </View>
 
-          {/* Quick Select from recent vehicles */}
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.plateScroll}>
-            {vehicles.slice(0, 8).map((v) => {
-              const p = v.plate_number || v.name;
-              const isSelected = matchedVehicle?.id === v.id;
-              return (
-                <TouchableOpacity
-                  key={v.id}
-                  style={[styles.plateChip, isSelected && styles.plateChipActive]}
-                  onPress={() => {
-                    setPlate(p);
-                    setMatchedVehicle(v);
-                  }}
-                >
-                  <Text style={[styles.plateChipText, isSelected && styles.plateChipTextActive]}>
-                    {p}
-                  </Text>
-                </TouchableOpacity>
-              );
-            })}
-          </ScrollView>
+          {loadingVehicles ? (
+            <ActivityIndicator size="small" color={colors.primary} style={{ marginVertical: 8 }} />
+          ) : (
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.plateScroll}>
+              {vehicles.slice(0, 12).map((v) => {
+                const p = v.plate_number || v.name;
+                const isSelected = matchedVehicle?.id === v.id;
+                return (
+                  <TouchableOpacity
+                    key={v.id}
+                    style={[styles.plateChip, isSelected && styles.plateChipActive]}
+                    onPress={() => {
+                      setPlate(p);
+                      setMatchedVehicle(v);
+                    }}
+                  >
+                    <Text style={[styles.plateChipText, isSelected && styles.plateChipTextActive]}>
+                      {p}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </ScrollView>
+          )}
 
           {matchedVehicle && (
             <View style={styles.matchedCard}>
@@ -263,9 +464,9 @@ export const TrackerPairingScreen: React.FC<TrackerPairingScreenProps> = ({
                   {matchedVehicle.plate_number || matchedVehicle.name}
                 </Text>
                 <Text style={styles.matchedSub}>
-                  {[matchedVehicle.make, matchedVehicle.model].filter(Boolean).join(" ") || "Commercial Truck"}
+                  {[matchedVehicle.make, matchedVehicle.model].filter(Boolean).join(" ") || "Fleet Vehicle"}
                   {matchedVehicle.telematics_imei
-                    ? ` • Currently bound: ${matchedVehicle.telematics_imei}`
+                    ? ` • Replacing IMEI: ${matchedVehicle.telematics_imei}`
                     : " • Ready for first binding"}
                 </Text>
               </View>
@@ -275,9 +476,12 @@ export const TrackerPairingScreen: React.FC<TrackerPairingScreenProps> = ({
 
         {/* Pair Action Button */}
         <TouchableOpacity
-          style={styles.pairBtn}
+          style={[
+            styles.pairBtn,
+            (!imeiCheck?.valid || !matchedVehicle || pairing) && styles.pairBtnDisabled,
+          ]}
           onPress={handlePairTracker}
-          disabled={pairing}
+          disabled={!imeiCheck?.valid || !matchedVehicle || pairing}
           activeOpacity={0.8}
         >
           {pairing ? (
@@ -285,7 +489,7 @@ export const TrackerPairingScreen: React.FC<TrackerPairingScreenProps> = ({
           ) : (
             <>
               <Radio size={18} color="#FFF" />
-              <Text style={styles.pairBtnText}>Funga Tracker Kwenye Gari</Text>
+              <Text style={styles.pairBtnText}>Funga &amp; Sync Tracker Kwenye Traccar</Text>
             </>
           )}
         </TouchableOpacity>
@@ -367,27 +571,15 @@ const styles = StyleSheet.create({
     paddingVertical: 9,
     fontFamily: "monospace",
   },
-  presetRow: {
+  validationRow: {
     flexDirection: "row",
     alignItems: "center",
-    gap: spacing.xs,
+    gap: 6,
   },
-  presetLabel: {
+  validationText: {
     fontSize: 11,
-    color: colors.textMuted,
-  },
-  presetChip: {
-    backgroundColor: colors.background,
-    borderWidth: 1,
-    borderColor: colors.border,
-    paddingHorizontal: spacing.xs,
-    paddingVertical: 3,
-    borderRadius: radii.sm,
-  },
-  presetChipText: {
-    fontSize: 11,
-    color: colors.primary,
-    fontFamily: "monospace",
+    fontWeight: "600",
+    flex: 1,
   },
   modelGrid: {
     gap: spacing.xs,
@@ -477,9 +669,12 @@ const styles = StyleSheet.create({
     borderRadius: radii.md,
     marginTop: spacing.xs,
   },
+  pairBtnDisabled: {
+    opacity: 0.5,
+  },
   pairBtnText: {
     color: "#FFF",
     fontWeight: "800",
-    fontSize: 15,
+    fontSize: 14,
   },
 });

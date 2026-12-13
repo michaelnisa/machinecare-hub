@@ -6,6 +6,8 @@ import {
   fetchPublicTrackedVehicle,
   getSingleLiveVehicle,
   getRecentVehicleTrail,
+  escapeHtml,
+  calculateHaversineDistance,
   type LiveTrackedVehicle,
 } from "@/services/gpsService";
 import { supabase } from "@/integrations/supabase/client";
@@ -38,6 +40,9 @@ export default function CustomerLiveTrack() {
     recipientName?: string | null;
     expiresAt: string;
     organisationName: string;
+    destinationName?: string | null;
+    destinationLat?: number | null;
+    destinationLng?: number | null;
   } | null>(null);
   const [linkError, setLinkError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -50,9 +55,16 @@ export default function CustomerLiveTrack() {
   const markerRef = useRef<L.Marker | null>(null);
   const trailPolylineRef = useRef<L.Polyline | null>(null);
   const tileLayerRef = useRef<L.TileLayer | null>(null);
+  const labelOverlayRef = useRef<L.TileLayer | null>(null);
+  const isFirstFetchRef = useRef(true);
+  const pendingTrailRef = useRef<[number, number][]>([]);
 
   const applyTrail = (coords: [number, number][]) => {
-    if (!mapInstanceRef.current || coords.length <= 1) return;
+    if (coords.length <= 1) return;
+    if (!mapInstanceRef.current) {
+      pendingTrailRef.current = coords;
+      return;
+    }
     if (trailPolylineRef.current) {
       mapInstanceRef.current.removeLayer(trailPolylineRef.current);
     }
@@ -64,12 +76,14 @@ export default function CustomerLiveTrack() {
     }).addTo(mapInstanceRef.current);
   };
 
-  // Load vehicle data (uses secure gps-public-track Edge Function for signed tokens!)
+  // Load vehicle data (increments access_count ONLY on initial page load, NOT every 6s poll!)
   const loadVehicle = async () => {
     if (!tokenOrId) return;
     try {
       if (!isLegacyUuid) {
-        const res = await fetchPublicTrackedVehicle(tokenOrId);
+        const initialLoad = isFirstFetchRef.current;
+        isFirstFetchRef.current = false;
+        const res = await fetchPublicTrackedVehicle(tokenOrId, { initialLoad });
         if (!res.ok) {
           setLinkError(res.error || "This live tracking link is no longer active.");
           setVehicle(null);
@@ -148,10 +162,14 @@ export default function CustomerLiveTrack() {
     }).addTo(map);
 
     mapInstanceRef.current = map;
+    if (pendingTrailRef.current.length > 1) {
+      applyTrail(pendingTrailRef.current);
+      pendingTrailRef.current = [];
+    }
 
-    // Detect user manual pan to pause follow
+    // Pause Chase Mode when customer manually drags the map so camera doesn't snap back
     map.on("dragstart", () => {
-      // Don't disable following completely, but allow user to pan
+      setIsFollowing(false);
     });
 
     return () => {
@@ -167,8 +185,10 @@ export default function CustomerLiveTrack() {
     const map = mapInstanceRef.current;
     if (!map) return;
 
-    if (tileLayerRef.current) {
-      map.removeLayer(tileLayerRef.current);
+    if (tileLayerRef.current) map.removeLayer(tileLayerRef.current);
+    if (labelOverlayRef.current) {
+      map.removeLayer(labelOverlayRef.current);
+      labelOverlayRef.current = null;
     }
 
     if (next === "satellite") {
@@ -178,6 +198,10 @@ export default function CustomerLiveTrack() {
           attribution: "Tiles &copy; Esri &mdash; Source: Esri, Maxar, Earthstar Geographics",
           maxZoom: 19,
         }
+      ).addTo(map);
+      labelOverlayRef.current = L.tileLayer(
+        "https://services.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}",
+        { maxZoom: 19, opacity: 0.9 }
       ).addTo(map);
     } else {
       tileLayerRef.current = L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
@@ -240,8 +264,8 @@ export default function CustomerLiveTrack() {
 
         <!-- High Visibility Plate & Speed Badge -->
         <div class="mt-1.5 flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-slate-950/90 text-white text-xs font-mono font-bold shadow-xl border border-white/20 whitespace-nowrap">
-          <span>${vehicle.plateNumber || vehicle.name}</span>
-          ${isMoving ? `<span class="text-emerald-400 font-extrabold">• ${vehicle.speedKmh} km/h</span>` : ""}
+          <span>${escapeHtml(vehicle.plateNumber || vehicle.name)}</span>
+          ${isMoving ? `<span class="text-emerald-400 font-extrabold">• ${Math.round(vehicle.speedKmh)} km/h</span>` : ""}
         </div>
       </div>
     `;
@@ -260,9 +284,13 @@ export default function CustomerLiveTrack() {
       markerRef.current = L.marker([lat, lng], { icon }).addTo(map);
     }
 
-    // Add coordinate to trail
+    // Append coordinate ONLY when vehicle actually moved (prevents duplicate vertices)
     if (trailPolylineRef.current) {
-      trailPolylineRef.current.addLatLng([lat, lng]);
+      const pts = trailPolylineRef.current.getLatLngs() as L.LatLng[];
+      const last = pts[pts.length - 1];
+      if (!last || Math.abs(last.lat - lat) > 0.00005 || Math.abs(last.lng - lng) > 0.00005) {
+        trailPolylineRef.current.addLatLng([lat, lng]);
+      }
     }
 
     // Auto-Follow / Go With It
@@ -408,6 +436,8 @@ export default function CustomerLiveTrack() {
                       ? "bg-emerald-500/20 text-emerald-400 border border-emerald-500/40"
                       : vehicle.motionStatus === "idling"
                       ? "bg-amber-500/20 text-amber-400 border border-amber-500/40"
+                      : vehicle.motionStatus === "offline"
+                      ? "bg-rose-500/20 text-rose-300 border border-rose-500/40"
                       : "bg-sky-500/20 text-sky-400 border border-sky-500/40"
                   }`}
                 >
@@ -417,6 +447,8 @@ export default function CustomerLiveTrack() {
                         ? "bg-emerald-400 animate-pulse"
                         : vehicle.motionStatus === "idling"
                         ? "bg-amber-400 animate-pulse"
+                        : vehicle.motionStatus === "offline"
+                        ? "bg-rose-400"
                         : "bg-sky-400"
                     }`}
                   />
@@ -427,6 +459,38 @@ export default function CustomerLiveTrack() {
                 </div>
               </div>
             </div>
+
+            {/* Location Address, Cold-Chain Temp & Optional Destination ETA */}
+            {(vehicle.address || vehicle.temperatureC != null || shareMeta?.destinationName) && (
+              <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px] bg-white/5 rounded-xl px-3 py-2 border border-white/10">
+                {vehicle.address && (
+                  <div className="flex items-center gap-1.5 text-white/80 min-w-0">
+                    <MapPin className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
+                    <span className="truncate">{vehicle.address}</span>
+                  </div>
+                )}
+                {vehicle.temperatureC != null && (
+                  <span className="font-mono text-sky-300 font-semibold shrink-0">
+                    Cargo: {vehicle.temperatureC}°C
+                  </span>
+                )}
+                {shareMeta?.destinationLat != null && shareMeta?.destinationLng != null && vehicle.latitude != null && vehicle.longitude != null && (() => {
+                  const remKm = calculateHaversineDistance(
+                    vehicle.latitude,
+                    vehicle.longitude,
+                    shareMeta.destinationLat,
+                    shareMeta.destinationLng
+                  );
+                  const estSpeed = vehicle.speedKmh > 15 ? vehicle.speedKmh : 55;
+                  const etaHrs = remKm / estSpeed;
+                  return (
+                    <span className="text-emerald-300 font-semibold shrink-0">
+                      → {shareMeta.destinationName || "Destination"}: {remKm.toFixed(0)} km (~{etaHrs < 1 ? `${Math.round(etaHrs * 60)}m` : `${etaHrs.toFixed(1)}h`} ETA)
+                    </span>
+                  );
+                })()}
+              </div>
+            )}
 
             {/* Metrics Grid */}
             <div className="mt-3.5 grid grid-cols-3 gap-2 text-center text-xs">

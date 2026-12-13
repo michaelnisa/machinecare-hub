@@ -45,6 +45,11 @@ export function isEnterpriseFleet(
     return true;
   }
 
+  // Standalone MachineCare GPS Tracking accounts are NOT Enterprise Fleet accounts
+  if (org.industry_profile === "gps_tracking" || org.industry?.toLowerCase() === "gps_tracking") {
+    return false;
+  }
+
   // Rule 2: Explicit enterprise plan
   if (org.plan === "enterprise") {
     return true;

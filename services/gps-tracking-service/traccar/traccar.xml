@@ -1,7 +1,7 @@
 <?xml version='1.0' encoding='UTF-8'?>
 <!DOCTYPE properties SYSTEM 'http://java.sun.com/dtd/properties.dtd'>
 <properties>
-    <entry key='config.default'>./conf/default.xml</entry>
+    <!-- Traccar 6.2+ compatible (default.xml removed in Traccar 6.x) -->
 
     <!-- =================================================================== -->
     <!-- PRODUCTION POSTGRESQL DATABASE (Replaces embedded H2)               -->
@@ -9,7 +9,7 @@
     <entry key='database.driver'>org.postgresql.Driver</entry>
     <entry key='database.url'>jdbc:postgresql://traccar-db:5432/traccar</entry>
     <entry key='database.user'>traccar</entry>
-    <!-- SECURITY: Set DATABASE_PASSWORD env var via docker-compose / deployment secrets; never commit plaintext passwords -->
+    <!-- Set DATABASE_PASSWORD env var via docker-compose / deployment secrets -->
     <entry key='database.password'>CHANGE_ME_SET_VIA_ENV</entry>
 
     <!-- =================================================================== -->
@@ -20,49 +20,67 @@
     <entry key='web.timeout'>120000</entry>
 
     <!-- =================================================================== -->
+    <!-- STRICT PROTOCOL WHITELIST (Prevents port collisions in Traccar 6.x) -->
+    <!-- =================================================================== -->
+    <entry key='protocols.enable'>teltonika,gt06,h02,ruptela,meitrack,gl200,suntech,gps103,tk103,wialon,t622iridium,osmand</entry>
+
+    <!-- =================================================================== -->
     <!-- MULTI-BRAND CELLULAR (2G/4G) + SATELLITE / DUAL-MODE GPS PROTOCOLS  -->
-    <!-- Teltonika FMC920 / FMC130 / FMC650 + TSM232 Iridium (5027 TCP/UDP)  -->
-    <!-- Concox / Jimi IoT GT06 / VL103 / VL802 / Wanway (5023 TCP)          -->
-    <!-- SinoTrack ST-901 / H02 2G & 4G (5013 TCP)                           -->
+    <!-- Teltonika FMB/FMC Series + FMC650/TSM232 Iridium (5027 TCP/UDP)     -->
+    <!-- Concox / Jimi IoT GT06 / VL103 / VL802 / Wanway (5023 TCP/UDP)      -->
+    <!-- SinoTrack ST-901 / H02 2G & 4G (5013 TCP/UDP)                       -->
     <!-- Ruptela Pro5 / Trace5 / Eco5 (5046 TCP)                             -->
-    <!-- Meitrack T366 / T399 / MVT (5020 TCP)                               -->
-    <!-- Queclink GV300 / GV65 / GV350 (5004 TCP)                            -->
-    <!-- Suntech ST4310 / ST4340 (5011 TCP) · Coban / TK103 (5005 TCP)       -->
-    <!-- Wialon IPS Universal Re-Translator / Multi-Brand (5093 TCP)         -->
-    <!-- Iridium SBD DirectIP Satellite (5128 TCP)                           -->
-    <!-- OsmAnd / Satellite HTTP Bridge (5055 HTTP)                          -->
+    <!-- Meitrack T366 / T399 / MVT (5020 TCP/UDP)                           -->
+    <!-- Queclink GV300 / GV65 / GV350 — gl200 protocol (5004 TCP/UDP)       -->
+    <!-- Suntech ST4310 / ST4340 (5011 TCP/UDP)                              -->
+    <!-- Coban GPS103 / GPS303 (5001 TCP/UDP) & TK103 (5002 TCP/UDP)         -->
+    <!-- Wialon IPS Universal Multi-Brand Protocol (5039 TCP — default port) -->
+    <!-- Iridium SBD / T622 Iridium Satellite (6248 TCP)                     -->
+    <!-- OsmAnd / Satellite HTTP Gateway (5055 HTTP)                         -->
     <!-- =================================================================== -->
     <entry key='teltonika.port'>5027</entry>
     <entry key='gt06.port'>5023</entry>
     <entry key='h02.port'>5013</entry>
     <entry key='ruptela.port'>5046</entry>
     <entry key='meitrack.port'>5020</entry>
-    <entry key='queclink.port'>5004</entry>
+    <entry key='gl200.port'>5004</entry>
     <entry key='suntech.port'>5011</entry>
-    <entry key='coban.port'>5005</entry>
-    <entry key='wialon.port'>5093</entry>
-    <entry key='iridium.port'>5128</entry>
+    <entry key='gps103.port'>5001</entry>
+    <entry key='tk103.port'>5002</entry>
+    <entry key='wialon.port'>5039</entry>
+    <entry key='t622iridium.port'>6248</entry>
     <entry key='osmand.port'>5055</entry>
 
-    <!-- Connection Timeout: 10 minutes idle threshold (friendly to satellite SBD) -->
+    <!-- Teltonika Codec 8 / 8 Extended command & I/O support -->
+    <entry key='teltonika.command.timeout'>30</entry>
+
+    <!-- Connection Timeout: 10 minutes idle threshold (friendly to 2G/4G sleep & satellite SBD) -->
     <entry key='server.timeout'>600</entry>
 
     <!-- =================================================================== -->
-    <!-- TELEMETRY FILTERING & ACCURACY SAFEGUARDS                           -->
+    <!-- TELEMETRY FILTERING & ALARM PRESERVATION SAFEGUARDS                 -->
+    <!-- Critical alarms, ignition, power, tamper & relay I/O ALWAYS bypass  -->
+    <!-- distance/invalid/duplicate filters so parked emergencies never drop -->
     <!-- =================================================================== -->
     <entry key='filter.enable'>true</entry>
     <entry key='filter.invalid'>true</entry>
     <entry key='filter.zero'>true</entry>
     <entry key='filter.duplicate'>true</entry>
     <entry key='filter.distance'>15</entry>
-    <entry key='filter.maxSpeed'>180</entry>
+    <!-- maxSpeed in Traccar is in KNOTS (100 kn ≈ 185 km/h) -->
+    <entry key='filter.maxSpeed'>100</entry>
+    <entry key='filter.skipLimit'>300</entry>
+    <entry key='filter.skipAttributes.enable'>true</entry>
+    <entry key='filter.skipAttributes'>alarm,event,ignition,power,result,status,io1,io179,io239,io246,io247,io249,io252,dout1,blocked</entry>
 
-    <!-- Reverse Geocoding via OpenStreetMap Nominatim (cached every 150m) -->
-    <entry key='geocoder.enable'>true</entry>
-    <entry key='geocoder.type'>nominatim</entry>
-    <entry key='geocoder.url'>https://nominatim.openstreetmap.org/reverse</entry>
-    <entry key='geocoder.reuseDistance'>150</entry>
-    <entry key='geocoder.ignorePositions'>false</entry>
+    <!-- Reverse Geocoding disabled inside Traccar to avoid public OSM Nominatim rate bans;
+         MachineCare uses its server-side cached gps-reverse-geocode Edge Function instead. -->
+    <entry key='geocoder.enable'>false</entry>
+
+    <!-- Optional direct HTTP forwarding to Supabase telemetry-ingest Edge Function
+         (can be enabled via env vars FORWARD_ENABLE=true, FORWARD_URL, FORWARD_JSON=true, FORWARD_HEADER) -->
+    <entry key='forward.enable'>false</entry>
+    <entry key='forward.json'>true</entry>
 
     <!-- Logging -->
     <entry key='logger.level'>info</entry>

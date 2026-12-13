@@ -107,12 +107,11 @@ export default function DashboardRouter() {
   if (
     isGpsTracking ||
     industry === "gps_tracking" ||
-    (organisation?.industry?.toLowerCase() === "gps_tracking" &&
-      industry !== "manufacturing" &&
-      industry !== "fleet_logistics" &&
-      industry !== "garage" &&
-      industry !== "mixed") ||
-    (enabledMods?.length === 1 && enabledMods.includes("gps_tracking"))
+    organisation?.industry?.toLowerCase() === "gps_tracking" ||
+    (enabledMods?.includes("gps_tracking") &&
+      !enabledMods.includes("fleet") &&
+      !enabledMods.includes("production") &&
+      !enabledMods.includes("maintenance"))
   ) {
     return <GpsLiveMap />;
   }

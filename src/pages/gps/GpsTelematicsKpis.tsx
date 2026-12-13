@@ -104,9 +104,13 @@ export default function GpsTelematicsKpis() {
       "Safety Score (%)",
       "Immobilizer Status",
     ];
+    const escapeCell = (v: unknown) => {
+      const s = String(v ?? "");
+      return s.includes(",") || s.includes('"') || s.includes("\n") ? `"${s.replace(/"/g, '""')}"` : s;
+    };
     const rows = data.vehicleLeaderboard.map((v) => [
-      `"${v.plate}"`,
-      `"${v.name}"`,
+      v.plate,
+      v.name,
       v.motionStatus,
       v.periodKm,
       v.avgSpeed,
@@ -115,14 +119,16 @@ export default function GpsTelematicsKpis() {
       `${v.safetyScore}%`,
       v.isImmobilized ? "Immobilized (Cut)" : "Normal (Active)",
     ]);
-    const csvContent = "data:text/csv;charset=utf-8," + [headers.join(","), ...rows.map((e) => e.join(","))].join("\n");
-    const encodedUri = encodeURI(csvContent);
+    const csvContent = [headers.map(escapeCell).join(","), ...rows.map((r) => r.map(escapeCell).join(","))].join("\n");
+    const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
-    link.setAttribute("href", encodedUri);
+    link.setAttribute("href", url);
     link.setAttribute("download", `gps_telematics_kpi_${days}d.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
     toast.success("Telematics KPI report downloaded");
   };
 
@@ -247,10 +253,10 @@ export default function GpsTelematicsKpis() {
                 <ShieldAlert className="h-4 w-4 text-rose-500" />
               </div>
               <p className="mt-2 text-2xl font-bold tracking-tight text-rose-600">
-                {data.overspeedEvents + data.harshBrakingEvents + data.geofenceEvents}
+                {data.overspeedEvents + data.harshBrakingEvents + data.harshAccelEvents + data.geofenceEvents}
               </p>
               <p className="text-[11px] text-muted-foreground mt-0.5">
-                {data.overspeedEvents} overspeed · {data.harshBrakingEvents} harsh
+                {data.overspeedEvents} overspeed · {data.harshBrakingEvents + data.harshAccelEvents} harsh · {data.geofenceEvents} geo
               </p>
             </div>
 
@@ -284,15 +290,17 @@ export default function GpsTelematicsKpis() {
               </div>
             </div>
 
-            <div className="mt-4 flex items-end gap-1.5 h-44 pt-6 overflow-x-auto">
+            <div className="mt-4 flex items-end gap-1.5 h-48 pt-6 overflow-x-auto">
               {data.dailyMileage.map((d) => {
-                const heightPercent = Math.max(12, Math.round((d.km / maxDailyMileage) * 100));
+                const heightPercent = d.km > 0 ? Math.max(8, Math.round((d.km / maxDailyMileage) * 100)) : 2;
                 return (
-                  <div key={d.date} className="flex-1 min-w-[28px] flex flex-col items-center gap-1.5 group relative">
-                    <div className="w-full flex justify-center">
+                  <div key={d.date} className="flex-1 min-w-[28px] h-full flex flex-col items-center justify-end gap-1.5 group relative">
+                    <div className="w-full flex-1 flex items-end justify-center">
                       <div
                         style={{ height: `${heightPercent}%` }}
-                        className="w-full max-w-[24px] rounded-t-md bg-primary/80 group-hover:bg-primary transition-all relative"
+                        className={`w-full max-w-[24px] rounded-t-md transition-all relative ${
+                          d.km > 0 ? "bg-primary/80 group-hover:bg-primary" : "bg-muted"
+                        }`}
                       >
                         {/* Tooltip on hover */}
                         <div className="absolute -top-10 left-1/2 -translate-x-1/2 hidden group-hover:flex flex-col items-center z-20 pointer-events-none">
@@ -302,7 +310,7 @@ export default function GpsTelematicsKpis() {
                         </div>
                       </div>
                     </div>
-                    <span className="text-[9px] text-muted-foreground rotate-45 origin-left truncate w-6">
+                    <span className="text-[9px] text-muted-foreground rotate-45 origin-left truncate w-6 shrink-0">
                       {d.date.slice(5)}
                     </span>
                   </div>

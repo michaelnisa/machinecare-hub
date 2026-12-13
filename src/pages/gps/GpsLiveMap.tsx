@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useMemo } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 import { supabase } from "@/integrations/supabase/client";
@@ -27,10 +27,13 @@ import {
   listGpsShareLinks,
   revokeGpsShareLink,
   reverseGeocodeCoords,
+  getTraccarBridgeHealth,
+  escapeHtml,
   type LiveTrackedVehicle,
   type Geofence,
   type GpsCommandRecord,
   type GpsShareLink,
+  type GpsBridgeHealth,
 } from "@/services/gpsService";
 import { GpsNavHeader } from "./GpsNavHeader";
 import { formatNumber } from "@/lib/format";
@@ -122,8 +125,8 @@ function createGpsVehicleIcon(
 
       <!-- Attached High-Contrast Vehicle Label & Speed Pill -->
       <div class="mt-1 flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-slate-950/95 text-white text-[10px] font-mono font-bold shadow-xl border border-white/20 whitespace-nowrap pointer-events-none">
-        <span>${plate}</span>
-        ${isMoving ? `<span class="text-emerald-400 font-extrabold">• ${speed}km/h</span>` : ""}
+        <span>${escapeHtml(plate)}</span>
+        ${isMoving ? `<span class="text-emerald-400 font-extrabold">• ${Math.round(speed)}km/h</span>` : ""}
       </div>
     </div>
   `;
@@ -138,8 +141,10 @@ function createGpsVehicleIcon(
 }
 
 export default function GpsLiveMap() {
-  const { organisation, profile } = useAuth();
+  const { organisation, profile, role, isPlatformAdmin } = useAuth();
+  const [searchParams] = useSearchParams();
   const orgId = organisation?.id || profile?.organisation_id || "";
+  const canControlRelay = isPlatformAdmin || ["owner", "admin", "manager"].includes(String(role || "").toLowerCase());
   const [vehicles, setVehicles] = useState<LiveTrackedVehicle[]>([]);
   const [geofences, setGeofences] = useState<Geofence[]>([]);
   const [showGeofences, setShowGeofences] = useState(true);
@@ -152,6 +157,8 @@ export default function GpsLiveMap() {
   const [selectedCommands, setSelectedCommands] = useState<GpsCommandRecord[]>([]);
   const [followingVehicleId, setFollowingVehicleId] = useState<string | null>(null);
   const [mapLayer, setMapLayer] = useState<"streets" | "satellite">("streets");
+  const [realtimeConnected, setRealtimeConnected] = useState(false);
+  const [bridgeHealth, setBridgeHealth] = useState<GpsBridgeHealth | null>(null);
 
   // Secure Expiring Share Link Dialog State
   const [shareModalOpen, setShareModalOpen] = useState(false);
@@ -170,9 +177,12 @@ export default function GpsLiveMap() {
   const geofenceLayersRef = useRef<L.Layer[]>([]);
   const trailPolylineRef = useRef<L.Polyline | null>(null);
   const tileLayerRef = useRef<L.TileLayer | null>(null);
+  const labelOverlayRef = useRef<L.TileLayer | null>(null);
   const followingVehicleIdRef = useRef<string | null>(null);
   const selectedVehicleRef = useRef<LiveTrackedVehicle | null>(null);
-  const appliedQuerySelectedRef = useRef(false);
+  const initialFitDoneRef = useRef(false);
+  const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastQuerySelectedRef = useRef<string | null>(null);
 
   useEffect(() => {
     followingVehicleIdRef.current = followingVehicleId;
@@ -192,13 +202,16 @@ export default function GpsLiveMap() {
       setVehicles(data);
       setGeofences(zones.filter((z) => z.active));
 
-      const params = new URLSearchParams(window.location.search);
-      const querySelected = params.get("selected");
-      if (querySelected && !appliedQuerySelectedRef.current) {
+      const querySelected = searchParams.get("selected");
+      if (querySelected && lastQuerySelectedRef.current !== querySelected) {
         const match = data.find((v) => v.vehicleId === querySelected);
         if (match) {
-          appliedQuerySelectedRef.current = true;
+          lastQuerySelectedRef.current = querySelected;
           setSelectedVehicle(match);
+          void loadAndDrawTrail(match.vehicleId);
+          if (match.latitude != null && match.longitude != null && mapInstanceRef.current) {
+            mapInstanceRef.current.flyTo([Number(match.latitude), Number(match.longitude)], 15, { duration: 1.0 });
+          }
           return;
         }
       }
@@ -223,15 +236,21 @@ export default function GpsLiveMap() {
   useEffect(() => {
     if (!orgId) return;
     void loadLiveFleet();
+    void getTraccarBridgeHealth().then(setBridgeHealth);
     const interval = setInterval(() => void loadLiveFleet(), 15000);
+    const healthInterval = setInterval(() => void getTraccarBridgeHealth().then(setBridgeHealth), 60000);
 
-    // Real-time stream on latest_vehicle_positions & gps_commands
+    const scheduleRefresh = () => {
+      if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = setTimeout(() => void loadLiveFleet(), 600);
+    };
+
     const channel = supabase
       .channel(`gps-live-map-${orgId}`)
       .on(
         "postgres_changes",
         { event: "*", schema: "public", table: "latest_vehicle_positions", filter: `organisation_id=eq.${orgId}` },
-        () => void loadLiveFleet()
+        () => scheduleRefresh()
       )
       .on(
         "postgres_changes",
@@ -243,13 +262,28 @@ export default function GpsLiveMap() {
           }
         }
       )
-      .subscribe();
+      .subscribe((status) => {
+        setRealtimeConnected(status === "SUBSCRIBED");
+      });
 
     return () => {
       clearInterval(interval);
+      clearInterval(healthInterval);
+      if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
       supabase.removeChannel(channel);
     };
   }, [orgId]);
+
+  // React to `?selected=` URL parameter changes even when already mounted
+  useEffect(() => {
+    const querySelected = searchParams.get("selected");
+    if (!querySelected || vehicles.length === 0 || lastQuerySelectedRef.current === querySelected) return;
+    const match = vehicles.find((v) => v.vehicleId === querySelected);
+    if (match) {
+      lastQuerySelectedRef.current = querySelected;
+      focusVehicle(match, true);
+    }
+  }, [searchParams, vehicles]);
 
   // Reverse-geocode selected vehicle + load recent 2-way Traccar commands
   useEffect(() => {
@@ -336,15 +370,17 @@ export default function GpsLiveMap() {
     };
   }, []);
 
-  // Map Layer Switcher
+  // Map Layer Switcher (with Hybrid Road & Place Labels on Satellite!)
   const toggleMapLayer = () => {
     const next = mapLayer === "streets" ? "satellite" : "streets";
     setMapLayer(next);
     const map = mapInstanceRef.current;
     if (!map) return;
 
-    if (tileLayerRef.current) {
-      map.removeLayer(tileLayerRef.current);
+    if (tileLayerRef.current) map.removeLayer(tileLayerRef.current);
+    if (labelOverlayRef.current) {
+      map.removeLayer(labelOverlayRef.current);
+      labelOverlayRef.current = null;
     }
 
     if (next === "satellite") {
@@ -355,11 +391,32 @@ export default function GpsLiveMap() {
           maxZoom: 19,
         }
       ).addTo(map);
+      labelOverlayRef.current = L.tileLayer(
+        "https://services.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}",
+        { maxZoom: 19, opacity: 0.9 }
+      ).addTo(map);
     } else {
       tileLayerRef.current = L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
-        attribution: '&copy; OpenStreetMap contributors',
+        attribution: "&copy; OpenStreetMap contributors",
         maxZoom: 19,
       }).addTo(map);
+    }
+  };
+
+  const fitEntireFleet = () => {
+    const map = mapInstanceRef.current;
+    if (!map) return;
+    const bounds = L.latLngBounds([]);
+    let count = 0;
+    vehicles.forEach((v) => {
+      if (v.latitude != null && v.longitude != null && !(v.latitude === 0 && v.longitude === 0)) {
+        bounds.extend([Number(v.latitude), Number(v.longitude)]);
+        count++;
+      }
+    });
+    if (count > 0 && bounds.isValid()) {
+      setFollowingVehicleId(null);
+      map.fitBounds(bounds, { padding: [50, 50], maxZoom: 14 });
     }
   };
 
@@ -384,16 +441,14 @@ export default function GpsLiveMap() {
     }
   };
 
-  // Update Markers
+  // Update Markers IN-PLACE (zero destroy/recreate flicker & preserves open popups!)
   useEffect(() => {
     const map = mapInstanceRef.current;
     if (!map) return;
 
-    markersRef.current.forEach((marker) => marker.remove());
-    markersRef.current.clear();
-
     const bounds = L.latLngBounds([]);
     let validGpsCount = 0;
+    const activeIds = new Set<string>();
 
     vehicles.forEach((v) => {
       if (v.latitude == null || v.longitude == null) return;
@@ -401,6 +456,7 @@ export default function GpsLiveMap() {
       const lng = Number(v.longitude);
       if (isNaN(lat) || isNaN(lng) || (lat === 0 && lng === 0)) return;
 
+      activeIds.add(v.vehicleId);
       validGpsCount++;
       bounds.extend([lat, lng]);
 
@@ -412,62 +468,84 @@ export default function GpsLiveMap() {
         v.plateNumber || v.name,
         isFollowed
       );
-      const marker = L.marker([lat, lng], { icon }).addTo(map);
 
-      const plate = v.plateNumber || v.name;
+      const safePlate = escapeHtml(v.plateNumber || v.name);
       const lastSeen = v.recordedAt
-        ? new Date(v.recordedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+        ? new Date(v.recordedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })
         : "Recently";
 
       const popupHtml = `
         <div style="font-family: inherit; min-width: 220px; padding: 2px;">
           <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #e5e7eb; padding-bottom: 6px; margin-bottom: 6px;">
-            <strong style="font-size: 14px; color: #111827; letter-spacing: 0.5px;">${plate}</strong>
+            <strong style="font-size: 14px; color: #111827; letter-spacing: 0.5px;">${safePlate}</strong>
             <span style="font-size: 10px; font-weight: 700; text-transform: uppercase; padding: 2px 6px; border-radius: 9999px; background: ${
               v.motionStatus === "moving"
                 ? "#d1fae5; color: #065f46"
                 : v.motionStatus === "idling"
                 ? "#fef3c7; color: #92400e"
                 : v.motionStatus === "offline"
-                ? "#f1f5f9; color: #475569"
+                ? "#fee2e2; color: #991b1b"
                 : "#e0f2fe; color: #075985"
             };">
-              ${v.motionStatus}
+              ${escapeHtml(v.motionStatus)}
             </span>
           </div>
           <div style="font-size: 11px; color: #4b5563; line-height: 1.5; margin-bottom: 8px;">
-            <div><strong>Speed:</strong> ${v.speedKmh} km/h</div>
-            <div><strong>Ignition:</strong> ${v.ignition ? "ON" : "OFF"}</div>
+            <div><strong>Speed:</strong> ${Math.round(v.speedKmh)} km/h · <strong>Heading:</strong> ${Math.round(v.heading)}°</div>
+            <div><strong>Ignition:</strong> ${v.ignition ? "ON" : "OFF"} · <strong>Sats:</strong> ${v.satelliteCount || 0}</div>
             <div><strong>Odometer:</strong> ${v.currentOdometerKm != null ? formatNumber(v.currentOdometerKm) + " km" : "—"}</div>
-            ${v.batteryVoltage ? `<div><strong>Battery:</strong> ${v.batteryVoltage}V</div>` : ""}
-            <div style="color: #9ca3af; font-size: 10px; margin-top: 4px;">Last fix: ${lastSeen}</div>
+            ${v.externalVoltageV != null ? `<div><strong>Vehicle Power:</strong> ${v.externalVoltageV.toFixed(1)}V${v.internalBatteryV != null ? ` · <strong>Backup:</strong> ${v.internalBatteryV.toFixed(2)}V` : ""}</div>` : v.batteryVoltage ? `<div><strong>Power:</strong> ${v.batteryVoltage}V</div>` : ""}
+            ${v.deviceImei ? `<div style="font-family:monospace;font-size:10px;"><strong>IMEI:</strong> ${escapeHtml(v.deviceImei)}</div>` : ""}
+            <div style="color: #9ca3af; font-size: 10px; margin-top: 4px;">Last fix: ${escapeHtml(lastSeen)}</div>
           </div>
           <div style="display: flex; align-items: center; justify-content: space-between; gap: 6px; border-top: 1px solid #f3f4f6; padding-top: 6px;">
-            <a href="/gps/replay?vehicleId=${v.vehicleId}" style="font-size: 11px; color: #16a34a; text-decoration: none; font-weight: 600;">Replay Route ↺</a>
+            <a href="/gps/replay?vehicleId=${encodeURIComponent(v.vehicleId)}" style="font-size: 11px; color: #16a34a; text-decoration: none; font-weight: 600;">Replay Route ↺</a>
             <span style="color: #d1d5db;">•</span>
             <a href="https://maps.google.com/?q=${lat},${lng}" target="_blank" rel="noreferrer" style="font-size: 11px; color: #4b5563; text-decoration: none;">Maps ↗</a>
           </div>
         </div>
       `;
 
-      marker.bindPopup(popupHtml);
-      marker.on("click", () => {
-        setSelectedVehicle(v);
-        loadAndDrawTrail(v.vehicleId);
-      });
-      markersRef.current.set(v.vehicleId, marker);
+      const existing = markersRef.current.get(v.vehicleId);
+      if (existing) {
+        existing.setLatLng([lat, lng]);
+        existing.setIcon(icon);
+        existing.setPopupContent(popupHtml);
+      } else {
+        const marker = L.marker([lat, lng], { icon }).addTo(map);
+        marker.bindPopup(popupHtml);
+        marker.on("click", () => {
+          setSelectedVehicle(v);
+          void loadAndDrawTrail(v.vehicleId);
+        });
+        markersRef.current.set(v.vehicleId, marker);
+      }
     });
 
-    // Handle Follow / Chase Mode auto-glide
+    // Remove markers for vehicles no longer present
+    for (const [vid, marker] of markersRef.current.entries()) {
+      if (!activeIds.has(vid)) {
+        marker.remove();
+        markersRef.current.delete(vid);
+      }
+    }
+
+    // Handle Follow / Chase Mode auto-glide + live trail append
     if (followingVehicleId) {
       const followed = vehicles.find((v) => v.vehicleId === followingVehicleId);
-      if (followed?.latitude && followed?.longitude) {
-        map.panTo([Number(followed.latitude), Number(followed.longitude)], {
-          animate: true,
-          duration: 1.0,
-        });
+      if (followed?.latitude != null && followed?.longitude != null) {
+        const pt: [number, number] = [Number(followed.latitude), Number(followed.longitude)];
+        map.panTo(pt, { animate: true, duration: 0.9 });
+        if (trailPolylineRef.current) {
+          const pts = trailPolylineRef.current.getLatLngs() as L.LatLng[];
+          const last = pts[pts.length - 1];
+          if (!last || Math.abs(last.lat - pt[0]) > 0.00005 || Math.abs(last.lng - pt[1]) > 0.00005) {
+            trailPolylineRef.current.addLatLng(pt);
+          }
+        }
       }
-    } else if (validGpsCount > 0 && bounds.isValid() && !selectedVehicle) {
+    } else if (!initialFitDoneRef.current && validGpsCount > 0 && bounds.isValid() && !selectedVehicle) {
+      initialFitDoneRef.current = true;
       map.fitBounds(bounds, { padding: [50, 50], maxZoom: 14 });
     }
   }, [vehicles, followingVehicleId]);
@@ -666,9 +744,32 @@ export default function GpsLiveMap() {
           <div className="flex items-center gap-2">
             <Radio className="h-6 w-6 text-primary" />
             <h1 className="text-2xl font-bold tracking-tight">MachineCare GPS Tracking</h1>
-            <span className="flex items-center gap-1 text-xs px-2.5 py-0.5 rounded-full bg-emerald-500/10 text-emerald-600 font-semibold border border-emerald-500/20">
-              <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
-              Live Telemetry
+            <span
+              className={`flex items-center gap-1 text-xs px-2.5 py-0.5 rounded-full font-semibold border ${
+                bridgeHealth?.traccar_reachable || bridgeHealth?.bridge_ws_connected
+                  ? "bg-emerald-500/10 text-emerald-600 border-emerald-500/20"
+                  : realtimeConnected
+                  ? "bg-amber-500/10 text-amber-600 border-amber-500/20"
+                  : "bg-rose-500/10 text-rose-600 border-rose-500/20"
+              }`}
+              title={bridgeHealth?.traccar_error || "Live Traccar & Supabase Realtime telemetry status"}
+            >
+              <span
+                className={`h-2 w-2 rounded-full ${
+                  bridgeHealth?.traccar_reachable || bridgeHealth?.bridge_ws_connected
+                    ? "bg-emerald-500 animate-pulse"
+                    : realtimeConnected
+                    ? "bg-amber-500"
+                    : "bg-rose-500"
+                }`}
+              />
+              {bridgeHealth?.bridge_ws_connected
+                ? `Traccar Live (${bridgeHealth.traccar_version || "6.x"})`
+                : bridgeHealth?.traccar_reachable
+                ? `Traccar Connected`
+                : realtimeConnected
+                ? "Realtime Ready · Awaiting Traccar"
+                : "Reconnecting..."}
             </span>
           </div>
           <p className="text-xs text-muted-foreground mt-0.5">
@@ -734,7 +835,7 @@ export default function GpsLiveMap() {
               onValueChange={(val) => setStatusFilter(val as any)}
               className="w-full"
             >
-              <TabsList className="grid grid-cols-4 h-7 text-[10px] w-full bg-muted/80">
+              <TabsList className="grid grid-cols-5 h-7 text-[10px] w-full bg-muted/80">
                 <TabsTrigger value="all">All</TabsTrigger>
                 <TabsTrigger value="moving" className="text-emerald-600">
                   Moving
@@ -744,6 +845,9 @@ export default function GpsLiveMap() {
                 </TabsTrigger>
                 <TabsTrigger value="stopped" className="text-sky-600">
                   Parked
+                </TabsTrigger>
+                <TabsTrigger value="offline" className="text-rose-500">
+                  Offline
                 </TabsTrigger>
               </TabsList>
             </Tabs>
@@ -859,6 +963,16 @@ export default function GpsLiveMap() {
 
           {/* Top Right Controls: Map Layer Switcher & Geofence Toggle */}
           <div className="absolute top-3 right-3 z-[1000] flex flex-col gap-2 pointer-events-auto">
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={fitEntireFleet}
+              className="h-8 px-2.5 bg-card/90 backdrop-blur border border-border shadow-md text-xs font-medium"
+              title="Re-fit map camera to all active vehicles"
+            >
+              <LocateFixed className="h-3.5 w-3.5 mr-1.5 text-emerald-500" />
+              Fit Fleet
+            </Button>
             <Button
               size="sm"
               variant="secondary"
@@ -988,11 +1102,41 @@ export default function GpsLiveMap() {
                   </span>
                 </div>
                 <div>
-                  <span className="text-muted-foreground block text-[10px] uppercase">Battery / Sats</span>
+                  <span className="text-muted-foreground block text-[10px] uppercase">Vehicle Power / Backup</span>
                   <span className="font-mono text-foreground">
-                    {selectedVehicle.batteryVoltage ? `${selectedVehicle.batteryVoltage}V` : "—"} · {selectedVehicle.satelliteCount || 0} Sats
+                    {selectedVehicle.externalVoltageV != null
+                      ? `${selectedVehicle.externalVoltageV.toFixed(1)}V`
+                      : selectedVehicle.batteryVoltage
+                      ? `${selectedVehicle.batteryVoltage}V`
+                      : "—"}
+                    {selectedVehicle.internalBatteryV != null ? ` / ${selectedVehicle.internalBatteryV.toFixed(2)}V` : ""}
+                    {` · ${selectedVehicle.satelliteCount || 0} Sats`}
                   </span>
                 </div>
+                <div>
+                  <span className="text-muted-foreground block text-[10px] uppercase">Last Fix / Coords</span>
+                  <span className="font-mono text-foreground text-[10px]">
+                    {selectedVehicle.recordedAt
+                      ? new Date(selectedVehicle.recordedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })
+                      : "No fix"}
+                    {selectedVehicle.latitude != null && selectedVehicle.longitude != null
+                      ? ` · ${selectedVehicle.latitude.toFixed(4)}, ${selectedVehicle.longitude.toFixed(4)}`
+                      : ""}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-muted-foreground block text-[10px] uppercase">IMEI / GSM / Heading</span>
+                  <span className="font-mono text-foreground text-[10px]">
+                    {selectedVehicle.deviceImei || "Unpaired"} · {Math.round(selectedVehicle.heading)}°
+                    {selectedVehicle.gsmSignal != null ? ` · GSM ${selectedVehicle.gsmSignal}/5` : ""}
+                  </span>
+                </div>
+                {selectedVehicle.driverRfid && (
+                  <div className="col-span-2">
+                    <span className="text-muted-foreground block text-[10px] uppercase">Driver RFID / iButton</span>
+                    <span className="font-mono font-semibold text-primary">{selectedVehicle.driverRfid}</span>
+                  </div>
+                )}
                 {selectedVehicle.fuelLevelLitres != null && (
                   <div>
                     <span className="text-muted-foreground block text-[10px] uppercase">Fuel Tank (LLS)</span>
@@ -1079,29 +1223,40 @@ export default function GpsLiveMap() {
                           <History className="h-3 w-3 mr-1 text-primary" />
                           Replay
                         </Link>
-                        <Button
-                          size="sm"
-                          variant={isCut ? "default" : "destructive"}
-                          disabled={immobilizing}
-                          onClick={() => void handleToggleImmobilizer(selectedVehicle)}
-                          className={`h-7 text-[11px] px-2 font-semibold ${
-                            isCut
-                              ? "bg-emerald-600 hover:bg-emerald-700 text-white"
-                              : "bg-rose-600 hover:bg-rose-700 text-white"
-                          }`}
-                        >
-                          {immobilizing ? (
-                            "..."
-                          ) : isCut ? (
-                            <>
-                              <Power className="h-3 w-3 mr-1" /> Restore
-                            </>
-                          ) : (
-                            <>
-                              <PowerOff className="h-3 w-3 mr-1" /> Cut
-                            </>
-                          )}
-                        </Button>
+                        {canControlRelay && (
+                          <Button
+                            size="sm"
+                            variant={isCut ? "default" : "destructive"}
+                            disabled={immobilizing || !selectedVehicle.deviceId}
+                            onClick={() => void handleToggleImmobilizer(selectedVehicle)}
+                            title={
+                              !selectedVehicle.deviceId
+                                ? "Assign a GPS tracker first"
+                                : !selectedVehicle.engineCutRelayInstalled
+                                ? "Relay flag not marked installed — verify wiring before cutting"
+                                : isCut
+                                ? "Restore engine relay"
+                                : "Cut engine relay"
+                            }
+                            className={`h-7 text-[11px] px-2 font-semibold ${
+                              isCut
+                                ? "bg-emerald-600 hover:bg-emerald-700 text-white"
+                                : "bg-rose-600 hover:bg-rose-700 text-white"
+                            }`}
+                          >
+                            {immobilizing ? (
+                              "..."
+                            ) : isCut ? (
+                              <>
+                                <Power className="h-3 w-3 mr-1" /> Restore
+                              </>
+                            ) : (
+                              <>
+                                <PowerOff className="h-3 w-3 mr-1" /> Cut
+                              </>
+                            )}
+                          </Button>
+                        )}
                       </div>
                     </div>
 

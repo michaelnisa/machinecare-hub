@@ -185,11 +185,7 @@ export default function Admin() {
 
     const isOrgGps = (o: Organisation) =>
       o.industry_profile === "gps_tracking" ||
-      (o.industry?.toLowerCase() === "gps_tracking" &&
-        o.industry_profile !== "manufacturing" &&
-        o.industry_profile !== "fleet_logistics" &&
-        o.industry_profile !== "garage" &&
-        o.industry_profile !== "mixed");
+      o.industry?.toLowerCase() === "gps_tracking";
 
     const industryCounts = {
       manufacturing: organisations.filter((o) => o.industry_profile === "manufacturing" && !isOrgGps(o)).length,

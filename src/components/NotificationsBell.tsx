@@ -127,11 +127,11 @@ export function NotificationsBell() {
               <ul className="divide-y divide-border">
                 {gpsAlerts.map((a) => {
                   const Icon =
-                    a.alert_type === "overspeed"
+                    a.alert_type?.includes("overspeed")
                       ? Gauge
-                      : a.alert_type === "geofence"
+                      : a.alert_type?.includes("geofence")
                       ? Target
-                      : a.alert_type === "power_cut" || a.alert_type === "engine_immobilized"
+                      : a.alert_type === "power_cut" || a.alert_type === "tamper" || a.alert_type === "engine_immobilized"
                       ? ZapOff
                       : AlertTriangle;
                   const tone =

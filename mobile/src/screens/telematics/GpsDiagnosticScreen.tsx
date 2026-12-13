@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback } from "react";
 import {
   View,
   Text,
@@ -13,16 +13,14 @@ import { colors, radii, spacing } from "../../theme";
 import { Card } from "../../components/Card";
 import {
   ArrowLeft,
-  Radio,
   Zap,
-  CheckCircle2,
-  AlertTriangle,
   RotateCw,
   Signal,
   Key,
   Navigation,
   Shield,
   Power,
+  Radio,
 } from "lucide-react-native";
 
 interface GpsDiagnosticScreenProps {
@@ -31,93 +29,317 @@ interface GpsDiagnosticScreenProps {
   onBack: () => void;
 }
 
+interface LiveDiagnosticState {
+  vehicleId: string | null;
+  deviceId: string | null;
+  protocol: string;
+  model: string;
+  connectivityMode: string;
+  simCarrier: string | null;
+  satellites: number | null;
+  hdop: number | null;
+  latitude: number | null;
+  longitude: number | null;
+  altitude: number | null;
+  speedKmh: number;
+  ignition: boolean | null;
+  externalVoltageV: number | null;
+  externalPowerConnected: boolean | null;
+  internalBatteryV: number | null;
+  internalBatteryPct: number | null;
+  gsmSignal: number | null;
+  recordedAt: string | null;
+  isOnline: boolean;
+  engineImmobilized: boolean;
+  relayStatusText: string | null;
+}
+
+const EMPTY_STATE: LiveDiagnosticState = {
+  vehicleId: null,
+  deviceId: null,
+  protocol: "teltonika",
+  model: "GPS Tracker",
+  connectivityMode: "cellular",
+  simCarrier: null,
+  satellites: null,
+  hdop: null,
+  latitude: null,
+  longitude: null,
+  altitude: null,
+  speedKmh: 0,
+  ignition: null,
+  externalVoltageV: null,
+  externalPowerConnected: null,
+  internalBatteryV: null,
+  internalBatteryPct: null,
+  gsmSignal: null,
+  recordedAt: null,
+  isOnline: false,
+  engineImmobilized: false,
+  relayStatusText: null,
+};
+
 export const GpsDiagnosticScreen: React.FC<GpsDiagnosticScreenProps> = ({
   initialImei,
   initialPlate,
   onBack,
 }) => {
-  const [loading, setLoading] = useState(false);
-  const [plate, setPlate] = useState(initialPlate || "T 428 DXY");
-  const [imei, setImei] = useState(initialImei || "864201048291039");
-  const [relayCut, setRelayCut] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [dispatchingCmd, setDispatchingCmd] = useState(false);
+  const [plate, setPlate] = useState(initialPlate || "");
+  const [imei, setImei] = useState(initialImei || "");
+  const [telemetry, setTelemetry] = useState<LiveDiagnosticState>(EMPTY_STATE);
 
-  // Live telemetry state
-  const [telemetry, setTelemetry] = useState({
-    satellites: 14,
-    fixType: "3D Fix",
-    hdop: 0.8,
-    latitude: -6.7924,
-    longitude: 39.2083,
-    altitude: "48m",
-    ignition: true,
-    batteryVolt: 24.4,
-    backupBattery: "98% (Internal LiPo)",
-    gsmSignal: "-68 dBm (CSQ 24/31)",
-    network: "4G LTE (Vodacom TZ)",
-    serverHandshake: "Online (42ms)",
-    lastPing: "Just now",
-  });
-
-  const refreshDiagnostics = async () => {
+  const refreshDiagnostics = useCallback(async () => {
     setLoading(true);
     try {
-      if (plate) {
-        const { data } = await supabase
-          .from("machines")
-          .select("telematics_imei, telematics_ignition, telematics_battery_volt, telematics_latitude, telematics_longitude, telematics_last_at, notes")
-          .or(`plate_number.ilike.%${plate}%,name.ilike.%${plate}%`)
-          .limit(1)
+      let deviceRow: any = null;
+      let vehicleRow: any = null;
+
+      if (initialImei || imei) {
+        const cleanImei = (initialImei || imei).trim();
+        const { data: dev } = await (supabase as any)
+          .from("gps_devices")
+          .select(
+            "id, imei, protocol, model, manufacturer, connectivity_mode, sim_carrier, engine_immobilized, relay_output_state, last_communication_at"
+          )
+          .eq("imei", cleanImei)
           .maybeSingle();
-
-        if (data) {
-          let notesMeta: any = {};
-          try {
-            if ((data as any).notes) notesMeta = JSON.parse((data as any).notes);
-          } catch {}
-          const tMeta = notesMeta?.telematics || {};
-
-          setTelemetry((prev) => ({
-            ...prev,
-            ignition: data.telematics_ignition ?? tMeta.ignition ?? prev.ignition,
-            batteryVolt: data.telematics_battery_volt ?? tMeta.battery_volt ?? prev.batteryVolt,
-            latitude: data.telematics_latitude ?? tMeta.latitude ?? prev.latitude,
-            longitude: data.telematics_longitude ?? tMeta.longitude ?? prev.longitude,
-            lastPing: data.telematics_last_at ? new Date(data.telematics_last_at).toLocaleTimeString() : "Just now",
-          }));
+        if (dev) {
+          deviceRow = dev;
+          const { data: activeAssign } = await (supabase as any)
+            .from("vehicle_gps_assignments")
+            .select("vehicle_id")
+            .eq("device_id", dev.id)
+            .eq("status", "active")
+            .maybeSingle();
+          if (activeAssign?.vehicle_id) {
+            const { data: v } = await supabase
+              .from("machines")
+              .select("id, name, plate_number, telematics_imei")
+              .eq("id", activeAssign.vehicle_id)
+              .maybeSingle();
+            if (v) vehicleRow = v;
+          }
         }
       }
+
+      if (!vehicleRow && (initialPlate || plate)) {
+        const q = (initialPlate || plate).trim();
+        const { data: v } = await supabase
+          .from("machines")
+          .select("id, name, plate_number, telematics_imei")
+          .or(`plate_number.ilike.%${q}%,name.ilike.%${q}%`)
+          .limit(1)
+          .maybeSingle();
+        if (v) {
+          vehicleRow = v;
+          if (!deviceRow && v.telematics_imei) {
+            const { data: dev } = await (supabase as any)
+              .from("gps_devices")
+              .select(
+                "id, imei, protocol, model, manufacturer, connectivity_mode, sim_carrier, engine_immobilized, relay_output_state, last_communication_at"
+              )
+              .eq("imei", v.telematics_imei)
+              .maybeSingle();
+            if (dev) deviceRow = dev;
+          }
+        }
+      }
+
+      if (vehicleRow) {
+        setPlate(vehicleRow.plate_number || vehicleRow.name);
+      }
+      if (deviceRow?.imei) {
+        setImei(deviceRow.imei);
+      }
+
+      let posRow: any = null;
+      let latestCmd: any = null;
+      if (vehicleRow?.id) {
+        const [{ data: pos }, { data: cmd }] = await Promise.all([
+          (supabase as any)
+            .from("latest_vehicle_positions")
+            .select("*")
+            .eq("vehicle_id", vehicleRow.id)
+            .maybeSingle(),
+          (supabase as any)
+            .from("gps_commands")
+            .select("command_type, status, response_message, created_at")
+            .eq("vehicle_id", vehicleRow.id)
+            .in("command_type", ["engineStop", "engineResume"])
+            .order("created_at", { ascending: false })
+            .limit(1)
+            .maybeSingle(),
+        ]);
+        posRow = pos;
+        latestCmd = cmd;
+      }
+
+      const lastTs = posRow?.recorded_at || deviceRow?.last_communication_at || null;
+      const ageMs = lastTs ? Date.now() - new Date(lastTs).getTime() : Infinity;
+      const offlineLimitMs = deviceRow?.connectivity_mode === "satellite" ? 12 * 3600000 : 2 * 3600000;
+      const isOnline = Number.isFinite(ageMs) && ageMs < offlineLimitMs;
+
+      const extV =
+        posRow?.external_voltage_v != null
+          ? Number(posRow.external_voltage_v)
+          : posRow?.battery_voltage != null && Number(posRow.battery_voltage) > 6
+          ? Number(posRow.battery_voltage)
+          : null;
+
+      const intV =
+        posRow?.internal_battery_v != null
+          ? Number(posRow.internal_battery_v)
+          : posRow?.battery_voltage != null && Number(posRow.battery_voltage) <= 6
+          ? Number(posRow.battery_voltage)
+          : null;
+
+      const intPct =
+        posRow?.internal_battery_pct != null ? Number(posRow.internal_battery_pct) : null;
+
+      setTelemetry({
+        vehicleId: vehicleRow?.id || null,
+        deviceId: deviceRow?.id || null,
+        protocol: deviceRow?.protocol || "teltonika",
+        model: [deviceRow?.manufacturer, deviceRow?.model].filter(Boolean).join(" ") || "GPS Tracker",
+        connectivityMode: deviceRow?.connectivity_mode || posRow?.connection_mode || "cellular",
+        simCarrier: deviceRow?.sim_carrier || null,
+        satellites: posRow?.satellite_count != null ? Number(posRow.satellite_count) : null,
+        hdop: posRow?.hdop != null ? Number(posRow.hdop) : null,
+        latitude: posRow?.latitude != null ? Number(posRow.latitude) : null,
+        longitude: posRow?.longitude != null ? Number(posRow.longitude) : null,
+        altitude: posRow?.altitude != null ? Number(posRow.altitude) : null,
+        speedKmh: posRow?.speed_kmh != null ? Number(posRow.speed_kmh) : 0,
+        ignition: posRow?.ignition != null ? Boolean(posRow.ignition) : null,
+        externalVoltageV: extV,
+        externalPowerConnected:
+          posRow?.external_power != null ? Boolean(posRow.external_power) : null,
+        internalBatteryV: intV,
+        internalBatteryPct: intPct,
+        gsmSignal: posRow?.gsm_signal != null ? Number(posRow.gsm_signal) : null,
+        recordedAt: lastTs,
+        isOnline,
+        engineImmobilized: Boolean(deviceRow?.engine_immobilized),
+        relayStatusText: latestCmd
+          ? `${latestCmd.command_type}: ${latestCmd.status}${
+              latestCmd.response_message ? ` (${latestCmd.response_message})` : ""
+            }`
+          : null,
+      });
     } catch (e) {
       console.warn("Diagnostics refresh error:", e);
     } finally {
       setLoading(false);
     }
+  }, [initialImei, initialPlate, imei, plate]);
+
+  useEffect(() => {
+    void refreshDiagnostics();
+  }, [refreshDiagnostics]);
+
+  // Live Realtime refresh when new GPS ping arrives
+  useEffect(() => {
+    if (!telemetry.vehicleId) return;
+    const ch = supabase
+      .channel(`mobile-diag-${telemetry.vehicleId}`)
+      .on(
+        "postgres_changes",
+        {
+          event: "*",
+          schema: "public",
+          table: "latest_vehicle_positions",
+          filter: `vehicle_id=eq.${telemetry.vehicleId}`,
+        },
+        () => void refreshDiagnostics()
+      )
+      .subscribe();
+    return () => {
+      void supabase.removeChannel(ch);
+    };
+  }, [telemetry.vehicleId, refreshDiagnostics]);
+
+  const dispatchCommand = async (commandType: "engineStop" | "engineResume" | "positionSingle") => {
+    if (!telemetry.vehicleId) {
+      Alert.alert("Hakuna Gari", "Tracker hii bado haijafungwa kwenye gari.");
+      return;
+    }
+    setDispatchingCmd(true);
+    try {
+      const { data, error } = await supabase.functions.invoke("gps-command-dispatch", {
+        body: {
+          vehicle_id: telemetry.vehicleId,
+          command_type: commandType,
+        },
+      });
+      if (error) throw error;
+      if (data?.error) throw new Error(data.error);
+
+      if (data?.deferred) {
+        Alert.alert(
+          "Amri Imewekwa Kwenye Speed Guard",
+          data.message ||
+            "Gari linatembea (>10 km/h). Relay itakata umeme moja kwa moja gari likishuka chini ya 10 km/h."
+        );
+      } else if (data?.status === "queued_offline") {
+        Alert.alert(
+          "Tracker Offline — Amri Imehifadhiwa",
+          data.message || "Traccar imehifadhi amri na itaituma mara tu kifaa kikipata mtandao."
+        );
+      } else {
+        Alert.alert(
+          "Amri Imetumwa Kwenye Traccar",
+          data?.message || `Command ${commandType} dispatched successfully.`
+        );
+      }
+      await refreshDiagnostics();
+    } catch (e: any) {
+      Alert.alert("Amri Imeshindikana", e?.message || "Imeshindwa kutuma amri kwenda Traccar.");
+    } finally {
+      setDispatchingCmd(false);
+    }
   };
 
   const handleToggleRelay = () => {
-    const nextState = !relayCut;
+    const nextCut = !telemetry.engineImmobilized;
     Alert.alert(
-      nextState ? "Kata Umeme wa Gari (Cut Fuel Relay)" : "Rejesha Umeme (Restore Fuel)",
-      nextState
-        ? "Tahadhari: Hii itazima gari kwa kutuma amri ya kukata relay ya fuel pump. Je, gari imesimama kwa usalama?"
-        : "Unataka kurejesha mawasiliano ya starter na kuwasha pampu ya mafuta?",
+      nextCut ? "Kata Umeme wa Gari (Cut Fuel Relay)" : "Rejesha Umeme (Restore Engine)",
+      nextCut
+        ? `Tahadhari: Hii itatuma amri halisi ya Teltonika/Traccar kukata DOUT1 relay (${plate}). Kasi ya sasa: ${Math.round(
+            telemetry.speedKmh
+          )} km/h.`
+        : `Unataka kutuma amri ya kurejesha umeme wa starter/mafuta kwenye ${plate}?`,
       [
         { text: "Ghairi", style: "cancel" },
         {
-          text: nextState ? "Kata Umeme Sasa" : "Rejesha Umeme",
-          style: nextState ? "destructive" : "default",
-          onPress: () => {
-            setRelayCut(nextState);
-            Alert.alert(
-              "Amri Imetumwa Kwenye Tracker",
-              nextState
-                ? "RELAY CUT (Immobilizer): Mafuta yamekatwa. Gari halitawaka."
-                : "RELAY RESTORED: Nguvu ya starter imerejeshwa kawaida."
-            );
-          },
+          text: nextCut ? "Kata Umeme Sasa" : "Rejesha Umeme",
+          style: nextCut ? "destructive" : "default",
+          onPress: () => void dispatchCommand(nextCut ? "engineStop" : "engineResume"),
         },
       ]
     );
   };
+
+  const fixLabel =
+    telemetry.satellites == null
+      ? "No Fix Yet"
+      : telemetry.satellites >= 8
+      ? "3D Lock"
+      : telemetry.satellites >= 4
+      ? "2D Fix"
+      : "Searching";
+
+  const alternatorLabel =
+    telemetry.externalPowerConnected === false
+      ? "POWER CUT!"
+      : telemetry.externalVoltageV == null
+      ? "Awaiting reading"
+      : telemetry.externalVoltageV >= 26.0 ||
+        (telemetry.externalVoltageV >= 13.5 && telemetry.externalVoltageV < 18)
+      ? "Charging (Alternator)"
+      : telemetry.externalVoltageV >= 11.8
+      ? "Battery Standby"
+      : "Low Voltage";
 
   return (
     <View style={styles.container}>
@@ -128,11 +350,13 @@ export const GpsDiagnosticScreen: React.FC<GpsDiagnosticScreenProps> = ({
         </TouchableOpacity>
         <View style={{ flex: 1 }}>
           <Text style={styles.headerTitle}>Telematics Live Diagnostics</Text>
-          <Text style={styles.headerSub}>{plate} • IMEI: {imei}</Text>
+          <Text style={styles.headerSub}>
+            {plate || "No Vehicle"} • IMEI: {imei || "—"}
+          </Text>
         </View>
         <TouchableOpacity
           style={styles.refreshBtn}
-          onPress={refreshDiagnostics}
+          onPress={() => void refreshDiagnostics()}
           disabled={loading}
         >
           {loading ? (
@@ -144,14 +368,31 @@ export const GpsDiagnosticScreen: React.FC<GpsDiagnosticScreenProps> = ({
       </View>
 
       <ScrollView contentContainerStyle={styles.scrollContent}>
-        {/* Overall Status Banner */}
-        <Card style={styles.bannerCard}>
+        {/* Overall Status Banner (100% Real Data) */}
+        <Card style={[styles.bannerCard, !telemetry.isOnline && styles.bannerCardOffline]}>
           <View style={styles.bannerRow}>
-            <View style={styles.pulseDot} />
-            <Text style={styles.bannerText}>TRACKER ONLINE & TELEMETRY STREAMING</Text>
+            <View
+              style={[
+                styles.pulseDot,
+                { backgroundColor: telemetry.isOnline ? colors.emerald : colors.rose },
+              ]}
+            />
+            <Text
+              style={[
+                styles.bannerText,
+                { color: telemetry.isOnline ? colors.emerald : colors.rose },
+              ]}
+            >
+              {telemetry.isOnline
+                ? "TRACKER ONLINE & TELEMETRY LIVE"
+                : telemetry.recordedAt
+                ? "TRACKER OFFLINE / STALE SIGNAL"
+                : "WAITING FOR FIRST HARDWARE PACKET"}
+            </Text>
           </View>
           <Text style={styles.serverInfo}>
-            Protocol: Codec 8 • Port 5027 • Server Handshake: {telemetry.serverHandshake}
+            {telemetry.model} • Protocol: {telemetry.protocol.toUpperCase()} • Last Ping:{" "}
+            {telemetry.recordedAt ? new Date(telemetry.recordedAt).toLocaleString() : "Never received"}
           </Text>
         </Card>
 
@@ -165,30 +406,53 @@ export const GpsDiagnosticScreen: React.FC<GpsDiagnosticScreenProps> = ({
           <View style={styles.gridRow}>
             <View style={styles.statBox}>
               <Text style={styles.statLabel}>Satelaiti</Text>
-              <Text style={[styles.statValue, { color: colors.emerald }]}>
-                {telemetry.satellites} Satelaiti
+              <Text
+                style={[
+                  styles.statValue,
+                  {
+                    color:
+                      telemetry.satellites != null && telemetry.satellites >= 6
+                        ? colors.emerald
+                        : colors.textMuted,
+                  },
+                ]}
+              >
+                {telemetry.satellites != null ? `${telemetry.satellites} Sats` : "—"}
               </Text>
             </View>
 
             <View style={styles.statBox}>
               <Text style={styles.statLabel}>Aina ya Fix</Text>
-              <Text style={styles.statValue}>{telemetry.fixType}</Text>
+              <Text style={styles.statValue}>{fixLabel}</Text>
             </View>
 
             <View style={styles.statBox}>
               <Text style={styles.statLabel}>Usahihi (HDOP)</Text>
-              <Text style={[styles.statValue, { color: colors.emerald }]}>
-                {telemetry.hdop} (High)
+              <Text style={styles.statValue}>
+                {telemetry.hdop != null ? telemetry.hdop.toFixed(1) : "—"}
               </Text>
             </View>
           </View>
 
           <View style={styles.coordBox}>
-            <Text style={styles.coordLabel}>Majira ya GPS (Coordinates):</Text>
+            <Text style={styles.coordLabel}>Majira ya GPS (Coordinates &amp; Speed):</Text>
             <Text style={styles.coordValue}>
-              {telemetry.latitude.toFixed(6)}, {telemetry.longitude.toFixed(6)} ({telemetry.altitude})
+              {telemetry.latitude != null && telemetry.longitude != null
+                ? `${telemetry.latitude.toFixed(6)}, ${telemetry.longitude.toFixed(6)} · ${Math.round(
+                    telemetry.speedKmh
+                  )} km/h${telemetry.altitude != null ? ` · ${Math.round(telemetry.altitude)}m` : ""}`
+                : "Inasubiri GPS lock kutoka kifaa..."}
             </Text>
           </View>
+
+          <TouchableOpacity
+            style={styles.pingBtn}
+            disabled={dispatchingCmd || !telemetry.vehicleId}
+            onPress={() => void dispatchCommand("positionSingle")}
+          >
+            <Radio size={14} color={colors.primary} />
+            <Text style={styles.pingBtnText}>Omba GPS Packet Sasa (getgps)</Text>
+          </TouchableOpacity>
         </Card>
 
         {/* 2. Ignition / ACC Wire Test */}
@@ -202,44 +466,85 @@ export const GpsDiagnosticScreen: React.FC<GpsDiagnosticScreenProps> = ({
             <View
               style={[
                 styles.accBadge,
-                telemetry.ignition ? styles.accBadgeOn : styles.accBadgeOff,
+                telemetry.ignition === true
+                  ? styles.accBadgeOn
+                  : telemetry.ignition === false
+                  ? styles.accBadgeOff
+                  : styles.accBadgeUnknown,
               ]}
             >
               <Power size={20} color="#FFF" />
               <Text style={styles.accBadgeText}>
-                {telemetry.ignition ? "IGNITION ON (+24V DETECTED)" : "IGNITION OFF (0V KEY OFF)"}
+                {telemetry.ignition === true
+                  ? "IGNITION ON (ACC DETECTED)"
+                  : telemetry.ignition === false
+                  ? "IGNITION OFF (0V KEY OFF)"
+                  : "NO ACC SIGNAL YET"}
               </Text>
             </View>
             <Text style={styles.accInstruction}>
-              Zungusha ufunguo wa gari kwenye Dashboard uone kama taa inabadilika papo hapo kuthibitisha waya ya ACC imeingia ipasavyo.
+              Zungusha ufunguo wa gari kwenye Dashboard kisha bonyeza Refresh kuthibitisha waya ya ACC inasoma sahihi kwenye Teltonika I/O #239.
             </Text>
           </View>
         </Card>
 
-        {/* 3. Power & Battery Voltages */}
+        {/* 3. Dual Power & Battery Voltages */}
         <Card style={styles.sectionCard}>
           <View style={styles.sectionHeader}>
             <Zap size={18} color={colors.blue} />
-            <Text style={styles.sectionTitle}>3. Main Battery & Alternator</Text>
+            <Text style={styles.sectionTitle}>3. External 12V/24V &amp; Internal Backup Cell</Text>
           </View>
 
           <View style={styles.gridRow}>
             <View style={styles.statBox}>
-              <Text style={styles.statLabel}>Voltage Kuu</Text>
-              <Text style={[styles.statValue, { color: colors.emerald }]}>
-                {telemetry.batteryVolt} V
+              <Text style={styles.statLabel}>External Vehicle Power</Text>
+              <Text
+                style={[
+                  styles.statValue,
+                  {
+                    color:
+                      telemetry.externalPowerConnected === false
+                        ? colors.rose
+                        : telemetry.externalVoltageV != null
+                        ? colors.emerald
+                        : colors.textMuted,
+                  },
+                ]}
+              >
+                {telemetry.externalVoltageV != null
+                  ? `${telemetry.externalVoltageV.toFixed(2)} V`
+                  : "—"}
               </Text>
             </View>
 
             <View style={styles.statBox}>
-              <Text style={styles.statLabel}>Hali ya Alternator</Text>
-              <Text style={[styles.statValue, { color: colors.emerald }]}>Inachaji (Normal)</Text>
+              <Text style={styles.statLabel}>Power State</Text>
+              <Text
+                style={[
+                  styles.statValue,
+                  {
+                    color:
+                      telemetry.externalPowerConnected === false
+                        ? colors.rose
+                        : colors.text,
+                  },
+                ]}
+              >
+                {alternatorLabel}
+              </Text>
             </View>
           </View>
 
           <View style={styles.backupRow}>
-            <Text style={styles.backupLabel}>Tracker Internal LiPo Battery:</Text>
-            <Text style={styles.backupValue}>{telemetry.backupBattery}</Text>
+            <Text style={styles.backupLabel}>Tracker Internal 3.7V LiPo:</Text>
+            <Text style={styles.backupValue}>
+              {telemetry.internalBatteryV != null
+                ? `${telemetry.internalBatteryV.toFixed(2)} V`
+                : "—"}
+              {telemetry.internalBatteryPct != null
+                ? ` (${Math.round(telemetry.internalBatteryPct)}%)`
+                : ""}
+            </Text>
           </View>
         </Card>
 
@@ -247,42 +552,63 @@ export const GpsDiagnosticScreen: React.FC<GpsDiagnosticScreenProps> = ({
         <Card style={styles.sectionCard}>
           <View style={styles.sectionHeader}>
             <Signal size={18} color={colors.text} />
-            <Text style={styles.sectionTitle}>4. GSM Cellular Telemetry</Text>
+            <Text style={styles.sectionTitle}>4. GSM / Satellite Link</Text>
           </View>
 
           <View style={styles.gsmRow}>
-            <Text style={styles.gsmLabel}>Cellular Signal:</Text>
-            <Text style={styles.gsmValue}>{telemetry.gsmSignal}</Text>
+            <Text style={styles.gsmLabel}>GSM Signal / RSSI:</Text>
+            <Text style={styles.gsmValue}>
+              {telemetry.gsmSignal != null ? String(telemetry.gsmSignal) : "Awaiting reading"}
+            </Text>
           </View>
 
           <View style={styles.gsmRow}>
-            <Text style={styles.gsmLabel}>Operator & SIM:</Text>
-            <Text style={styles.gsmValue}>{telemetry.network}</Text>
+            <Text style={styles.gsmLabel}>SIM Carrier &amp; Mode:</Text>
+            <Text style={styles.gsmValue}>
+              {telemetry.simCarrier || "Unset"} ({telemetry.connectivityMode.toUpperCase()})
+            </Text>
           </View>
         </Card>
 
-        {/* 5. Remote Relay Immobilizer Test */}
-        <Card style={[styles.sectionCard, relayCut && styles.sectionCardAlert]}>
+        {/* 5. Remote Relay Immobilizer Test (Live Traccar Dispatch!) */}
+        <Card style={[styles.sectionCard, telemetry.engineImmobilized && styles.sectionCardAlert]}>
           <View style={styles.sectionHeader}>
-            <Shield size={18} color={relayCut ? colors.rose : colors.textMuted} />
-            <Text style={styles.sectionTitle}>5. Remote Engine Immobilizer Relay</Text>
+            <Shield
+              size={18}
+              color={telemetry.engineImmobilized ? colors.rose : colors.textMuted}
+            />
+            <Text style={styles.sectionTitle}>5. Remote Engine Immobilizer (DOUT1)</Text>
           </View>
 
           <Text style={styles.relayDesc}>
-            Jaribu relay ya kuzima mafuta/starter kwa amri ya SMS au GPRS data packet.
+            Tuma amri halisi kupitia Traccar Codec 12 (setdigout 1/0) na Speed Guard (&le;10 km/h).
           </Text>
+
+          {telemetry.relayStatusText && (
+            <Text style={styles.relayAudit}>Last command: {telemetry.relayStatusText}</Text>
+          )}
 
           <TouchableOpacity
             style={[
               styles.relayToggleBtn,
-              relayCut ? styles.relayToggleBtnRestore : styles.relayToggleBtnCut,
+              telemetry.engineImmobilized
+                ? styles.relayToggleBtnRestore
+                : styles.relayToggleBtnCut,
+              (dispatchingCmd || !telemetry.vehicleId) && { opacity: 0.6 },
             ]}
             onPress={handleToggleRelay}
+            disabled={dispatchingCmd || !telemetry.vehicleId}
             activeOpacity={0.8}
           >
-            <Text style={styles.relayToggleBtnText}>
-              {relayCut ? "REJESHA UMEME (RESTORE ENGINE)" : "KATA UMEME (TEST CUT RELAY)"}
-            </Text>
+            {dispatchingCmd ? (
+              <ActivityIndicator size="small" color="#FFF" />
+            ) : (
+              <Text style={styles.relayToggleBtnText}>
+                {telemetry.engineImmobilized
+                  ? "REJESHA UMEME (RESTORE ENGINE)"
+                  : "KATA UMEME (CUT DOUT1 RELAY)"}
+              </Text>
+            )}
           </TouchableOpacity>
         </Card>
       </ScrollView>
@@ -330,6 +656,10 @@ const styles = StyleSheet.create({
     borderColor: colors.emerald,
     gap: 4,
   },
+  bannerCardOffline: {
+    backgroundColor: colors.rose + "14",
+    borderColor: colors.rose,
+  },
   bannerRow: {
     flexDirection: "row",
     alignItems: "center",
@@ -339,12 +669,10 @@ const styles = StyleSheet.create({
     width: 10,
     height: 10,
     borderRadius: 5,
-    backgroundColor: colors.emerald,
   },
   bannerText: {
     fontSize: 12,
     fontWeight: "900",
-    color: colors.emerald,
     letterSpacing: 0.5,
   },
   serverInfo: {
@@ -409,6 +737,22 @@ const styles = StyleSheet.create({
     fontFamily: "monospace",
     marginTop: 2,
   },
+  pingBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+    borderWidth: 1,
+    borderColor: colors.primary,
+    borderRadius: radii.sm,
+    paddingVertical: 8,
+    marginTop: 4,
+  },
+  pingBtnText: {
+    color: colors.primary,
+    fontWeight: "700",
+    fontSize: 12,
+  },
   accContainer: {
     gap: spacing.xs,
   },
@@ -425,6 +769,9 @@ const styles = StyleSheet.create({
   },
   accBadgeOff: {
     backgroundColor: colors.rose,
+  },
+  accBadgeUnknown: {
+    backgroundColor: colors.textDim,
   },
   accBadgeText: {
     color: "#FFF",
@@ -473,6 +820,11 @@ const styles = StyleSheet.create({
     fontSize: 12,
     color: colors.textMuted,
     lineHeight: 16,
+  },
+  relayAudit: {
+    fontSize: 11,
+    fontFamily: "monospace",
+    color: colors.primary,
   },
   relayToggleBtn: {
     paddingVertical: 12,

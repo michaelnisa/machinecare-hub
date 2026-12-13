@@ -66,3 +66,6 @@ verify_jwt = false
 [functions.gps-command-dispatch]
 verify_jwt = false
 
+[functions.gps-reverse-geocode]
+verify_jwt = false
+

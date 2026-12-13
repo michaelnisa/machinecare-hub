@@ -1298,7 +1298,7 @@ export function Sidebar() {
         label: "Insights",
         items: [
           { to: "/gps/insights", label: "GPS Telematics KPIs", icon: Gauge },
-          { to: "/reports", label: t.nav.reports, icon: FileBarChart },
+          { to: "/gps/reports", label: "GPS Reports Center", icon: FileBarChart },
         ],
       },
       {
@@ -1335,11 +1335,7 @@ export function Sidebar() {
     // Direct Industry Profile or GPS Tracking Suite matching
     if (
       organisation?.industry_profile === "gps_tracking" ||
-      (organisation?.industry?.toLowerCase() === "gps_tracking" &&
-        organisation?.industry_profile !== "manufacturing" &&
-        organisation?.industry_profile !== "fleet_logistics" &&
-        organisation?.industry_profile !== "garage" &&
-        organisation?.industry_profile !== "mixed") ||
+      organisation?.industry?.toLowerCase() === "gps_tracking" ||
       (organisation?.enabled_modules?.includes("gps_tracking") &&
         !organisation?.enabled_modules?.includes("fleet") &&
         !organisation?.enabled_modules?.includes("production") &&
@@ -1664,11 +1660,7 @@ export function Sidebar() {
             {(() => {
               if (
                 organisation?.industry_profile === "gps_tracking" ||
-                (organisation?.industry?.toLowerCase() === "gps_tracking" &&
-                  organisation?.industry_profile !== "manufacturing" &&
-                  organisation?.industry_profile !== "fleet_logistics" &&
-                  organisation?.industry_profile !== "garage" &&
-                  organisation?.industry_profile !== "mixed") ||
+                organisation?.industry?.toLowerCase() === "gps_tracking" ||
                 (organisation?.enabled_modules?.includes("gps_tracking") &&
                   !organisation?.enabled_modules?.includes("fleet") &&
                   !organisation?.enabled_modules?.includes("production"))
@@ -1722,6 +1714,7 @@ export function Sidebar() {
           const isOverview =
             g.id === "overview" ||
             g.id === "fleet-overview" ||
+            g.id === "gps-overview" ||
             g.id === "garage-overview" ||
             g.id === "safety-overview" ||
             g.id === "iot-overview";

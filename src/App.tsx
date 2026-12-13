@@ -118,6 +118,8 @@ const Vehicles = lazy(() => import("./pages/fleet/Vehicles"));
 const LiveFleetMap = lazy(() => import("./pages/fleet/LiveFleetMap"));
 const GpsLiveMap = lazy(() => import("./pages/gps/GpsLiveMap"));
 const GpsTripHistory = lazy(() => import("./pages/gps/GpsTripHistory"));
+const GpsVehicles = lazy(() => import("./pages/gps/GpsVehicles"));
+const GpsReports = lazy(() => import("./pages/gps/GpsReports"));
 const GpsOdometer = lazy(() => import("./pages/gps/GpsOdometer"));
 const GpsGeofences = lazy(() => import("./pages/gps/GpsGeofences"));
 const GpsAlerts = lazy(() => import("./pages/gps/GpsAlerts"));
@@ -286,8 +288,9 @@ const App = () => (
                   <Route path="/gps/geofences" element={<GpsGeofences />} />
                   <Route path="/gps/alerts" element={<GpsAlerts />} />
                   <Route path="/gps/devices" element={<GpsDevices />} />
-                  <Route path="/gps/vehicles" element={<Vehicles />} />
+                  <Route path="/gps/vehicles" element={<GpsVehicles />} />
                   <Route path="/gps/insights" element={<GpsTelematicsKpis />} />
+                  <Route path="/gps/reports" element={<GpsReports />} />
 
                   {/* Fleet & Logistics Operations */}
                   <Route path="/fleet/live-map" element={<LiveFleetMap />} />

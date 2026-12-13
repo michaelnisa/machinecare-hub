@@ -434,12 +434,17 @@ export default function Live() {
     if (!orgId) return;
     const channelName = `live-kpis:${orgId}:${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     const channel = supabase.channel(channelName);
+    let gpsReloadTimer: ReturnType<typeof setTimeout> | null = null;
+    const scheduleGpsReload = () => {
+      if (gpsReloadTimer) clearTimeout(gpsReloadTimer);
+      gpsReloadTimer = setTimeout(() => void loadGps(), 1500);
+    };
     if (isGpsTracking) {
       channel
-        .on("postgres_changes", { event: "*", schema: "public", table: "latest_vehicle_positions" }, () => loadGps())
-        .on("postgres_changes", { event: "*", schema: "public", table: "gps_alerts", filter: `organisation_id=eq.${orgId}` }, () => loadGps())
-        .on("postgres_changes", { event: "*", schema: "public", table: "gps_events", filter: `organisation_id=eq.${orgId}` }, () => loadGps())
-        .on("postgres_changes", { event: "*", schema: "public", table: "machines", filter: `organisation_id=eq.${orgId}` }, () => loadGps());
+        .on("postgres_changes", { event: "*", schema: "public", table: "latest_vehicle_positions", filter: `organisation_id=eq.${orgId}` }, scheduleGpsReload)
+        .on("postgres_changes", { event: "*", schema: "public", table: "gps_alerts", filter: `organisation_id=eq.${orgId}` }, scheduleGpsReload)
+        .on("postgres_changes", { event: "*", schema: "public", table: "gps_events", filter: `organisation_id=eq.${orgId}` }, scheduleGpsReload)
+        .on("postgres_changes", { event: "*", schema: "public", table: "machines", filter: `organisation_id=eq.${orgId}` }, scheduleGpsReload);
     } else if (isFleet) {
       channel
         .on("postgres_changes", { event: "*", schema: "public", table: "machines", filter: `organisation_id=eq.${orgId}` }, () => loadFleet())
@@ -457,7 +462,10 @@ export default function Live() {
         .on("postgres_changes", { event: "*", schema: "public", table: "safety_incidents", filter: `organisation_id=eq.${orgId}` }, () => load());
     }
     channel.subscribe();
-    return () => { supabase.removeChannel(channel); };
+    return () => {
+      if (gpsReloadTimer) clearTimeout(gpsReloadTimer);
+      supabase.removeChannel(channel);
+    };
   }, [organisation?.id, profile?.organisation_id, isGpsTracking, isFleet, isGarage, load, loadFleet, loadGarage, loadGps]);
 
   const toggleFullscreen = () => {
@@ -545,7 +553,7 @@ export default function Live() {
                 icon={<AlertTriangle className="h-6 w-6" />}
                 label="Offline"
                 value={String(gpsKpis.offline)}
-                sub="No Signal > 15m"
+                sub="No Signal > 2h (Sat 12h)"
                 accent="text-rose-400"
               />
             </div>
@@ -611,7 +619,9 @@ export default function Live() {
                         <div>
                           <span className="text-white/40 block text-[10px] uppercase">Battery</span>
                           <span className="font-mono text-white/80">
-                            {v.batteryVoltage != null ? `${v.batteryVoltage} V` : "—"}
+                            {(v.externalVoltageV ?? v.batteryVoltage) != null
+                              ? `${Number(v.externalVoltageV ?? v.batteryVoltage).toFixed(1)} V`
+                              : "—"}
                           </span>
                         </div>
                         <div>

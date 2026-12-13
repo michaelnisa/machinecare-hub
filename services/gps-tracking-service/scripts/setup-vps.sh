@@ -1,30 +1,49 @@
 #!/bin/bash
 # ==============================================================================
-# MachineCare GPS Server (Traccar) & Telematics Bridge VPS Setup Script
-# Target OS: Ubuntu 22.04 / 24.04 LTS
+# MachineCare GPS Server (Traccar 6.5) & Telematics Bridge VPS Setup Script
+# Target OS: Ubuntu 22.04 / 24.04 LTS (Docker Compose recommended stack)
 # Target Domain: gps.machinecare.co.tz
 # ==============================================================================
 
-set -e
+set -euo pipefail
 
-DOMAIN="gps.machinecare.co.tz"
-ADMIN_EMAIL="admin@machinecare.co.tz"
-APP_DIR="/opt/machinecare-gps"
+DOMAIN="${DOMAIN:-gps.machinecare.co.tz}"
+ADMIN_EMAIL="${ADMIN_EMAIL:-admin@machinecare.co.tz}"
+APP_DIR="/opt/machinecare-gps-service"
 
 echo "=========================================================="
 echo " Starting MachineCare GPS Server Provisioning on $(hostname)"
-echo " Domain: $DOMAIN"
+echo " Domain:  $DOMAIN"
+echo " App Dir: $APP_DIR"
 echo "=========================================================="
 
-# 1. Update OS & Install Core Dependencies
-echo "[1/6] Updating APT repositories & installing tools..."
+# 1. Update OS & Install Core Dependencies + Docker + Node.js 20
+echo "[1/6] Installing dependencies (Docker, Nginx, Certbot, UFW, Fail2Ban, Node.js 20)..."
 export DEBIAN_FRONTEND=noninteractive
-apt update && apt upgrade -y
-apt install -y curl wget git unzip ufw fail2ban nginx certbot python3-certbot-nginx \
-  ca-certificates gnupg lsb-release openjdk-17-jre-headless htop jq
+apt-get update && apt-get upgrade -y
+apt-get install -y curl wget git unzip ufw fail2ban nginx certbot python3-certbot-nginx \
+  ca-certificates gnupg lsb-release htop jq
 
-# 2. Configure UFW Firewall
-echo "[2/6] Configuring UFW Firewall for Telematics Ports..."
+if ! command -v docker >/dev/null 2>&1; then
+  curl -fsSL https://get.docker.com | sh
+  systemctl enable docker
+  systemctl start docker
+fi
+
+if ! command -v node >/dev/null 2>&1; then
+  curl -fsSL https://deb.nodesource.com/setup_20.x | bash -
+  apt-get install -y nodejs
+fi
+
+# Create non-root service user if missing
+if ! id -u machinecare >/dev/null 2>&1; then
+  useradd --system --home-dir "$APP_DIR" --shell /usr/sbin/nologin machinecare
+fi
+mkdir -p "$APP_DIR"
+chown -R machinecare:machinecare "$APP_DIR"
+
+# 2. Configure UFW Firewall (ALL 12 Supported Cellular & Satellite Protocols)
+echo "[2/6] Configuring UFW Firewall for all Teltonika & Multi-Brand Telematics Ports..."
 ufw default deny incoming
 ufw default allow outgoing
 
@@ -33,14 +52,27 @@ ufw allow 22/tcp comment 'SSH Remote Access'
 ufw allow 80/tcp comment 'HTTP Let’s Encrypt Challenge'
 ufw allow 443/tcp comment 'HTTPS Secure Reverse Proxy'
 
-# Hardware Tracker Listener Ports
-ufw allow 5027/tcp comment 'Teltonika FMC920 TCP'
-ufw allow 5027/udp comment 'Teltonika FMC920 UDP'
+# Hardware Tracker Listener Ports (TCP & UDP)
+ufw allow 5027/tcp comment 'Teltonika FMB/FMC TCP'
+ufw allow 5027/udp comment 'Teltonika FMB/FMC UDP'
 ufw allow 5023/tcp comment 'GT06 / Concox / Jimi IoT TCP'
 ufw allow 5023/udp comment 'GT06 / Concox / Jimi IoT UDP'
-ufw allow 5005/tcp comment 'Coban TK103 TCP'
+ufw allow 5013/tcp comment 'SinoTrack / H02 TCP'
+ufw allow 5013/udp comment 'SinoTrack / H02 UDP'
+ufw allow 5046/tcp comment 'Ruptela Pro5/Trace5 TCP'
+ufw allow 5020/tcp comment 'Meitrack TCP'
+ufw allow 5020/udp comment 'Meitrack UDP'
+ufw allow 5004/tcp comment 'Queclink GL200 TCP'
+ufw allow 5004/udp comment 'Queclink GL200 UDP'
 ufw allow 5011/tcp comment 'Suntech TCP'
-ufw allow 5004/tcp comment 'Queclink TCP'
+ufw allow 5011/udp comment 'Suntech UDP'
+ufw allow 5001/tcp comment 'Coban GPS103 TCP'
+ufw allow 5001/udp comment 'Coban GPS103 UDP'
+ufw allow 5002/tcp comment 'Coban TK103 TCP'
+ufw allow 5002/udp comment 'Coban TK103 UDP'
+ufw allow 5039/tcp comment 'Wialon IPS TCP'
+ufw allow 6248/tcp comment 'Iridium SBD T622 TCP'
+ufw allow 5055/tcp comment 'OsmAnd / Satellite HTTP'
 
 echo "y" | ufw enable
 ufw status verbose
@@ -63,31 +95,23 @@ F2B
 systemctl restart fail2ban
 systemctl enable fail2ban
 
-# 4. Install Traccar 6.x Standalone
-echo "[4/6] Installing Traccar GPS Middleware..."
-TRACCAR_VER="6.5"
-mkdir -p /tmp/traccar-install
-cd /tmp/traccar-install
-if [ ! -f "traccar.run" ]; then
-  wget -q "https://github.com/traccar/traccar/releases/download/v${TRACCAR_VER}/traccar-linux-64-${TRACCAR_VER}.zip"
-  unzip -q "traccar-linux-64-${TRACCAR_VER}.zip"
-  ./traccar.run
+# 4. Build & Launch Traccar 6.5 + PostgreSQL + MachineCare GPS Bridge via Docker Compose
+echo "[4/6] Starting Docker stack (traccar-db, traccar 6.5, gps-bridge)..."
+if [ -f "$APP_DIR/docker-compose.yml" ]; then
+  cd "$APP_DIR"
+  if [ ! -f ".env" ] && [ -f ".env.example" ]; then
+    cp .env.example .env
+    echo "IMPORTANT: Edit $APP_DIR/.env with your live credentials, then run: docker compose up -d --build"
+  else
+    docker compose up -d --build
+  fi
+else
+  echo "INFO: Copy services/gps-tracking-service/* into $APP_DIR, configure .env, and run: docker compose up -d --build"
 fi
-
-# Copy customized traccar.xml
-mkdir -p /opt/traccar/conf /opt/traccar/data /opt/traccar/logs
-if [ -f "$APP_DIR/traccar/traccar.xml" ]; then
-  cp "$APP_DIR/traccar/traccar.xml" /opt/traccar/conf/traccar.xml
-fi
-
-systemctl daemon-reload
-systemctl enable traccar
-systemctl restart traccar
-echo "Traccar service active on port 8082."
 
 # 5. Configure Nginx Reverse Proxy & WebSocket Headers
 echo "[5/6] Setting up Nginx Reverse Proxy for $DOMAIN..."
-cat << NGINX_CONF > /etc/nginx/sites-available/$DOMAIN
+cat << NGINX_CONF > "/etc/nginx/sites-available/$DOMAIN"
 map \$http_upgrade \$connection_upgrade {
     default upgrade;
     '' close;
@@ -114,22 +138,25 @@ server {
 }
 NGINX_CONF
 
-ln -sf /etc/nginx/sites-available/$DOMAIN /etc/nginx/sites-enabled/
+ln -sf "/etc/nginx/sites-available/$DOMAIN" /etc/nginx/sites-enabled/
 rm -f /etc/nginx/sites-enabled/default
 nginx -t && systemctl reload nginx
 
 # 6. Obtain Let's Encrypt SSL/TLS Certificate
-echo "[6/6] Requesting SSL/TLS Certificate for $DOMAIN..."
-if [ "$1" == "--cert" ]; then
-  certbot --nginx -d $DOMAIN --non-interactive --agree-tos -m $ADMIN_EMAIL --redirect
+echo "[6/6] SSL/TLS Certificate..."
+if [ "${1:-}" == "--cert" ]; then
+  certbot --nginx -d "$DOMAIN" --non-interactive --agree-tos -m "$ADMIN_EMAIL" --redirect
   echo "SSL configured successfully!"
 else
-  echo "Run 'sudo certbot --nginx -d $DOMAIN' once DNS points to this server IP."
+  echo "Run 'sudo certbot --nginx -d $DOMAIN' once DNS A-record points to this server IP."
 fi
 
 echo "=========================================================="
 echo " MachineCare GPS Server Provisioning Complete!"
-echo " Web UI / API: https://$DOMAIN"
-echo " Teltonika Port: 5027"
-echo " Concox Port:    5023"
+echo " Web UI / API:    https://$DOMAIN"
+echo " Teltonika Port:  5027 (TCP & UDP)"
+echo " GT06/Concox:     5023 (TCP & UDP)"
+echo " SinoTrack H02:   5013 (TCP & UDP)"
+echo " Coban GPS/TK103: 5001 / 5002 (TCP & UDP)"
+echo " Wialon IPS:      5039 (TCP)"
 echo "=========================================================="
