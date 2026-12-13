@@ -21,10 +21,11 @@ import {
   type DailyBudgetReportPeriod,
 } from "@/lib/dailyBudgetUtils";
 import {
-  exportStructuredLongListPdf,
+  exportStructuredLongListPdfWithLogo,
   printStructuredLongListHtml,
   type StructuredLongListPdfOptions,
 } from "@/lib/longListPdf";
+import { CompanyBrandLogo, resolveCompanyLogoUrl } from "@/components/CompanyBrandLogo";
 
 interface DailyBudgetSummaryReportDialogProps {
   open: boolean;
@@ -224,6 +225,7 @@ export function DailyBudgetSummaryReportDialog({
         fileName: `Daily_Budget_Report_${summary.fileSlug}.pdf`,
         orientation: "landscape",
         organisationName: orgName,
+        logoUrl: resolveCompanyLogoUrl(organisation, orgName),
         title: `${periodWord} BUDGET SPEND REPORT — ${summary.periodLabel}`,
         subtitle: `Consolidated from Daily Budgets (${summary.startDate} to ${summary.endDate}) · ${summary.entryCount} total budget lines.`,
         metaLines: [
@@ -296,6 +298,7 @@ export function DailyBudgetSummaryReportDialog({
       fileName: `Daily_Budget_Report_${summary.fileSlug}.pdf`,
       orientation: "landscape",
       organisationName: orgName,
+      logoUrl: resolveCompanyLogoUrl(organisation, orgName),
       title: `${periodWord} BUDGET SPEND REGISTER — ${summary.periodLabel}`,
       subtitle: `Itemized Daily Budgets (${summary.startDate} to ${summary.endDate}) · Multi-page export with repeating headers.`,
       metaLines: [
@@ -388,7 +391,7 @@ export function DailyBudgetSummaryReportDialog({
     }
     setExportingPdf(true);
     try {
-      const { fileName, pageCount } = exportStructuredLongListPdf(buildSummaryPdfSpec());
+      const { fileName, pageCount } = await exportStructuredLongListPdfWithLogo(buildSummaryPdfSpec());
       toast.success(`Downloaded ${fileName} (${pageCount} page${pageCount === 1 ? "" : "s"})`);
     } catch (err) {
       console.error("Budget summary PDF export failed:", err);
@@ -571,18 +574,25 @@ export function DailyBudgetSummaryReportDialog({
           >
             {/* Header */}
             <div className="border-b-2 border-slate-900 pb-3 flex flex-wrap justify-between items-start gap-3">
-              <div>
-                <h2 className="text-xl font-black uppercase tracking-wide text-slate-900">
-                  {organisation?.name || "MachineCare Fleet"}
-                </h2>
-                <p className="text-xs font-bold uppercase tracking-wider text-blue-700 mt-0.5">
-                  {period === "weekly"
-                    ? "WEEKLY TOTAL BUDGET REPORT (MON – SUN)"
-                    : period === "monthly"
-                    ? "MONTHLY TOTAL BUDGET REPORT"
-                    : "ANNUAL (YEARLY) TOTAL BUDGET REPORT"}{" "}
-                  — COMPILED FROM DAILY BUDGETS
-                </p>
+              <div className="flex items-center gap-3">
+                <CompanyBrandLogo
+                  logoUrl={organisation?.logo_url}
+                  companyName={organisation?.name || "MachineCare Fleet"}
+                  className="h-12 w-12 rounded-lg border border-slate-200"
+                />
+                <div>
+                  <h2 className="text-xl font-black uppercase tracking-wide text-slate-900">
+                    {organisation?.name || "MachineCare Fleet"}
+                  </h2>
+                  <p className="text-xs font-bold uppercase tracking-wider text-blue-700 mt-0.5">
+                    {period === "weekly"
+                      ? "WEEKLY TOTAL BUDGET REPORT (MON – SUN)"
+                      : period === "monthly"
+                      ? "MONTHLY TOTAL BUDGET REPORT"
+                      : "ANNUAL (YEARLY) TOTAL BUDGET REPORT"}{" "}
+                    — COMPILED FROM DAILY BUDGETS
+                  </p>
+                </div>
               </div>
               <div className="text-right">
                 <div className="inline-block bg-slate-900 text-white text-xs font-bold px-3 py-1 rounded">

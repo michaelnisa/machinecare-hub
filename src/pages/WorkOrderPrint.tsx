@@ -10,6 +10,7 @@ import html2canvas from "html2canvas";
 import jsPDF from "jspdf";
 import { toast } from "sonner";
 import { isWorkshopAssetCategory } from "@/lib/fleet-metadata";
+import { CompanyBrandLogo } from "@/components/CompanyBrandLogo";
 
 function formatWoNumber(year: number | null | undefined, n: number | null | undefined) {
   if (!n) return "—";
@@ -179,13 +180,11 @@ export default function WorkOrderPrint() {
             <div className="mt-1 text-xs text-slate-500">Issued {formatDate(wo.created_at)}</div>
           </div>
           <div className="text-right">
-            {org?.logo_url && (
-              <img
-                src={org.logo_url}
-                alt={org.name || "Company Logo"}
-                className="mb-1.5 ml-auto h-12 w-auto max-w-[160px] object-contain"
-              />
-            )}
+            <CompanyBrandLogo
+              logoUrl={org?.logo_url}
+              companyName={org?.name}
+              className="mb-1.5 ml-auto h-12 w-12 rounded-lg border border-slate-200"
+            />
             <div className="text-lg font-semibold">{org?.name ?? "—"}</div>
             <div className="mt-1 inline-flex items-center gap-1.5 rounded-md border border-slate-300 px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide text-slate-700">
               Priority: <span className={

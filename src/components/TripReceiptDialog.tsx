@@ -47,6 +47,7 @@ import { PaymentTermsInput } from "@/components/fleet/PaymentTermsInput";
 import { isLogistixwareAccount, resolveCompanyContactDetails } from "@/services/customerService";
 import { pushOrgSharedStoreKey } from "@/services/orgCloudSyncService";
 import { printDomElementCleanly } from "@/lib/longListPdf";
+import { resolveCompanyLogoUrl } from "@/components/CompanyBrandLogo";
 import {
   parsePaymentTerms,
   buildPaymentPlanMetadata,
@@ -175,7 +176,10 @@ export function TripReceiptDialog({
     setCompanyTin(
       [orgTin ? `TIN: ${orgTin}` : "", orgVrn ? `VRN: ${orgVrn}` : ""].filter(Boolean).join(" / ")
     );
-    if (!parsedMeta.custom_logo_url && org?.logo_url) setCustomLogoUrl(org.logo_url);
+    if (!parsedMeta.custom_logo_url) {
+      const fallbackLogo = resolveCompanyLogoUrl(org, org?.name);
+      if (fallbackLogo) setCustomLogoUrl(fallbackLogo);
+    }
   }, [open, trip, org]);
 
   const exchangeRate = Number(trip?.exchange_rate) || DEFAULT_USD_TO_TZS_RATE;

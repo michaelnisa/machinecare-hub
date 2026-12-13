@@ -28,6 +28,7 @@ import { formatMoney, formatDate } from "@/lib/format";
 import { parseCargoMeta, extractCleanCargo } from "@/lib/fleet-metadata";
 import { Badge } from "@/components/ui/badge";
 import { FinanceNavHeader } from "./FinanceNavHeader";
+import { CompanyBrandLogo, resolveCompanyLogoUrl } from "@/components/CompanyBrandLogo";
 import {
   getFinanceInvoices,
   createFinanceInvoice,
@@ -1455,17 +1456,19 @@ export default function FinanceInvoices() {
                   <div className="max-w-[55%]">
                     {isLogistix ? (
                       <div className="space-y-2">
-                        {organisation?.logo_url ? (
+                        {resolveCompanyLogoUrl(organisation) ? (
                           <img
-                            src={organisation.logo_url}
+                            src={resolveCompanyLogoUrl(organisation)!}
                             alt="LOGISTIXWARE"
                             crossOrigin="anonymous"
                             className="h-16 w-auto max-w-[240px] object-contain"
                           />
                         ) : (
-                          <div className="h-12 px-3 rounded-lg bg-slate-950 text-white font-black text-xl tracking-tight flex items-center">
-                            LOGISTIXWARE
-                          </div>
+                          <CompanyBrandLogo
+                            logoUrl={organisation?.logo_url}
+                            companyName={organisation?.name || "LOGISTIXWARE"}
+                            className="h-14 w-14 rounded-lg border border-slate-200"
+                          />
                         )}
                         <div className="text-[11px] text-slate-500 leading-snug space-y-0.5">
                           <div className="flex items-start gap-1.5 font-medium text-slate-600">
@@ -1499,18 +1502,11 @@ export default function FinanceInvoices() {
                       </div>
                     ) : (
                       <div className="flex items-center gap-3">
-                        {organisation?.logo_url ? (
-                          <img
-                            src={organisation.logo_url}
-                            alt={organisation?.name || "Company Logo"}
-                            crossOrigin="anonymous"
-                            className="h-14 w-auto max-w-[170px] object-contain rounded"
-                          />
-                        ) : (
-                          <div className="h-12 w-12 rounded-lg bg-primary/10 border border-primary/20 flex items-center justify-center text-primary font-bold text-xl">
-                            {(organisation?.name || "MC").substring(0, 2).toUpperCase()}
-                          </div>
-                        )}
+                        <CompanyBrandLogo
+                          logoUrl={organisation?.logo_url}
+                          companyName={organisation?.name || "MachineCare Fleet Hub"}
+                          className="h-14 w-14 rounded-lg border border-slate-200"
+                        />
                         <div>
                           <h2 className="text-2xl font-bold tracking-tight text-gray-900">
                             {organisation?.name || "MachineCare Fleet Hub"}

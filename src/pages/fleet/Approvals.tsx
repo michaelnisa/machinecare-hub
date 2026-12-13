@@ -3487,6 +3487,7 @@ export default function FleetApprovals() {
         batch={selectedBudgetBatch}
         orgId={orgId}
         organisationName={organisation?.name || "MachineCare Fleet Operations"}
+        logoUrl={organisation?.logo_url}
         canApprove={canApproveBudget}
         actor={fuelActor}
         onUpdated={loadData}

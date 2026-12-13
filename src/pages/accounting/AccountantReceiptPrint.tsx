@@ -10,6 +10,7 @@ import {
   Building2,
   Calendar,
   Truck,
+  Container,
   Wrench,
   Package,
   Receipt,
@@ -27,6 +28,8 @@ import html2canvas from "html2canvas";
 import jsPDF from "jspdf";
 import { toast } from "sonner";
 import { resolveCompanyContactDetails } from "@/services/customerService";
+import { CompanyBrandLogo } from "@/components/CompanyBrandLogo";
+import { formatExpenseCategoryLabel, parseExpenseNotes } from "@/lib/expenseCategories";
 
 function BarcodeGraphic({ code }: { code: string }) {
   const bars = [2, 1, 3, 1, 1, 4, 2, 1, 3, 2, 1, 4, 1, 2, 3, 1, 2, 4, 1, 3, 2, 1, 3, 1, 2, 4, 1, 2, 3, 2, 1, 3];
@@ -131,6 +134,7 @@ export default function AccountantReceiptPrint() {
   const isSparePart = receipt.receipt_type === "spare_part";
   const isMaintenance = receipt.receipt_type === "maintenance_service";
   const companyName = org?.name || "MachineCare Fleet Operations";
+  const parsedExpenseNote = parseExpenseNotes(receipt.notes);
 
   return (
     <div className="min-h-screen bg-slate-100 dark:bg-slate-950 p-4 md:p-8 text-slate-900 print:bg-white print:p-0">
@@ -176,10 +180,12 @@ export default function AccountantReceiptPrint() {
         {/* Header Row */}
         <div className="flex items-start justify-between border-b-2 border-slate-900 pb-6 mb-6">
           <div className="space-y-1">
-            <div className="flex items-center gap-2">
-              <div className="h-8 w-8 rounded-lg bg-slate-900 text-white flex items-center justify-center font-bold text-sm">
-                MC
-              </div>
+            <div className="flex items-center gap-3">
+              <CompanyBrandLogo
+                logoUrl={org?.logo_url}
+                companyName={companyName}
+                className="h-14 w-14 rounded-lg border border-slate-200"
+              />
               <div>
                 <h1 className="text-xl font-black tracking-tight text-slate-900 uppercase">
                   {companyName}
@@ -252,7 +258,7 @@ export default function AccountantReceiptPrint() {
             <div className="text-[10px] font-bold uppercase text-slate-400 tracking-wider mb-1">Payee / Beneficiary</div>
             <div className="font-bold text-sm text-slate-900">{receipt.payee_name}</div>
             <div className="text-[11px] text-slate-600 mt-1">
-              Category: <strong>{receipt.category}</strong>
+              Category: <strong>{formatExpenseCategoryLabel(receipt.category)}</strong>
             </div>
             {receipt.received_by_name && (
               <div className="text-[11px] text-slate-600">
@@ -271,8 +277,14 @@ export default function AccountantReceiptPrint() {
                 <Truck className="h-3.5 w-3.5 text-slate-600" />
                 {receipt.machines.plate_number ? `${receipt.machines.plate_number} (${receipt.machines.name})` : receipt.machines.name}
               </div>
-            ) : (
-              <div className="font-semibold text-slate-700 italic">Central Fleet Inventory / Unallocated</div>
+            ) : !parsedExpenseNote.trailerLabel ? (
+              <div className="font-semibold text-slate-700 italic">Central Fleet Inventory / General Expense</div>
+            ) : null}
+            {parsedExpenseNote.trailerLabel && (
+              <div className="text-[11px] text-slate-800 font-semibold mt-1 flex items-center gap-1.5">
+                <Container className="h-3.5 w-3.5 text-slate-600" />
+                Trailer: <span className="font-mono">{parsedExpenseNote.trailerLabel}</span>
+              </div>
             )}
             {receipt.work_orders && (
               <div className="text-[11px] text-slate-600 mt-1 flex items-center gap-1">
@@ -371,9 +383,10 @@ export default function AccountantReceiptPrint() {
           </div>
         </div>
 
-        {receipt.notes && (
-          <div className="mb-8 p-3 rounded-lg border border-dashed border-slate-300 text-[11px] text-slate-600">
-            <strong>Notes / Audit Reference:</strong> {receipt.notes}
+        {parsedExpenseNote.details && (
+          <div className="mb-8 p-3 rounded-lg border border-dashed border-slate-300 text-[11px] text-slate-700 whitespace-pre-line">
+            <strong className="block text-slate-900 mb-0.5">Detailed Expense Explanation / Audit Notes:</strong>
+            {parsedExpenseNote.details}
           </div>
         )}
 

@@ -6,6 +6,7 @@ import { PageLoader } from "@/components/PageLoader";
 import { ArrowLeft, Printer, PackageX } from "lucide-react";
 import { formatDate, formatNumber } from "@/lib/format";
 import { formatWoNumber } from "@/components/WorkOrderPreview";
+import { CompanyBrandLogo } from "@/components/CompanyBrandLogo";
 
 type IssuedLine = {
   item_id: string;
@@ -52,7 +53,7 @@ export default function MaterialRequestReceipt() {
       ] as string[];
       const [{ data: profs }, { data: orgRow }] = await Promise.all([
         peopleIds.length ? supabase.from("profiles").select("id, full_name").in("id", peopleIds) : Promise.resolve({ data: [] }),
-        req.organisation_id ? supabase.from("organisations").select("id, name").eq("id", req.organisation_id).maybeSingle() : Promise.resolve({ data: null }),
+        req.organisation_id ? supabase.from("organisations").select("id, name, logo_url").eq("id", req.organisation_id).maybeSingle() : Promise.resolve({ data: null }),
       ]);
       const nameMap: Record<string, string> = {};
       (profs ?? []).forEach((p: any) => { nameMap[p.id] = p.full_name ?? "—"; });
@@ -131,9 +132,16 @@ export default function MaterialRequestReceipt() {
       ) : (
         <div className="rounded-xl border border-border bg-card p-6 sm:p-8 print:rounded-none print:border-none print:p-0 print:shadow-none">
           <div className="flex items-start justify-between border-b border-border pb-4">
-            <div>
-              <h1 className="text-lg font-semibold">{org?.name ?? "Goods Issue Receipt"}</h1>
-              <p className="text-sm text-muted-foreground">Goods Issue Receipt</p>
+            <div className="flex items-center gap-3">
+              <CompanyBrandLogo
+                logoUrl={org?.logo_url}
+                companyName={org?.name}
+                className="h-12 w-12 rounded-lg border border-slate-200"
+              />
+              <div>
+                <h1 className="text-lg font-semibold">{org?.name ?? "Goods Issue Receipt"}</h1>
+                <p className="text-sm text-muted-foreground">Goods Issue Receipt</p>
+              </div>
             </div>
             <div className="text-right text-xs text-muted-foreground">
               <p className="font-medium text-foreground">{receiptRef}</p>

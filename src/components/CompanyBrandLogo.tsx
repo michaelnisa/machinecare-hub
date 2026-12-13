@@ -4,6 +4,59 @@ import { cn } from "@/lib/utils";
 export const LOGISTIXWARE_DEFAULT_LOGO =
   "https://hvihfqlzwblsytdvkanz.supabase.co/storage/v1/object/public/org-logos/df6b0c4b-e56b-4694-838a-0381eb480043/logo/logo.png";
 
+/**
+ * Resolves the effective company logo URL for all printed sheets, PDFs, and letterheads.
+ * Uses the organisation's uploaded logo_url first, and falls back to the official
+ * Logistixware brand logo for Logistixware or unnamed company printouts.
+ */
+export function resolveCompanyLogoUrl(
+  org?: { id?: string | null; name?: string | null; logo_url?: string | null } | null,
+  fallbackCompanyName?: string | null
+): string | null {
+  if (org?.logo_url && String(org.logo_url).trim()) {
+    return String(org.logo_url).trim();
+  }
+  const name = String(org?.name || fallbackCompanyName || "").toLowerCase();
+  const isLogistix =
+    !name ||
+    name.includes("logistix") ||
+    org?.id === "df6b0c4b-e56b-4694-838a-0381eb480043";
+  return isLogistix ? LOGISTIXWARE_DEFAULT_LOGO : null;
+}
+
+const logoDataUrlCache = new Map<string, string | null>();
+
+/**
+ * Fetches an external/storage logo URL as a base64 PNG/JPEG data URL (cached in memory)
+ * so native jsPDF vector exports can embed the company logo cleanly.
+ */
+export async function loadLogoAsDataUrl(url?: string | null): Promise<string | null> {
+  const clean = String(url || "").trim();
+  if (!clean) return null;
+  if (clean.startsWith("data:image/")) return clean;
+  if (logoDataUrlCache.has(clean)) return logoDataUrlCache.get(clean) ?? null;
+
+  try {
+    const resp = await fetch(clean, { mode: "cors" });
+    if (!resp.ok) {
+      logoDataUrlCache.set(clean, null);
+      return null;
+    }
+    const blob = await resp.blob();
+    const dataUrl = await new Promise<string | null>((resolve) => {
+      const reader = new FileReader();
+      reader.onloadend = () => resolve(typeof reader.result === "string" ? reader.result : null);
+      reader.onerror = () => resolve(null);
+      reader.readAsDataURL(blob);
+    });
+    logoDataUrlCache.set(clean, dataUrl);
+    return dataUrl;
+  } catch {
+    logoDataUrlCache.set(clean, null);
+    return null;
+  }
+}
+
 interface CompanyBrandLogoProps {
   logoUrl?: string | null;
   companyName?: string | null;
@@ -18,9 +71,7 @@ export function CompanyBrandLogo({
 }: CompanyBrandLogoProps) {
   const [imgError, setImgError] = React.useState(false);
 
-  // If company name indicates Logistixware or no logo specified, resolve the uploaded brand logo
-  const isLogistix = !companyName || companyName.toLowerCase().includes("logistix");
-  const effectiveLogo = logoUrl || (isLogistix ? LOGISTIXWARE_DEFAULT_LOGO : null);
+  const effectiveLogo = resolveCompanyLogoUrl({ logo_url: logoUrl, name: companyName }, companyName);
 
   if (effectiveLogo && !imgError) {
     return (
@@ -28,6 +79,7 @@ export function CompanyBrandLogo({
         <img
           src={effectiveLogo}
           alt={companyName || "Company Logo"}
+          crossOrigin="anonymous"
           onError={() => setImgError(true)}
           className="w-full h-full object-contain"
         />

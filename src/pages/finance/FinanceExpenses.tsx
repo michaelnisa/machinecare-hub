@@ -10,7 +10,9 @@ import { Textarea } from "@/components/ui/textarea";
 import {
   Select,
   SelectContent,
+  SelectGroup,
   SelectItem,
+  SelectLabel,
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
@@ -34,38 +36,112 @@ import {
   Fuel,
   Wrench,
   Truck,
+  Container,
   FileSpreadsheet,
+  FileDown,
   Printer,
-  ChevronRight,
-  Calendar,
+  Loader2,
 } from "lucide-react";
-import { createAccountantReceipt, type ReceiptType } from "@/services/accountantService";
+import { createAccountantReceipt } from "@/services/accountantService";
 import { getOrganisationFuelLedger } from "@/services/financeService";
 import { convertToTzs } from "@/services/crossBorderCorridors";
 import { getFuelPaymentModeMeta, parseFuelOrderMetaFromNotes } from "@/services/fuelRequisitionService";
+import { SearchableVehicleSelect } from "@/components/fleet/SearchableVehicleSelect";
+import {
+  SAFE_MACHINE_COLUMNS,
+  parseMachine,
+  type FleetVehicle,
+} from "@/lib/fleet-metadata";
+import {
+  ALL_EXPENSE_CATEGORIES,
+  EXPENSE_CATEGORY_GROUP_LABELS,
+  composeExpenseNotes,
+  parseExpenseNotes,
+  formatExpenseCategoryLabel,
+  getReceiptTypeForExpenseCategory,
+  getKpiBucketForExpenseCategory,
+  type ExpenseCategoryGroup,
+} from "@/lib/expenseCategories";
+import { resolveCompanyLogoUrl } from "@/components/CompanyBrandLogo";
+import {
+  exportStructuredLongListPdfWithLogo,
+  printStructuredLongListHtml,
+  type StructuredLongListPdfOptions,
+} from "@/lib/longListPdf";
 
 export default function FinanceExpenses() {
   const { organisation, user, profile } = useAuth();
   const [loading, setLoading] = useState(true);
   const [expenses, setExpenses] = useState<any[]>([]);
-  const [machines, setMachines] = useState<{ id: string; name: string; plate_number: string | null }[]>([]);
+  const [fleetVehicles, setFleetVehicles] = useState<FleetVehicle[]>([]);
   const [search, setSearch] = useState("");
   const [categoryFilter, setCategoryFilter] = useState("all");
   const [machineFilter, setMachineFilter] = useState("all");
   const [addModalOpen, setAddModalOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [exportingPdf, setExportingPdf] = useState(false);
 
   // New Expense form state
   const [formData, setFormData] = useState({
     title: "",
-    category: "maintenance_service",
+    category: "spare_part",
     payee_name: "",
     amount: "",
+    currency: "TZS",
     machine_id: "none",
+    trailer_id: "none",
     payment_method: "cash",
     payment_date: new Date().toISOString().slice(0, 10),
+    details: "",
     notes: "",
   });
+
+  // Separate Trucks/Vehicles and Trailers (including any linked trailer plates not stored as separate rows)
+  const truckVehicles = useMemo(
+    () => fleetVehicles.filter((v) => !v.is_trailer && v.category !== "Trailer"),
+    [fleetVehicles]
+  );
+
+  const trailerVehicles = useMemo(() => {
+    const standalone = fleetVehicles.filter((v) => v.is_trailer || v.category === "Trailer");
+    const seenPlates = new Set(
+      standalone
+        .map((t) => String(t.plate_number || t.name || "").trim().toLowerCase())
+        .filter(Boolean)
+    );
+    const extras: FleetVehicle[] = [];
+    for (const v of truckVehicles) {
+      const lp = String(v.linked_trailer_plate || v.trailer_plate || "").trim();
+      if (!lp) continue;
+      if (seenPlates.has(lp.toLowerCase())) continue;
+      seenPlates.add(lp.toLowerCase());
+      extras.push({
+        ...v,
+        id: `linked-trailer::${lp}`,
+        name: v.linked_trailer_name || `Trailer ${lp}`,
+        plate_number: lp,
+        vehicle_code: `TRL-${lp}`,
+        category: "Trailer",
+        is_trailer: true,
+        has_trailer: true,
+        trailer_plate: lp,
+      });
+    }
+    return [...standalone, ...extras];
+  }, [fleetVehicles, truckVehicles]);
+
+  const categoryGroups = useMemo(() => {
+    const order: ExpenseCategoryGroup[] = [
+      "direct_cost_of_sales",
+      "operating_activities",
+      "fleet_corridor",
+    ];
+    return order.map((grp) => ({
+      group: grp,
+      label: EXPENSE_CATEGORY_GROUP_LABELS[grp],
+      items: ALL_EXPENSE_CATEGORIES.filter((c) => c.group === grp),
+    }));
+  }, []);
 
   const loadData = async () => {
     if (!organisation?.id) return;
@@ -111,23 +187,26 @@ export default function FinanceExpenses() {
         .eq("organisation_id", organisation.id)
         .order("occurred_at", { ascending: false });
 
-      // 3. Load canonical fuel logs via organisation machines (fuel_logs scopes by machine_id, not organisation_id)
-      const fuelLedger = await getOrganisationFuelLedger(organisation.id);
+      // 3. Load canonical fuel logs + full fleet vehicles & trailers (read-only)
+      const [fuelLedger, machinesRes] = await Promise.all([
+        getOrganisationFuelLedger(organisation.id),
+        supabase
+          .from("machines")
+          .select(SAFE_MACHINE_COLUMNS)
+          .eq("organisation_id", organisation.id)
+          .order("name"),
+      ]);
       const fuelLogs = fuelLedger.logs || [];
 
-      setMachines(
-        (fuelLedger.machines || []).map((m) => ({
-          id: m.id,
-          name: m.name,
-          plate_number: m.plate_number ?? null,
-        }))
-      );
+      const rawMachines = machinesRes.data || fuelLedger.machines || [];
+      setFleetVehicles(rawMachines.map((m: any, idx: number) => parseMachine(m, idx)));
 
       // Unify into a single expense timeline
       const unified: any[] = [];
 
       (receipts || []).forEach((r: any) => {
         if (r.status === "cancelled") return;
+        const parsedNote = parseExpenseNotes(r.notes);
         unified.push({
           id: `rec-${r.id}`,
           rawId: r.id,
@@ -141,6 +220,8 @@ export default function FinanceExpenses() {
           date: r.payment_date || new Date().toISOString(),
           machineId: r.machine_id,
           machineName: r.machines?.plate_number || r.machines?.name || "General Fleet",
+          trailerLabel: parsedNote.trailerLabel,
+          details: parsedNote.details,
           source: "accountant_receipts",
           status: r.status || "paid",
         });
@@ -164,6 +245,8 @@ export default function FinanceExpenses() {
           date: t.occurred_at || new Date().toISOString(),
           machineId: t.machine_id,
           machineName: machObj?.plate_number || machObj?.name || "Trip Asset",
+          trailerLabel: null,
+          details: t.notes || "",
           source: "trip_expenses",
           status: "paid",
         });
@@ -191,6 +274,8 @@ export default function FinanceExpenses() {
           date: f.recorded_at || new Date().toISOString(),
           machineId: f.machine_id,
           machineName: f.machines?.plate_number || f.machines?.name || "Fleet Vehicle",
+          trailerLabel: null,
+          details: orderMeta.cleanNotes || "",
           source: "fuel_logs",
           status: f.supplier_bill_id ? "ap_billed" : "paid",
         });
@@ -239,21 +324,12 @@ export default function FinanceExpenses() {
 
     expenses.forEach((e) => {
       const amtTzs = convertToTzs(Number(e.amount || 0), e.currency);
-      const catLower = String(e.category || "").toLowerCase();
+      const bucket = getKpiBucketForExpenseCategory(e.category);
       total += amtTzs;
-      if (catLower === "fuel") fuelTotal += amtTzs;
-      else if (
-        catLower === "maintenance_service" ||
-        catLower === "spare_part" ||
-        catLower.includes("maintenance") ||
-        catLower.includes("spare")
-      ) {
-        maintenanceTotal += amtTzs;
-      } else if (catLower === "trip_expense") {
-        tripTotal += amtTzs;
-      } else {
-        otherTotal += amtTzs;
-      }
+      if (bucket === "fuel") fuelTotal += amtTzs;
+      else if (bucket === "maintenance") maintenanceTotal += amtTzs;
+      else if (bucket === "trip") tripTotal += amtTzs;
+      else otherTotal += amtTzs;
     });
 
     return { total, fuelTotal, maintenanceTotal, tripTotal, otherTotal };
@@ -264,24 +340,28 @@ export default function FinanceExpenses() {
     return expenses.filter((e) => {
       if (categoryFilter !== "all") {
         const catLower = String(e.category || "").toLowerCase();
-        if (categoryFilter === "fuel" && catLower !== "fuel") return false;
-        if (
-          categoryFilter === "maintenance" &&
-          catLower !== "maintenance_service" &&
-          catLower !== "spare_part" &&
-          !catLower.includes("maintenance") &&
-          !catLower.includes("spare")
-        )
-          return false;
-        if (categoryFilter === "trip" && e.category !== "trip_expense") return false;
-        if (categoryFilter === "facility" && e.category !== "depot_yard_rent") return false;
-        if (categoryFilter === "telematics" && e.category !== "telematics_subscription") return false;
-        if (categoryFilter === "insurance" && e.category !== "transit_insurance") return false;
-        if (categoryFilter === "statutory" && e.category !== "statutory_levies_wht") return false;
+        const catLabelLower = formatExpenseCategoryLabel(e.category).toLowerCase();
+        if (categoryFilter === "bucket_fuel") {
+          if (getKpiBucketForExpenseCategory(e.category) !== "fuel") return false;
+        } else if (categoryFilter === "bucket_maintenance") {
+          if (getKpiBucketForExpenseCategory(e.category) !== "maintenance") return false;
+        } else if (categoryFilter === "bucket_trip") {
+          if (getKpiBucketForExpenseCategory(e.category) !== "trip") return false;
+        } else {
+          const filterLower = categoryFilter.toLowerCase();
+          const filterLabelLower = formatExpenseCategoryLabel(categoryFilter).toLowerCase();
+          if (catLower !== filterLower && catLabelLower !== filterLabelLower) return false;
+        }
       }
 
-      if (machineFilter !== "all" && e.machineId !== machineFilter) {
-        return false;
+      if (machineFilter !== "all") {
+        const matchedTrailer = trailerVehicles.find((t) => t.id === machineFilter);
+        const trailerPlate = matchedTrailer?.plate_number?.toLowerCase();
+        const matchDirect = e.machineId === machineFilter;
+        const matchTaggedTrailer =
+          Boolean(trailerPlate) &&
+          String(e.trailerLabel || "").toLowerCase().includes(trailerPlate!);
+        if (!matchDirect && !matchTaggedTrailer) return false;
       }
 
       if (String(search || "").trim()) {
@@ -290,29 +370,65 @@ export default function FinanceExpenses() {
         const matchVoucher = String(e?.voucherNumber || "").toLowerCase().includes(q);
         const matchPayee = String(e?.payee || "").toLowerCase().includes(q);
         const matchMachine = String(e?.machineName || "").toLowerCase().includes(q);
-        if (!matchTitle && !matchVoucher && !matchPayee && !matchMachine) return false;
+        const matchTrailer = String(e?.trailerLabel || "").toLowerCase().includes(q);
+        const matchDetails = String(e?.details || "").toLowerCase().includes(q);
+        const matchCategory = formatExpenseCategoryLabel(e?.category).toLowerCase().includes(q);
+        if (
+          !matchTitle &&
+          !matchVoucher &&
+          !matchPayee &&
+          !matchMachine &&
+          !matchTrailer &&
+          !matchDetails &&
+          !matchCategory
+        ) {
+          return false;
+        }
       }
 
       return true;
     });
-  }, [expenses, categoryFilter, machineFilter, search]);
+  }, [expenses, categoryFilter, machineFilter, search, trailerVehicles]);
 
   const handleCreateExpense = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!organisation?.id) return;
-    if (!formData.title || !formData.amount || !formData.payee_name) {
-      toast.error("Please fill in title, payee, and amount.");
+    if (!formData.title.trim() || !formData.amount || !formData.payee_name.trim()) {
+      toast.error("Please fill in expense title, payee, and amount.");
       return;
     }
 
     setSubmitting(true);
     try {
-      let rType: ReceiptType = "other_service";
-      if (formData.category === "spare_part" || formData.category === "tyres") {
-        rType = "spare_part";
-      } else if (formData.category === "maintenance_service") {
-        rType = "maintenance_service";
-      }
+      const rType = getReceiptTypeForExpenseCategory(formData.category);
+      const selectedTrailer =
+        formData.trailer_id && formData.trailer_id !== "none"
+          ? trailerVehicles.find((t) => t.id === formData.trailer_id)
+          : undefined;
+      const trailerLabel = selectedTrailer
+        ? selectedTrailer.plate_number
+          ? `${selectedTrailer.plate_number}${selectedTrailer.name && selectedTrailer.name !== selectedTrailer.plate_number ? ` (${selectedTrailer.name})` : ""}`
+          : selectedTrailer.name
+        : null;
+
+      // If only a standalone trailer machine was selected (no truck), link machine_id to that trailer;
+      // otherwise link machine_id to the chosen vehicle and preserve trailer safely in notes.
+      const resolvedMachineId =
+        formData.machine_id && formData.machine_id !== "none"
+          ? formData.machine_id
+          : selectedTrailer && !selectedTrailer.id.startsWith("linked-trailer::")
+          ? selectedTrailer.id
+          : null;
+
+      const composedNotes = composeExpenseNotes({
+        trailerLabel,
+        details: formData.details,
+        extraNotes: formData.notes,
+      });
+
+      const lineDescription = formData.details.trim()
+        ? `${formData.title.trim()} — ${formData.details.trim()}`
+        : formData.title.trim();
 
       const res = await createAccountantReceipt({
         organisation_id: organisation.id,
@@ -320,16 +436,16 @@ export default function FinanceExpenses() {
         title: formData.title.trim(),
         category: formData.category,
         payee_name: formData.payee_name.trim(),
-        machine_id: formData.machine_id !== "none" ? formData.machine_id : null,
+        machine_id: resolvedMachineId,
         amount: Number(formData.amount),
-        currency: "TZS",
+        currency: formData.currency || "TZS",
         payment_method: formData.payment_method as any,
         payment_date: formData.payment_date,
         paid_by_name: profile?.full_name || user?.email || "Finance Officer",
-        notes: formData.notes.trim() || undefined,
+        notes: composedNotes,
         items: [
           {
-            description: formData.title.trim(),
+            description: lineDescription,
             quantity: 1,
             unit_price: Number(formData.amount),
             total: Number(formData.amount),
@@ -345,12 +461,15 @@ export default function FinanceExpenses() {
       setAddModalOpen(false);
       setFormData({
         title: "",
-        category: "maintenance_service",
+        category: "spare_part",
         payee_name: "",
         amount: "",
+        currency: "TZS",
         machine_id: "none",
+        trailer_id: "none",
         payment_method: "cash",
         payment_date: new Date().toISOString().slice(0, 10),
+        details: "",
         notes: "",
       });
       loadData();
@@ -361,21 +480,121 @@ export default function FinanceExpenses() {
     }
   };
 
+  const buildExpensesPdfSpec = (): StructuredLongListPdfOptions => {
+    const todaySlug = new Date().toISOString().slice(0, 10);
+    const totalFilteredTzs = filteredExpenses.reduce(
+      (s, e) => s + convertToTzs(Number(e.amount || 0), e.currency),
+      0
+    );
+    return {
+      fileName: `Fleet_Expenses_Ledger_${todaySlug}.pdf`,
+      orientation: "landscape",
+      organisationName: organisation?.name || "LOGISTIXWARE LOGISTICS",
+      logoUrl: resolveCompanyLogoUrl(organisation),
+      title: "FLEET & OPERATIONAL EXPENSES LEDGER",
+      subtitle: `Consolidated disbursement register covering ${filteredExpenses.length} expense record(s).`,
+      metaLines: [
+        { label: "Export Date", value: todaySlug },
+        { label: "Records", value: String(filteredExpenses.length) },
+        { label: "Category", value: categoryFilter === "all" ? "All Categories" : formatExpenseCategoryLabel(categoryFilter) },
+      ],
+      kpis: [
+        { label: "Total Expenses", value: formatMoney(totalFilteredTzs), sublabel: `${filteredExpenses.length} entries`, tone: "rose" },
+        { label: "Fuel Spend", value: formatMoney(metrics.fuelTotal), sublabel: "All fuel logs & purchases", tone: "amber" },
+        { label: "Repairs & Parts", value: formatMoney(metrics.maintenanceTotal), sublabel: "Spare parts, oil & maintenance", tone: "blue" },
+        { label: "Trip & Transit", value: formatMoney(metrics.tripTotal), sublabel: "Transit, parking & posho", tone: "emerald" },
+      ],
+      columns: [
+        { key: "idx", label: "#", weight: 0.45, align: "center" },
+        { key: "date", label: "Date", weight: 0.9 },
+        { key: "voucher", label: "Voucher #", weight: 1.15 },
+        { key: "description", label: "Expense & Details", weight: 2.6, bold: true },
+        { key: "category", label: "Category", weight: 1.35 },
+        { key: "asset", label: "Vehicle / Trailer", weight: 1.35 },
+        { key: "payee", label: "Payee / Station", weight: 1.25 },
+        { key: "method", label: "Method", weight: 0.85 },
+        { key: "amount", label: "Amount", weight: 1.15, align: "right", bold: true },
+      ],
+      rows: filteredExpenses.map((e, idx) => ({
+        cells: {
+          idx: idx + 1,
+          date: formatDate(e.date),
+          voucher: e.voucherNumber,
+          description: e.details ? `${e.title} — ${e.details}` : e.title,
+          category: formatExpenseCategoryLabel(e.category),
+          asset: e.trailerLabel ? `${e.machineName} | Trl: ${e.trailerLabel}` : e.machineName,
+          payee: e.payee,
+          method: String(e.paymentMethod || "cash").replace(/_/g, " ").toUpperCase(),
+          amount: formatMoney(e.amount, e.currency),
+        },
+      })),
+      totalsRow: {
+        description: `GRAND TOTAL (${filteredExpenses.length} expenses)`,
+        amount: formatMoney(totalFilteredTzs),
+      },
+      signatures: [
+        "Prepared By (Accountant)",
+        "Reviewed By (Finance Manager)",
+        "Approved By (Management / MD)",
+      ],
+      footerNote: `${organisation?.name || "LOGISTIXWARE"} · Fleet & Operational Expenses Ledger`,
+    };
+  };
+
+  const handlePrintLedger = () => {
+    if (!filteredExpenses.length) {
+      toast.info("No expense records to print.");
+      return;
+    }
+    printStructuredLongListHtml(buildExpensesPdfSpec());
+  };
+
+  const handleDownloadPdf = async () => {
+    if (!filteredExpenses.length) {
+      toast.info("No expense records to download as PDF.");
+      return;
+    }
+    setExportingPdf(true);
+    try {
+      const { fileName, pageCount } = await exportStructuredLongListPdfWithLogo(buildExpensesPdfSpec());
+      toast.success(`Downloaded ${fileName} (${pageCount} page${pageCount === 1 ? "" : "s"})`);
+    } catch {
+      toast.error("Could not generate PDF. Please use Print.");
+    } finally {
+      setExportingPdf(false);
+    }
+  };
+
   const handleExportCSV = () => {
     if (!filteredExpenses.length) {
       toast.info("No expense records to export.");
       return;
     }
 
-    const headers = ["Date", "Voucher #", "Title", "Category", "Vehicle", "Payee", "Method", "Amount (TZS)"];
+    const headers = [
+      "Date",
+      "Voucher #",
+      "Title",
+      "Details",
+      "Category",
+      "Vehicle",
+      "Trailer",
+      "Payee",
+      "Method",
+      "Currency",
+      "Amount",
+    ];
     const rows = filteredExpenses.map((e) => [
       e.date?.slice(0, 10),
-      `"${e.voucherNumber}"`,
-      `"${e.title.replace(/"/g, '""')}"`,
-      `"${e.category}"`,
-      `"${e.machineName.replace(/"/g, '""')}"`,
-      `"${e.payee.replace(/"/g, '""')}"`,
+      `"${String(e.voucherNumber || "").replace(/"/g, '""')}"`,
+      `"${String(e.title || "").replace(/"/g, '""')}"`,
+      `"${String(e.details || "").replace(/"/g, '""')}"`,
+      `"${formatExpenseCategoryLabel(e.category).replace(/"/g, '""')}"`,
+      `"${String(e.machineName || "").replace(/"/g, '""')}"`,
+      `"${String(e.trailerLabel || "").replace(/"/g, '""')}"`,
+      `"${String(e.payee || "").replace(/"/g, '""')}"`,
       e.paymentMethod,
+      e.currency || "TZS",
       e.amount,
     ]);
 
@@ -399,6 +618,20 @@ export default function FinanceExpenses() {
         subtitle="Consolidated ledger of vehicle maintenance, fuel purchases, driver per diems, and operational disbursements."
         actions={
           <>
+            <Button variant="outline" size="sm" onClick={handlePrintLedger} className="gap-1.5">
+              <Printer className="h-4 w-4" />
+              Print Ledger
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={handleDownloadPdf}
+              disabled={exportingPdf}
+              className="gap-1.5"
+            >
+              {exportingPdf ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileDown className="h-4 w-4" />}
+              {exportingPdf ? "Exporting..." : "Download PDF"}
+            </Button>
             <Button variant="outline" size="sm" onClick={handleExportCSV} className="gap-1.5">
               <FileSpreadsheet className="h-4 w-4" />
               Export CSV
@@ -480,36 +713,46 @@ export default function FinanceExpenses() {
           </div>
 
           <Select value={categoryFilter} onValueChange={setCategoryFilter}>
-            <SelectTrigger className="w-[180px]">
-              <Filter className="h-4 w-4 mr-2 text-muted-foreground" />
+            <SelectTrigger className="w-[220px]">
+              <Filter className="h-4 w-4 mr-2 text-muted-foreground shrink-0" />
               <SelectValue placeholder="Category" />
             </SelectTrigger>
-            <SelectContent>
+            <SelectContent className="max-h-80">
               <SelectItem value="all">All Categories</SelectItem>
-              <SelectItem value="fuel">Fuel & Lubricants</SelectItem>
-              <SelectItem value="maintenance">Repairs & Parts</SelectItem>
-              <SelectItem value="trip">Trip & Driver Exps</SelectItem>
-              <SelectItem value="facility">Depot & Yard Rent</SelectItem>
-              <SelectItem value="telematics">GPS Telematics Subscriptions</SelectItem>
-              <SelectItem value="insurance">Transit Insurance & Permits</SelectItem>
-              <SelectItem value="statutory">Statutory Levies & WHT</SelectItem>
-            </SelectContent>
-          </Select>
-
-          <Select value={machineFilter} onValueChange={setMachineFilter}>
-            <SelectTrigger className="w-[180px]">
-              <Truck className="h-4 w-4 mr-2 text-muted-foreground" />
-              <SelectValue placeholder="Filter Vehicle" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">All Vehicles</SelectItem>
-              {machines.map((m) => (
-                <SelectItem key={m.id} value={m.id}>
-                  {m.plate_number || m.name}
-                </SelectItem>
+              <SelectGroup>
+                <SelectLabel className="text-[10px] uppercase tracking-wider text-muted-foreground">
+                  Quick Groups
+                </SelectLabel>
+                <SelectItem value="bucket_fuel">All Fuel Spend</SelectItem>
+                <SelectItem value="bucket_maintenance">All Repairs, Parts &amp; Lubricants</SelectItem>
+                <SelectItem value="bucket_trip">All Trip, Transit &amp; Parking</SelectItem>
+              </SelectGroup>
+              {categoryGroups.map((grp) => (
+                <SelectGroup key={grp.group}>
+                  <SelectLabel className="text-[10px] uppercase tracking-wider text-muted-foreground">
+                    {grp.label}
+                  </SelectLabel>
+                  {grp.items.map((cat) => (
+                    <SelectItem key={cat.key} value={cat.key}>
+                      {cat.label}
+                    </SelectItem>
+                  ))}
+                </SelectGroup>
               ))}
             </SelectContent>
           </Select>
+
+          <div className="w-[240px]">
+            <SearchableVehicleSelect
+              vehicles={fleetVehicles}
+              value={machineFilter === "all" ? "" : machineFilter}
+              onChange={(val) => setMachineFilter(val || "all")}
+              allowGeneralOption
+              generalOptionValue="all"
+              generalOptionLabel="All Vehicles & Trailers"
+              placeholder="Filter vehicle or trailer..."
+            />
+          </div>
         </div>
 
         <div className="text-xs font-medium text-muted-foreground">
@@ -542,12 +785,12 @@ export default function FinanceExpenses() {
                 <tr>
                   <th className="py-3 px-4 font-semibold">Date</th>
                   <th className="py-3 px-4 font-semibold">Voucher / ID</th>
-                  <th className="py-3 px-4 font-semibold">Description</th>
-                  <th className="py-3 px-4 font-semibold">Vehicle</th>
+                  <th className="py-3 px-4 font-semibold">Description &amp; Details</th>
+                  <th className="py-3 px-4 font-semibold">Vehicle / Trailer</th>
                   <th className="py-3 px-4 font-semibold">Payee / Station</th>
                   <th className="py-3 px-4 font-semibold">Method</th>
                   <th className="py-3 px-4 font-semibold text-right">Amount</th>
-                  <th className="py-3 px-4 font-semibold text-center">Status</th>
+                  <th className="py-3 px-4 font-semibold text-center">Status / Voucher</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-border">
@@ -557,19 +800,38 @@ export default function FinanceExpenses() {
                       {formatDate(exp.date)}
                     </td>
                     <td className="py-3.5 px-4 font-mono text-xs font-semibold text-primary whitespace-nowrap">
-                      {exp.voucherNumber}
+                      {exp.source === "accountant_receipts" ? (
+                        <Link to={`/accounting/receipts/${exp.rawId}/print`} className="hover:underline">
+                          {exp.voucherNumber}
+                        </Link>
+                      ) : (
+                        exp.voucherNumber
+                      )}
                     </td>
-                    <td className="py-3.5 px-4">
+                    <td className="py-3.5 px-4 max-w-[320px]">
                       <div className="font-medium text-foreground">{exp.title}</div>
-                      <div className="text-xs capitalize text-muted-foreground">
-                        {String(exp?.category || "general").replace(/_/g, " ")}
+                      <div className="text-[11px] font-medium text-primary/80">
+                        {formatExpenseCategoryLabel(exp.category)}
                       </div>
+                      {exp.details && (
+                        <div className="text-xs text-muted-foreground mt-0.5 line-clamp-2 whitespace-pre-line" title={exp.details}>
+                          {exp.details}
+                        </div>
+                      )}
                     </td>
                     <td className="py-3.5 px-4 text-xs font-medium whitespace-nowrap">
-                      <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-muted text-foreground border border-border">
-                        <Truck className="h-3 w-3 text-muted-foreground" />
-                        {exp.machineName}
-                      </span>
+                      <div className="flex flex-col gap-1 items-start">
+                        <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-muted text-foreground border border-border">
+                          <Truck className="h-3 w-3 text-muted-foreground" />
+                          {exp.machineName}
+                        </span>
+                        {exp.trailerLabel && (
+                          <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-primary/10 text-primary border border-primary/20 text-[11px]">
+                            <Container className="h-3 w-3" />
+                            Trailer: {exp.trailerLabel}
+                          </span>
+                        )}
+                      </div>
                     </td>
                     <td className="py-3.5 px-4 text-xs text-muted-foreground whitespace-nowrap">
                       {exp.payee}
@@ -586,9 +848,18 @@ export default function FinanceExpenses() {
                       )}
                     </td>
                     <td className="py-3.5 px-4 text-center whitespace-nowrap">
-                      <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/10 text-emerald-600 border border-emerald-500/20">
-                        {exp.status.toUpperCase()}
-                      </span>
+                      <div className="flex items-center justify-center gap-1.5">
+                        <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/10 text-emerald-600 border border-emerald-500/20">
+                          {exp.status.toUpperCase()}
+                        </span>
+                        {exp.source === "accountant_receipts" && (
+                          <Button asChild variant="outline" size="sm" className="h-6 px-2 text-[10px] gap-1" title="Print official disbursement voucher">
+                            <Link to={`/accounting/receipts/${exp.rawId}/print`}>
+                              <Printer className="h-3 w-3" /> Print
+                            </Link>
+                          </Button>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -600,30 +871,30 @@ export default function FinanceExpenses() {
 
       {/* Record Expense Dialog */}
       <Dialog open={addModalOpen} onOpenChange={setAddModalOpen}>
-        <DialogContent className="sm:max-w-lg">
+        <DialogContent className="sm:max-w-2xl max-h-[92vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
               <Receipt className="h-5 w-5 text-primary" />
-              Record Fleet Expense
+              Record Fleet &amp; Operational Expense
             </DialogTitle>
             <DialogDescription>
-              Create an official disbursement voucher for workshop repairs, spare parts, driver allowances, or facility costs.
+              Create an official disbursement voucher for vehicles, trailers, workshop repairs, operating expenses, or statutory payments.
             </DialogDescription>
           </DialogHeader>
 
           <form onSubmit={handleCreateExpense} className="space-y-4 py-2">
-            <div>
-              <Label htmlFor="title" className="text-xs font-medium">Expense Title / Description *</Label>
-              <Input
-                id="title"
-                required
-                placeholder="e.g. Brake Pads Replacement, Engine Oil Refill, Road Toll"
-                value={formData.title}
-                onChange={(e) => setFormData({ ...formData, title: e.target.value })}
-              />
-            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <Label htmlFor="title" className="text-xs font-medium">Expense Title / Summary *</Label>
+                <Input
+                  id="title"
+                  required
+                  placeholder="e.g. Brake Pads Replacement, Office Rent, NSSF Remittance"
+                  value={formData.title}
+                  onChange={(e) => setFormData({ ...formData, title: e.target.value })}
+                />
+              </div>
 
-            <div className="grid grid-cols-2 gap-3">
               <div>
                 <Label htmlFor="category" className="text-xs font-medium">Expense Category *</Label>
                 <Select
@@ -631,57 +902,123 @@ export default function FinanceExpenses() {
                   onValueChange={(val) => setFormData({ ...formData, category: val })}
                 >
                   <SelectTrigger id="category">
-                    <SelectValue />
+                    <SelectValue placeholder="Choose expense category..." />
                   </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="maintenance_service">Maintenance & Servicing</SelectItem>
-                    <SelectItem value="spare_part">Spare Parts & Hardware</SelectItem>
-                    <SelectItem value="fuel">Fuel & Lubricants</SelectItem>
-                    <SelectItem value="tyres">Tyres & Wheel Service</SelectItem>
-                    <SelectItem value="trip_expense">Trip / Driver Allowance</SelectItem>
-                    <SelectItem value="depot_yard_rent">Depot, Workshop & Yard Rent</SelectItem>
-                    <SelectItem value="telematics_subscription">GPS Telematics & Airtime Subscriptions</SelectItem>
-                    <SelectItem value="transit_insurance">Transit Insurance & Regulatory Compliance</SelectItem>
-                    <SelectItem value="statutory_levies_wht">Statutory Levies & Withholding Tax (WHT)</SelectItem>
-                    <SelectItem value="other_service">Facility & General Admin</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-
-              <div>
-                <Label htmlFor="machine_id" className="text-xs font-medium">Assign Vehicle</Label>
-                <Select
-                  value={formData.machine_id}
-                  onValueChange={(val) => setFormData({ ...formData, machine_id: val })}
-                >
-                  <SelectTrigger id="machine_id">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="none">General Fleet / Facility</SelectItem>
-                    {machines.map((m) => (
-                      <SelectItem key={m.id} value={m.id}>
-                        {m.plate_number || m.name}
-                      </SelectItem>
+                  <SelectContent className="max-h-80">
+                    {categoryGroups.map((grp) => (
+                      <SelectGroup key={grp.group}>
+                        <SelectLabel className="text-[10px] uppercase tracking-wider text-muted-foreground">
+                          {grp.label}
+                        </SelectLabel>
+                        {grp.items.map((cat) => (
+                          <SelectItem key={cat.key} value={cat.key}>
+                            {cat.label}
+                          </SelectItem>
+                        ))}
+                      </SelectGroup>
                     ))}
                   </SelectContent>
                 </Select>
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <Label htmlFor="amount" className="text-xs font-medium">Amount (TZS) *</Label>
-                <Input
-                  id="amount"
-                  type="number"
-                  required
-                  min="1"
-                  step="any"
-                  placeholder="e.g. 250000"
-                  value={formData.amount}
-                  onChange={(e) => setFormData({ ...formData, amount: e.target.value })}
+            {/* Searchable Vehicle & Searchable Trailer Pickers */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 rounded-xl bg-muted/30 border border-border">
+              <div className="space-y-1.5">
+                <Label className="text-xs font-semibold flex items-center gap-1.5">
+                  <Truck className="h-3.5 w-3.5 text-primary" />
+                  Assign Vehicle (Searchable)
+                </Label>
+                <SearchableVehicleSelect
+                  vehicles={truckVehicles}
+                  value={formData.machine_id}
+                  onChange={(val) => {
+                    const nextId = val || "none";
+                    const picked = truckVehicles.find((v) => v.id === nextId);
+                    let suggestedTrailer = formData.trailer_id;
+                    if (picked && formData.trailer_id === "none") {
+                      if (picked.linked_trailer_id && trailerVehicles.some((t) => t.id === picked.linked_trailer_id)) {
+                        suggestedTrailer = picked.linked_trailer_id;
+                      } else if (picked.linked_trailer_plate) {
+                        const matched = trailerVehicles.find(
+                          (t) =>
+                            String(t.plate_number || "").toLowerCase() ===
+                            String(picked.linked_trailer_plate || "").toLowerCase()
+                        );
+                        if (matched) suggestedTrailer = matched.id;
+                      }
+                    }
+                    setFormData({ ...formData, machine_id: nextId, trailer_id: suggestedTrailer });
+                  }}
+                  mode="vehicle"
+                  allowGeneralOption
+                  generalOptionValue="none"
+                  generalOptionLabel="General Fleet / Company Expense (No Vehicle)"
+                  placeholder="Search vehicle plate, name, model..."
                 />
+              </div>
+
+              <div className="space-y-1.5">
+                <Label className="text-xs font-semibold flex items-center gap-1.5">
+                  <Container className="h-3.5 w-3.5 text-primary" />
+                  Assign Trailer (Searchable — Optional)
+                </Label>
+                <SearchableVehicleSelect
+                  vehicles={trailerVehicles}
+                  value={formData.trailer_id}
+                  onChange={(val) => setFormData({ ...formData, trailer_id: val || "none" })}
+                  mode="trailer"
+                  allowGeneralOption
+                  generalOptionValue="none"
+                  generalOptionLabel="No Trailer Assigned"
+                  placeholder="Search trailer plate, name, code..."
+                />
+              </div>
+            </div>
+
+            {/* Detailed Expense Description */}
+            <div className="space-y-1.5">
+              <Label htmlFor="details" className="text-xs font-semibold">
+                Detailed Description — What Is This Expense For?
+              </Label>
+              <Textarea
+                id="details"
+                rows={4}
+                placeholder="Write in full detail what this expense is for (e.g., exact parts/items purchased, work done on truck or trailer, trip/route, invoice or receipt reference, and justification)..."
+                value={formData.details}
+                onChange={(e) => setFormData({ ...formData, details: e.target.value })}
+                className="text-sm leading-relaxed"
+              />
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <Label htmlFor="amount" className="text-xs font-medium">Amount *</Label>
+                <div className="flex gap-1.5">
+                  <Select
+                    value={formData.currency}
+                    onValueChange={(val) => setFormData({ ...formData, currency: val })}
+                  >
+                    <SelectTrigger className="w-[84px] font-bold">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="TZS">TZS</SelectItem>
+                      <SelectItem value="USD">USD</SelectItem>
+                    </SelectContent>
+                  </Select>
+                  <Input
+                    id="amount"
+                    type="number"
+                    required
+                    min="1"
+                    step="any"
+                    placeholder="e.g. 250000"
+                    value={formData.amount}
+                    onChange={(e) => setFormData({ ...formData, amount: e.target.value })}
+                    className="flex-1 font-mono"
+                  />
+                </div>
               </div>
 
               <div>
@@ -689,14 +1026,14 @@ export default function FinanceExpenses() {
                 <Input
                   id="payee_name"
                   required
-                  placeholder="e.g. TotalEnergies, Dar Spare Parts Ltd"
+                  placeholder="e.g. TotalEnergies, Dar Spare Parts Ltd, TANESCO"
                   value={formData.payee_name}
                   onChange={(e) => setFormData({ ...formData, payee_name: e.target.value })}
                 />
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div>
                 <Label htmlFor="payment_method" className="text-xs font-medium">Payment Method</Label>
                 <Select
@@ -725,17 +1062,16 @@ export default function FinanceExpenses() {
                   onChange={(e) => setFormData({ ...formData, payment_date: e.target.value })}
                 />
               </div>
-            </div>
 
-            <div>
-              <Label htmlFor="notes" className="text-xs font-medium">Notes / Invoice Ref (Optional)</Label>
-              <Textarea
-                id="notes"
-                rows={2}
-                placeholder="Include invoice number, receipt notes, or authorization details..."
-                value={formData.notes}
-                onChange={(e) => setFormData({ ...formData, notes: e.target.value })}
-              />
+              <div>
+                <Label htmlFor="notes" className="text-xs font-medium">Invoice / Receipt Ref (Optional)</Label>
+                <Input
+                  id="notes"
+                  placeholder="e.g. INV-2026-014 / EFD #"
+                  value={formData.notes}
+                  onChange={(e) => setFormData({ ...formData, notes: e.target.value })}
+                />
+              </div>
             </div>
 
             <DialogFooter className="gap-2 sm:gap-0 pt-2">

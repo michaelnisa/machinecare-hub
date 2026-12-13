@@ -5,6 +5,7 @@ import { useAuth } from "@/contexts/AuthContext";
 import { Button } from "@/components/ui/button";
 import { PageLoader } from "@/components/PageLoader";
 import { Printer, ArrowLeft } from "lucide-react";
+import { CompanyBrandLogo } from "@/components/CompanyBrandLogo";
 
 const RESPONSE_LABEL: Record<string, string> = {
   pass_fail: "Pass / Fail",
@@ -67,13 +68,11 @@ export default function ChecklistTemplatePrint() {
             </div>
           </div>
           <div className="text-right">
-            {organisation?.logo_url && (
-              <img
-                src={organisation.logo_url}
-                alt={organisation.name || "Company Logo"}
-                className="mb-1.5 ml-auto h-12 w-auto max-w-[160px] object-contain"
-              />
-            )}
+            <CompanyBrandLogo
+              logoUrl={organisation?.logo_url}
+              companyName={organisation?.name}
+              className="mb-1.5 ml-auto h-12 w-12 rounded-lg border border-slate-200"
+            />
             <div className="text-lg font-semibold">{organisation?.name ?? "—"}</div>
           </div>
         </div>

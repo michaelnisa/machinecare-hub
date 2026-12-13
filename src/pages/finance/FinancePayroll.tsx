@@ -51,6 +51,7 @@ import {
 import { FinanceNavHeader } from "./FinanceNavHeader";
 import { cn } from "@/lib/utils";
 import { printDomElementCleanly } from "@/lib/longListPdf";
+import { CompanyBrandLogo } from "@/components/CompanyBrandLogo";
 
 export interface StaffWorker {
   id: string;
@@ -2499,11 +2500,18 @@ export function FinancePayroll() {
           {activePayslip && (
             <div className="border border-border rounded-xl p-5 space-y-4 bg-card" ref={payslipPrintRef}>
               <div className="flex justify-between items-start border-b border-border pb-3">
-                <div>
-                  <h3 className="font-extrabold text-base tracking-wide text-foreground uppercase">
-                    {organisation?.name || "Company Payroll"}
-                  </h3>
-                  <p className="text-xs text-muted-foreground">Confidential Employee Salary Voucher</p>
+                <div className="flex items-center gap-3">
+                  <CompanyBrandLogo
+                    logoUrl={organisation?.logo_url}
+                    companyName={organisation?.name || "Company Payroll"}
+                    className="h-12 w-12 rounded-lg border border-slate-200"
+                  />
+                  <div>
+                    <h3 className="font-extrabold text-base tracking-wide text-foreground uppercase">
+                      {organisation?.name || "Company Payroll"}
+                    </h3>
+                    <p className="text-xs text-muted-foreground">Confidential Employee Salary Voucher</p>
+                  </div>
                 </div>
                 <div className="text-right text-xs">
                   <Badge variant="outline" className="font-bold">
@@ -2867,6 +2875,25 @@ export function FinancePayroll() {
           </DialogHeader>
 
           <div ref={statutoryPrintRef} className="space-y-4 py-2 text-xs">
+            {/* Official Company Letterhead */}
+            <div className="flex items-center justify-between border-b border-border pb-3">
+              <div className="flex items-center gap-3">
+                <CompanyBrandLogo
+                  logoUrl={organisation?.logo_url}
+                  companyName={organisation?.name || "Company Payroll"}
+                  className="h-12 w-12 rounded-lg border border-slate-200"
+                />
+                <div>
+                  <div className="font-extrabold text-sm uppercase tracking-wide text-foreground">
+                    {organisation?.name || "Company Payroll"}
+                  </div>
+                  <div className="text-[11px] text-muted-foreground">
+                    Monthly Statutory Remittance Schedule · {MONTH_NAMES[selectedMonth - 1]} {selectedYear}
+                  </div>
+                </div>
+              </div>
+            </div>
+
             {/* Total Company Payroll Cost */}
             <div className="rounded-lg bg-purple-50 dark:bg-purple-950/40 border border-purple-200 dark:border-purple-900/50 p-3 space-y-1">
               <div className="flex justify-between items-center text-purple-900 dark:text-purple-200 font-extrabold text-sm">

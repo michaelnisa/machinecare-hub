@@ -1,4 +1,5 @@
 import { WaybillDocumentView, RealisticBarcode } from "@/components/fleet/WaybillDocumentView";
+import { resolveCompanyLogoUrl } from "@/components/CompanyBrandLogo";
 import { useEffect, useRef, useState, useMemo } from "react";
 import { useParams, Link } from "react-router-dom";
 import { supabase } from "@/integrations/supabase/client";
@@ -280,7 +281,9 @@ export default function TripReceiptPrint() {
   const companyPhone = companyContact.phone;
   const companyAddress = companyContact.address;
   const companyEmail = companyContact.email;
-  const companyLogo = trip?.custom_logo_url || org?.logo_url || authOrg?.logo_url;
+  const companyLogo =
+    trip?.custom_logo_url ||
+    resolveCompanyLogoUrl(org || authOrg, companyName);
   const orgTin = (org as any)?.tin_number || (authOrg as any)?.tin_number;
   const orgVrn = (org as any)?.vrn_number || (authOrg as any)?.vrn_number;
   const companyTin = [orgTin ? `TIN: ${orgTin}` : "", orgVrn ? `VRN: ${orgVrn}` : ""].filter(Boolean).join(" / ");

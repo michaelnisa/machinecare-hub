@@ -29,6 +29,7 @@ import { toast } from "sonner";
 import { RealisticBarcode } from "@/components/fleet/WaybillDocumentView";
 import { formatDate } from "@/lib/format";
 import { isLogistixwareAccount, resolveCompanyContactDetails } from "@/services/customerService";
+import { CompanyBrandLogo } from "@/components/CompanyBrandLogo";
 import type { CustomerOrderRequest } from "@/services/customerOrderRequestService";
 
 interface CustomerOrderPdfDialogProps {
@@ -195,18 +196,11 @@ export function CustomerOrderPdfDialog({
             {/* Company Letterhead */}
             <div className="flex items-start justify-between border-b-2 border-slate-900 pb-4">
               <div className="flex items-center gap-3.5">
-                {organisation?.logo_url ? (
-                  <img
-                    src={organisation.logo_url}
-                    alt={companyName}
-                    className="h-14 w-14 object-contain rounded border border-slate-200 p-1 bg-white"
-                    crossOrigin="anonymous"
-                  />
-                ) : (
-                  <div className="h-14 w-14 rounded-lg bg-slate-900 text-white flex items-center justify-center font-black text-xl tracking-tight">
-                    {companyName.slice(0, 2).toUpperCase()}
-                  </div>
-                )}
+                <CompanyBrandLogo
+                  logoUrl={organisation?.logo_url}
+                  companyName={companyName}
+                  className="h-14 w-14 rounded-lg border border-slate-200"
+                />
                 <div>
                   <h1 className="text-xl font-black tracking-tight uppercase text-slate-900">
                     {companyName}

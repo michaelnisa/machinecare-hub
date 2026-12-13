@@ -2,7 +2,8 @@ import React, { useState, useEffect, useMemo } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useAuth } from "@/contexts/AuthContext";
 import { useUserRole } from "@/hooks/useUserRole";
-import { isLogistixwareAccount, purgeLogistixwareMockData } from "@/services/customerService";
+import { isLogistixwareAccount, purgeLogistixwareMockData, resolveCompanyContactDetails } from "@/services/customerService";
+import { CompanyBrandLogo } from "@/components/CompanyBrandLogo";
 import {
   syncHrDataFromCloud,
   getHrEmployees,
@@ -264,39 +265,39 @@ export default function HrDashboard() {
     employee_id: "",
     employee_name: "",
     job_title: "",
-    department: "Workshop & Engineering",
-    probation_start_date: new Date(Date.now() - 90 * 86400000).toISOString().slice(0, 10),
-    probation_end_date: new Date().toISOString().slice(0, 10),
+    department: "",
+    probation_start_date: "",
+    probation_end_date: "",
     key_achievements: "",
     challenges_encountered: "",
     job_knowledge_rating: "Satisfactory" as "Excellent" | "Satisfactory" | "Needs Improvement",
     quality_of_work_rating: "Satisfactory" as "Excellent" | "Satisfactory" | "Needs Improvement",
-    attendance_rating: "Excellent" as "Excellent" | "Satisfactory" | "Needs Improvement",
-    teamwork_rating: "Excellent" as "Excellent" | "Satisfactory" | "Needs Improvement",
+    attendance_rating: "Satisfactory" as "Excellent" | "Satisfactory" | "Needs Improvement",
+    teamwork_rating: "Satisfactory" as "Excellent" | "Satisfactory" | "Needs Improvement",
     recommendation: "Confirm Appointment (Permanent)" as "Confirm Appointment (Permanent)" | "Extend Probation Period" | "Terminate Contract",
     extension_duration_months: 3,
     supervisor_comments: "",
-    supervisor_name: profile?.full_name || "Department Head",
-    operations_manager_name: "Operations Manager",
+    supervisor_name: "",
+    operations_manager_name: "",
     operations_manager_comments: "",
-    hr_compliance_comments: "Evaluated in accordance with Tanzania Employment and Labour Relations Act (ELRA) 2004.",
-    hr_officer_name: profile?.full_name || "HR Officer",
+    hr_compliance_comments: "",
+    hr_officer_name: "",
     ceo_decision: "Pending" as "Pending" | "Approved" | "Disapproved",
     ceo_comments: "",
-    ceo_name: "Managing Director",
+    ceo_name: "",
   });
 
   const [loanForm, setLoanForm] = useState({
     employee_id: "",
     employee_name: "",
-    department: "Fleet Operations",
-    designation: "Heavy Commercial Driver",
-    basic_salary_tzs: 850000,
-    loan_amount_tzs: 500000,
+    department: "",
+    designation: "",
+    basic_salary_tzs: 0,
+    loan_amount_tzs: 0,
     purpose_of_loan: "",
     repayment_period_months: 3,
-    monthly_deduction_tzs: 166667,
-    payment_disbursement_channel: "mpesa" as "bank" | "mpesa" | "airtel_money" | "cash",
+    monthly_deduction_tzs: 0,
+    payment_disbursement_channel: "bank" as "bank" | "mpesa" | "airtel_money" | "cash",
     bank_or_mobile_account: "",
   });
 
@@ -732,11 +733,11 @@ export default function HrDashboard() {
       emergency_contact_name: leaveAppForm.emergency_contact_name.trim(),
       emergency_contact_phone: leaveAppForm.emergency_contact_phone.trim(),
       supervisor_approval: {
-        supervisor_name: profile?.full_name || "Immediate Supervisor",
+        supervisor_name: "",
         status: "pending",
       },
       hr_approval: {
-        hr_name: profile?.full_name || "HR Officer",
+        hr_name: "",
         status: "pending",
       },
       status: "pending_supervisor",
@@ -751,24 +752,20 @@ export default function HrDashboard() {
 
   // Approve Leave Application
   const handleApproveLeave = (app: LeaveApplication) => {
-    const approverName = profile?.full_name || "HR Officer";
-    const approverSig = approverName ? `${approverName.slice(0, 1)}. ${approverName.split(" ").slice(-1)[0]}` : "Approved";
+    const approverName = profile?.full_name || "";
     const updated: LeaveApplication = {
       ...app,
       supervisor_approval: {
         ...app.supervisor_approval,
-        supervisor_name: app.supervisor_approval.supervisor_name || profile?.full_name || "Supervisor",
-        signature: "Approved",
+        supervisor_name: app.supervisor_approval.supervisor_name || "",
         date: new Date().toISOString().slice(0, 10),
         status: "approved",
       },
       hr_approval: {
         ...app.hr_approval,
         hr_name: approverName,
-        signature: approverSig,
         date: new Date().toISOString().slice(0, 10),
         status: "approved",
-        comments: `Statutory entitlement verified. Deducted ${app.number_of_days} days.`,
       },
       status: "approved",
     };
@@ -779,23 +776,19 @@ export default function HrDashboard() {
 
   // Reject Leave Application
   const handleRejectLeave = (app: LeaveApplication) => {
-    const approverName = profile?.full_name || "HR Officer";
-    const approverSig = approverName ? `${approverName.slice(0, 1)}. ${approverName.split(" ").slice(-1)[0]}` : "Rejected";
+    const approverName = profile?.full_name || "";
     const updated: LeaveApplication = {
       ...app,
       supervisor_approval: {
         ...app.supervisor_approval,
-        signature: "Rejected",
         date: new Date().toISOString().slice(0, 10),
         status: "rejected",
       },
       hr_approval: {
         ...app.hr_approval,
         hr_name: approverName,
-        signature: approverSig,
         date: new Date().toISOString().slice(0, 10),
         status: "rejected",
-        comments: "Leave application declined.",
       },
       status: "rejected",
     };
@@ -854,10 +847,10 @@ export default function HrDashboard() {
       probation_start_date: probationForm.probation_start_date,
       probation_end_date: probationForm.probation_end_date,
       section_2_self_assessment: {
-        key_achievements: probationForm.key_achievements || "Accomplished assigned duties with consistency and technical competence.",
-        challenges_encountered: probationForm.challenges_encountered || "None reported.",
-        employee_signature: probationForm.employee_name.split(" ")[0],
-        date: new Date().toISOString().slice(0, 10),
+        key_achievements: probationForm.key_achievements.trim(),
+        challenges_encountered: probationForm.challenges_encountered.trim(),
+        employee_signature: undefined,
+        date: undefined,
       },
       section_3_supervisor_evaluation: {
         job_knowledge_rating: probationForm.job_knowledge_rating,
@@ -866,35 +859,29 @@ export default function HrDashboard() {
         teamwork_rating: probationForm.teamwork_rating,
         recommendation: probationForm.recommendation,
         extension_duration_months: probationForm.recommendation === "Extend Probation Period" ? Number(probationForm.extension_duration_months) : undefined,
-        supervisor_comments: probationForm.supervisor_comments || "Consistently showed strong work ethic and adherence to safety protocols.",
-        supervisor_name: probationForm.supervisor_name,
-        supervisor_signature: probationForm.supervisor_name,
-        date: new Date().toISOString().slice(0, 10),
+        supervisor_comments: probationForm.supervisor_comments.trim(),
+        supervisor_name: probationForm.supervisor_name.trim(),
+        supervisor_signature: undefined,
+        date: undefined,
       },
       operations_manager_review: {
-        manager_name: probationForm.operations_manager_name.trim() || "Operations Manager",
+        manager_name: probationForm.operations_manager_name.trim(),
         comments: probationForm.operations_manager_comments.trim(),
-        signature: probationForm.operations_manager_comments.trim()
-          ? probationForm.operations_manager_name.trim() || "Operations Manager"
-          : undefined,
-        date: probationForm.operations_manager_comments.trim() ? new Date().toISOString().slice(0, 10) : undefined,
+        signature: undefined,
+        date: undefined,
       },
       section_4_hr_review: {
-        hr_officer_name: probationForm.hr_officer_name,
-        compliance_comments: probationForm.hr_compliance_comments,
-        hr_signature: probationForm.hr_officer_name ? `${probationForm.hr_officer_name.slice(0, 1)}. ${probationForm.hr_officer_name.split(" ").slice(-1)[0]}` : "HR Dept",
-        date: new Date().toISOString().slice(0, 10),
+        hr_officer_name: probationForm.hr_officer_name.trim(),
+        compliance_comments: probationForm.hr_compliance_comments.trim(),
+        hr_signature: undefined,
+        date: undefined,
       },
       section_5_ceo_approval: {
-        ceo_name: probationForm.ceo_name,
+        ceo_name: probationForm.ceo_name.trim(),
         final_decision: probationForm.ceo_decision,
-        ceo_comments:
-          probationForm.ceo_comments ||
-          (probationForm.ceo_decision === "Pending"
-            ? "Awaiting Management / CEO final decision."
-            : "Decision recorded."),
-        ceo_signature: probationForm.ceo_decision === "Pending" ? undefined : probationForm.ceo_decision,
-        date: probationForm.ceo_decision === "Pending" ? undefined : new Date().toISOString().slice(0, 10),
+        ceo_comments: probationForm.ceo_comments.trim(),
+        ceo_signature: undefined,
+        date: undefined,
       },
       status:
         probationForm.ceo_decision === "Pending"
@@ -946,13 +933,13 @@ export default function HrDashboard() {
       remaining_balance_tzs: Number(loanForm.loan_amount_tzs),
       payment_disbursement_channel: loanForm.payment_disbursement_channel,
       bank_or_mobile_account: loanForm.bank_or_mobile_account.trim(),
-      applicant_signature: loanForm.employee_name.split(" ")[0],
-      applicant_date: new Date().toISOString().slice(0, 10),
-      supervisor_name: profile?.full_name || "Department Head",
-      supervisor_status: "approved",
-      hr_name: profile?.full_name || "HR Officer",
-      hr_status: "approved",
-      finance_approver: "Management / Finance",
+      applicant_signature: "",
+      applicant_date: "",
+      supervisor_name: "",
+      supervisor_status: "pending",
+      hr_name: "",
+      hr_status: "pending",
+      finance_approver: "",
       finance_status: "pending",
       status: "pending_approval",
       created_at: new Date().toISOString(),
@@ -1021,7 +1008,7 @@ export default function HrDashboard() {
 
   // Approve / Confirm Probation Evaluation
   const handleApproveProbation = (prb: ProbationEvaluation) => {
-    const reviewerName = profile?.full_name || "Management";
+    const reviewerName = profile?.full_name || "";
     const updated: ProbationEvaluation = {
       ...prb,
       section_5_ceo_approval: {
@@ -1032,8 +1019,8 @@ export default function HrDashboard() {
           prb.section_5_ceo_approval.ceo_comments &&
           !String(prb.section_5_ceo_approval?.ceo_comments || "").startsWith("Awaiting")
             ? prb.section_5_ceo_approval.ceo_comments
-            : "Approved by Management. Permanent appointment confirmed.",
-        ceo_signature: reviewerName,
+            : "",
+        ceo_signature: undefined,
         date: new Date().toISOString().slice(0, 10),
       },
       status:
@@ -1050,15 +1037,15 @@ export default function HrDashboard() {
 
   // Disapprove / Extend Probation Evaluation
   const handleRejectProbation = (prb: ProbationEvaluation) => {
-    const reviewerName = profile?.full_name || "Management";
+    const reviewerName = profile?.full_name || "";
     const updated: ProbationEvaluation = {
       ...prb,
       section_5_ceo_approval: {
         ...prb.section_5_ceo_approval,
         ceo_name: reviewerName,
         final_decision: "Disapproved",
-        ceo_comments: "Probation confirmation deferred / extended for further review.",
-        ceo_signature: reviewerName,
+        ceo_comments: "",
+        ceo_signature: undefined,
         date: new Date().toISOString().slice(0, 10),
       },
       status: "probation_extended",
@@ -1337,7 +1324,32 @@ export default function HrDashboard() {
   return (
     <div className="space-y-6 pb-12">
       {/* Header Banner */}
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between border-b pb-5">
+      {/* Print-only Company Letterhead (so Leave Matrix Roster prints with company logo) */}
+      <div className="hidden print:flex items-center justify-between border-b-2 border-slate-900 pb-3 mb-4">
+        <div className="flex items-center gap-3">
+          <CompanyBrandLogo
+            logoUrl={organisation?.logo_url}
+            companyName={organisation?.name || "LOGISTIXWARE LOGISTICS LIMITED"}
+            className="h-12 w-12 rounded-lg border border-slate-200"
+          />
+          <div>
+            <div className="text-lg font-black uppercase tracking-tight text-slate-900">
+              {organisation?.name || "LOGISTIXWARE LOGISTICS LIMITED"}
+            </div>
+            <div className="text-[10px] text-slate-600 uppercase tracking-wider">
+              Human Resources &amp; Personnel Department
+            </div>
+            <div className="text-[10px] text-slate-500">
+              {resolveCompanyContactDetails(organisation).address} · Tel: {resolveCompanyContactDetails(organisation).phone}
+            </div>
+          </div>
+        </div>
+        <div className="text-right text-[10px] text-slate-500">
+          Printed: {formatDate(new Date())}
+        </div>
+      </div>
+
+      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between border-b pb-5 print:hidden">
         <div>
           <div className="flex items-center gap-3">
             <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-primary/10 text-primary border border-primary/20 shadow-xs">
@@ -2231,48 +2243,36 @@ export default function HrDashboard() {
               <h3 className="text-sm font-bold text-foreground">Staff Leave Application Forms</h3>
               <p className="text-xs text-muted-foreground">Formal employee leave requisitions with supervisor & HR sign-off</p>
             </div>
-            <Button
-              onClick={() => {
-                const first = allPersonnel[0];
-                if (first) {
-                  setLeaveAppForm({
-                    employee_id: first.employee_id,
-                    employee_name: first.full_name,
-                    department: first.department,
-                    designation: first.designation,
-                    leave_type: "Annual leave",
-                    start_date: new Date().toISOString().slice(0, 10),
-                    end_date: new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10),
-                    number_of_days: 14,
-                    reason_for_leave: "",
-                    phone_number: first.phone || "",
-                    email_address: first.email || "",
-                    emergency_contact_name: first.next_of_kin_1?.name || "",
-                    emergency_contact_phone: first.next_of_kin_1?.phone || "",
-                  });
-                } else {
+            <div className="flex flex-wrap items-center gap-2">
+              <Button variant="outline" size="sm" asChild className="gap-1.5 text-xs">
+                <Link to="/hr/leave/blank/print">
+                  <Printer className="h-3.5 w-3.5" /> Print Blank Form
+                </Link>
+              </Button>
+              <Button
+                onClick={() => {
                   setLeaveAppForm({
                     employee_id: "",
                     employee_name: "",
-                    department: "Fleet Operations",
-                    designation: "Heavy Commercial Driver",
+                    department: "",
+                    designation: "",
                     leave_type: "Annual leave",
-                    start_date: new Date().toISOString().slice(0, 10),
-                    end_date: new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10),
-                    number_of_days: 14,
+                    start_date: "",
+                    end_date: "",
+                    number_of_days: 0,
                     reason_for_leave: "",
-                    phone_number: "+255 ",
+                    phone_number: "",
                     email_address: "",
                     emergency_contact_name: "",
                     emergency_contact_phone: "",
                   });
-                }
-                setLeaveAppModalOpen(true);
-              }}
-              className="gap-2 cursor-pointer"
-            >
-              <Plus className="h-4 w-4" /> New Leave Application
-            </Button>
+                  setLeaveAppModalOpen(true);
+                }}
+                className="gap-2 cursor-pointer"
+              >
+                <Plus className="h-4 w-4" /> New Leave Application
+              </Button>
+            </div>
           </div>
 
           {leaveApplications.length === 0 ? (
@@ -2381,26 +2381,46 @@ export default function HrDashboard() {
                 5-Section statutory assessment covering all HR Staff and Fleet Drivers ({allPersonnel.length} total personnel · {probationPersonnel.length} currently under probation)
               </p>
             </div>
-            <Button
-              onClick={() => {
-                const probationer = probationPersonnel[0] || allPersonnel[0];
-                if (probationer) {
-                  setProbationForm((prev) => ({
-                    ...prev,
-                    employee_id: probationer.employee_id,
-                    employee_name: probationer.full_name,
-                    job_title: probationer.designation,
-                    department: probationer.department,
-                    probation_start_date: probationer.date_of_joining || prev.probation_start_date,
-                    probation_end_date: probationer.probation_end_date || prev.probation_end_date,
-                  }));
-                }
-                setProbationModalOpen(true);
-              }}
-              className="gap-2 cursor-pointer"
-            >
-              <Plus className="h-4 w-4" /> Complete Evaluation Form
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button variant="outline" size="sm" asChild className="gap-1.5 text-xs">
+                <Link to="/hr/probation/blank/print">
+                  <Printer className="h-3.5 w-3.5" /> Print Blank Form
+                </Link>
+              </Button>
+              <Button
+                onClick={() => {
+                  setProbationForm({
+                    employee_id: "",
+                    employee_name: "",
+                    job_title: "",
+                    department: "",
+                    probation_start_date: "",
+                    probation_end_date: "",
+                    key_achievements: "",
+                    challenges_encountered: "",
+                    job_knowledge_rating: "Satisfactory",
+                    quality_of_work_rating: "Satisfactory",
+                    attendance_rating: "Satisfactory",
+                    teamwork_rating: "Satisfactory",
+                    recommendation: "Confirm Appointment (Permanent)",
+                    extension_duration_months: 3,
+                    supervisor_comments: "",
+                    supervisor_name: "",
+                    operations_manager_name: "",
+                    operations_manager_comments: "",
+                    hr_compliance_comments: "",
+                    hr_officer_name: "",
+                    ceo_decision: "Pending",
+                    ceo_comments: "",
+                    ceo_name: "",
+                  });
+                  setProbationModalOpen(true);
+                }}
+                className="gap-2 cursor-pointer"
+              >
+                <Plus className="h-4 w-4" /> Complete Evaluation Form
+              </Button>
+            </div>
           </div>
 
           {/* Active Probation Roster — All Staff & Drivers */}
@@ -2473,15 +2493,31 @@ export default function HrDashboard() {
                         variant="outline"
                         className="h-7 px-2 text-[11px] shrink-0"
                         onClick={() => {
-                          setProbationForm((prev) => ({
-                            ...prev,
+                          setProbationForm({
                             employee_id: person.employee_id,
                             employee_name: person.full_name,
                             job_title: person.designation,
                             department: person.department || (person.is_driver ? "Fleet Operations" : "Workshop & Engineering"),
-                            probation_start_date: person.date_of_joining || prev.probation_start_date,
-                            probation_end_date: person.probation_end_date || prev.probation_end_date,
-                          }));
+                            probation_start_date: person.date_of_joining || "",
+                            probation_end_date: person.probation_end_date || "",
+                            key_achievements: "",
+                            challenges_encountered: "",
+                            job_knowledge_rating: "Satisfactory",
+                            quality_of_work_rating: "Satisfactory",
+                            attendance_rating: "Satisfactory",
+                            teamwork_rating: "Satisfactory",
+                            recommendation: "Confirm Appointment (Permanent)",
+                            extension_duration_months: 3,
+                            supervisor_comments: "",
+                            supervisor_name: "",
+                            operations_manager_name: "",
+                            operations_manager_comments: "",
+                            hr_compliance_comments: "",
+                            hr_officer_name: "",
+                            ceo_decision: "Pending",
+                            ceo_comments: "",
+                            ceo_name: "",
+                          });
                           setProbationModalOpen(true);
                         }}
                       >
@@ -2585,44 +2621,34 @@ export default function HrDashboard() {
                 Formal company salary advances with irrevocable monthly payroll deduction authorization
               </p>
             </div>
-            <Button
-              onClick={() => {
-                const first = allPersonnel[0];
-                if (first) {
-                  setLoanForm({
-                    employee_id: first.employee_id,
-                    employee_name: first.full_name,
-                    department: first.department,
-                    designation: first.designation,
-                    basic_salary_tzs: first.base_salary_tzs,
-                    loan_amount_tzs: 500000,
-                    purpose_of_loan: "",
-                    repayment_period_months: 3,
-                    monthly_deduction_tzs: Math.round(500000 / 3),
-                    payment_disbursement_channel: "mpesa",
-                    bank_or_mobile_account: first.mobile_money_no || first.phone,
-                  });
-                } else {
+            <div className="flex flex-wrap items-center gap-2">
+              <Button variant="outline" size="sm" asChild className="gap-1.5 text-xs">
+                <Link to="/hr/loans/blank/print">
+                  <Printer className="h-3.5 w-3.5" /> Print Blank Form
+                </Link>
+              </Button>
+              <Button
+                onClick={() => {
                   setLoanForm({
                     employee_id: "",
                     employee_name: "",
-                    department: "Fleet Operations",
-                    designation: "Heavy Commercial Driver",
-                    basic_salary_tzs: 850000,
-                    loan_amount_tzs: 500000,
+                    department: "",
+                    designation: "",
+                    basic_salary_tzs: 0,
+                    loan_amount_tzs: 0,
                     purpose_of_loan: "",
                     repayment_period_months: 3,
-                    monthly_deduction_tzs: Math.round(500000 / 3),
-                    payment_disbursement_channel: "mpesa",
-                    bank_or_mobile_account: "+255 ",
+                    monthly_deduction_tzs: 0,
+                    payment_disbursement_channel: "bank",
+                    bank_or_mobile_account: "",
                   });
-                }
-                setLoanModalOpen(true);
-              }}
-              className="gap-2 cursor-pointer"
-            >
-              <Plus className="h-4 w-4" /> New Loan Application
-            </Button>
+                  setLoanModalOpen(true);
+                }}
+                className="gap-2 cursor-pointer"
+              >
+                <Plus className="h-4 w-4" /> New Loan Application
+              </Button>
+            </div>
           </div>
 
           {loans.length === 0 ? (

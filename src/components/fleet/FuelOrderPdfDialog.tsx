@@ -25,6 +25,7 @@ import html2canvas from "html2canvas";
 import jsPDF from "jspdf";
 import { toast } from "sonner";
 import { RealisticBarcode } from "@/components/fleet/WaybillDocumentView";
+import { resolveCompanyLogoUrl } from "@/components/CompanyBrandLogo";
 import { formatDate, formatMoney, formatNumber } from "@/lib/format";
 import { convertToTzs } from "@/services/crossBorderCorridors";
 import { isLogistixwareAccount, resolveCompanyContactDetails } from "@/services/customerService";
@@ -372,33 +373,36 @@ export function FuelOrderPdfDialog({
             {/* Header */}
             <div className="flex justify-between items-start gap-4 border-b-2 border-slate-900 pb-4">
               <div className="space-y-1.5 max-w-[56%]">
-                {organisation?.logo_url ? (
-                  <img
-                    src={organisation.logo_url}
-                    alt={companyName}
-                    crossOrigin="anonymous"
-                    className="h-14 w-auto max-w-[220px] object-contain"
-                  />
-                ) : (
-                  <div className="inline-flex items-center gap-2">
-                    <div className="h-10 w-10 rounded-lg bg-slate-950 text-white flex items-center justify-center">
-                      <Fuel className="h-5 w-5 text-emerald-400" />
-                    </div>
-                    <div>
-                      <div className="text-lg font-black tracking-tight text-slate-950 uppercase">
+                {(() => {
+                  const effectiveLogo = resolveCompanyLogoUrl(organisation, companyName);
+                  return effectiveLogo ? (
+                    <>
+                      <img
+                        src={effectiveLogo}
+                        alt={companyName}
+                        crossOrigin="anonymous"
+                        className="h-14 w-auto max-w-[220px] object-contain"
+                      />
+                      <div className="text-xs font-black uppercase tracking-tight text-slate-900">
                         {companyName}
                       </div>
-                      <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                        Fuel Requisition Department · Fleet Management System
+                    </>
+                  ) : (
+                    <div className="inline-flex items-center gap-2">
+                      <div className="h-10 w-10 rounded-lg bg-slate-950 text-white flex items-center justify-center">
+                        <Fuel className="h-5 w-5 text-emerald-400" />
+                      </div>
+                      <div>
+                        <div className="text-lg font-black tracking-tight text-slate-950 uppercase">
+                          {companyName}
+                        </div>
+                        <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                          Fuel Requisition Department · Fleet Management System
+                        </div>
                       </div>
                     </div>
-                  </div>
-                )}
-                {organisation?.logo_url && (
-                  <div className="text-xs font-black uppercase tracking-tight text-slate-900">
-                    {companyName}
-                  </div>
-                )}
+                  );
+                })()}
                 <div className="text-[11px] text-slate-600 space-y-0.5">
                   <div className="flex items-center gap-1">
                     <MapPin className="h-3 w-3 text-slate-400 shrink-0" />
