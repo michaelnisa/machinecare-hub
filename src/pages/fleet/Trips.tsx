@@ -54,11 +54,12 @@ import {
 } from "lucide-react";
 import { DataPaginationBar, usePagination } from "@/components/ui/data-pagination";
 import {
-  exportStructuredLongListPdf,
+  exportStructuredLongListPdfWithLogo,
   printStructuredLongListHtml,
   printDomElementCleanly,
   type StructuredLongListPdfOptions,
 } from "@/lib/longListPdf";
+import { CompanyBrandLogo, resolveCompanyLogoUrl } from "@/components/CompanyBrandLogo";
 import { TripExpensesListDialog } from "@/components/TripExpensesListDialog";
 import { CorridorExpenseCatalogDialog } from "@/components/CorridorExpenseCatalogDialog";
 import { TripReceiptDialog } from "@/components/TripReceiptDialog";
@@ -608,6 +609,7 @@ export default function Trips() {
       fileName: `Fleet_Trips_Register_${tab}_${todaySlug}.pdf`,
       orientation: "landscape",
       organisationName: organisation?.name || "MachineCare Fleet Operations",
+      logoUrl: resolveCompanyLogoUrl(organisation),
       title: `FLEET TRIPS & DISPATCH REGISTER (${TAB_LABELS[tab].toUpperCase()})`,
       subtitle: search.trim()
         ? `Filtered by "${search.trim()}" · ${filtered.length} trip(s) exported cleanly across pages.`
@@ -645,12 +647,12 @@ export default function Trips() {
     };
   };
 
-  const handleExportTripsPdf = () => {
+  const handleExportTripsPdf = async () => {
     if (filtered.length === 0) {
       toast.info("No trips to export to PDF.");
       return;
     }
-    const { fileName, pageCount } = exportStructuredLongListPdf(buildTripsPdfSpec());
+    const { fileName, pageCount } = await exportStructuredLongListPdfWithLogo(buildTripsPdfSpec());
     toast.success(`Downloaded ${fileName} (${filtered.length} trips across ${pageCount} page${pageCount === 1 ? "" : "s"})`);
   };
 
@@ -4848,21 +4850,28 @@ export function SafariFloatSurrenderDialog({
           <DialogContent className="sm:max-w-3xl max-h-[92vh] overflow-y-auto p-4 sm:p-6">
             <div id="printable-safari-voucher" className="space-y-5 bg-white text-slate-900 p-2">
               {/* Header */}
-              <div className="border-b-2 border-slate-900 pb-3 flex justify-between items-start">
-                <div>
-                  <h2 className="text-xl font-black uppercase tracking-wider text-slate-900">
-                    {organisation?.name || "LOGISTIXWARE LOGISTICS LIMITED"}
-                  </h2>
-                  <p className="text-xs text-slate-600 font-medium">
-                    Commercial Fleet Operations · Road Cash &amp; Safari Float Reconciliation
-                  </p>
-                  <p className="text-[11px] text-slate-600 mt-0.5">
-                    {resolveCompanyContactDetails(organisation).address}
-                  </p>
-                  <p className="text-[10.5px] text-slate-500 font-mono mt-0.5">
-                    Tel: {resolveCompanyContactDetails(organisation).phone} · Email:{" "}
-                    {resolveCompanyContactDetails(organisation).email} · Official Settlement Voucher
-                  </p>
+              <div className="border-b-2 border-slate-900 pb-3 flex justify-between items-start gap-3">
+                <div className="flex items-start gap-3">
+                  <CompanyBrandLogo
+                    logoUrl={organisation?.logo_url}
+                    companyName={organisation?.name || "LOGISTIXWARE LOGISTICS LIMITED"}
+                    className="h-14 w-14 rounded-lg border border-slate-200"
+                  />
+                  <div>
+                    <h2 className="text-xl font-black uppercase tracking-wider text-slate-900">
+                      {organisation?.name || "LOGISTIXWARE LOGISTICS LIMITED"}
+                    </h2>
+                    <p className="text-xs text-slate-600 font-medium">
+                      Commercial Fleet Operations · Road Cash &amp; Safari Float Reconciliation
+                    </p>
+                    <p className="text-[11px] text-slate-600 mt-0.5">
+                      {resolveCompanyContactDetails(organisation).address}
+                    </p>
+                    <p className="text-[10.5px] text-slate-500 font-mono mt-0.5">
+                      Tel: {resolveCompanyContactDetails(organisation).phone} · Email:{" "}
+                      {resolveCompanyContactDetails(organisation).email} · Official Settlement Voucher
+                    </p>
+                  </div>
                 </div>
                 <div className="text-right">
                   <div className="text-xs font-mono font-bold bg-slate-900 text-white px-2.5 py-1 rounded">

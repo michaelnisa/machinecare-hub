@@ -29,10 +29,12 @@ import {
   type FuelReportPeriod,
 } from "@/lib/fuelReportUtils";
 import {
-  exportStructuredLongListPdf,
+  exportStructuredLongListPdfWithLogo,
   printStructuredLongListHtml,
   type StructuredLongListPdfOptions,
 } from "@/lib/longListPdf";
+import { CompanyBrandLogo, resolveCompanyLogoUrl } from "@/components/CompanyBrandLogo";
+import { useAuth } from "@/contexts/AuthContext";
 
 interface FuelCostReportDialogProps {
   open: boolean;
@@ -53,6 +55,7 @@ export function FuelCostReportDialog({
   extraStations = [],
   defaultStation = "all",
 }: FuelCostReportDialogProps) {
+  const { organisation } = useAuth();
   const today = new Date();
   const todayIso = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`;
   const currentMonthIso = todayIso.slice(0, 7);
@@ -194,6 +197,7 @@ export function FuelCostReportDialog({
     fileName: `Fuel_Report_${companyFileSlug}_${report.range.fileSlug}.pdf`,
     orientation: "landscape",
     organisationName,
+    logoUrl: resolveCompanyLogoUrl(organisation, organisationName),
     title:
       companyFilter !== "all"
         ? `FUEL COMPANY STATEMENT — ${companyFilter.toUpperCase()} (${report.range.label})`
@@ -279,7 +283,7 @@ export function FuelCostReportDialog({
     }
     setExportingPdf(true);
     try {
-      const { fileName, pageCount } = exportStructuredLongListPdf(buildFuelReportPdfSpec());
+      const { fileName, pageCount } = await exportStructuredLongListPdfWithLogo(buildFuelReportPdfSpec());
       toast.success(`Downloaded ${fileName} (${pageCount} page${pageCount === 1 ? "" : "s"})`);
     } catch (err: any) {
       console.error("Fuel PDF export error:", err);
@@ -607,19 +611,26 @@ export function FuelCostReportDialog({
         >
           {/* Formal Header */}
           <div className="border-b-2 border-slate-900 pb-3 flex flex-wrap justify-between items-start gap-3">
-            <div>
-              <h2 className="text-xl font-black uppercase tracking-wide text-slate-900">
-                {organisationName}
-              </h2>
-              <p className="text-xs font-semibold uppercase tracking-wider text-amber-700 mt-0.5">
-                {companyFilter !== "all"
-                  ? `FUEL COMPANY STATEMENT — ${companyFilter.toUpperCase()}${stationFilter !== "all" ? ` (${stationFilter.toUpperCase()})` : " (ALL STATIONS)"}`
-                  : `${period === "all" ? "COMPLETE" : period.toUpperCase()} FUEL COST & FILLING COMPANY REPORT`}
-              </p>
-              <p className="text-[11px] text-slate-600 mt-1">
-                Vehicle Scope: <strong>{selectedVehicleLabel}</strong> · Fuel Company / Station:{" "}
-                <strong>{activeScopeLabel}</strong>
-              </p>
+            <div className="flex items-start gap-3">
+              <CompanyBrandLogo
+                logoUrl={organisation?.logo_url}
+                companyName={organisationName}
+                className="h-12 w-12 rounded-lg border border-slate-200 mt-0.5"
+              />
+              <div>
+                <h2 className="text-xl font-black uppercase tracking-wide text-slate-900">
+                  {organisationName}
+                </h2>
+                <p className="text-xs font-semibold uppercase tracking-wider text-amber-700 mt-0.5">
+                  {companyFilter !== "all"
+                    ? `FUEL COMPANY STATEMENT — ${companyFilter.toUpperCase()}${stationFilter !== "all" ? ` (${stationFilter.toUpperCase()})` : " (ALL STATIONS)"}`
+                    : `${period === "all" ? "COMPLETE" : period.toUpperCase()} FUEL COST & FILLING COMPANY REPORT`}
+                </p>
+                <p className="text-[11px] text-slate-600 mt-1">
+                  Vehicle Scope: <strong>{selectedVehicleLabel}</strong> · Fuel Company / Station:{" "}
+                  <strong>{activeScopeLabel}</strong>
+                </p>
+              </div>
             </div>
             <div className="text-right">
               <div className="inline-block bg-slate-900 text-white text-xs font-bold px-3 py-1 rounded">

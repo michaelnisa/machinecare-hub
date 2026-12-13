@@ -49,10 +49,17 @@ import {
 import {
   Select,
   SelectContent,
+  SelectGroup,
   SelectItem,
+  SelectLabel,
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { resolveCompanyLogoUrl } from "@/components/CompanyBrandLogo";
+import {
+  STANDARD_EXPENSE_CATEGORIES,
+  EXPENSE_CATEGORY_GROUP_LABELS,
+} from "@/lib/expenseCategories";
 import { cn } from "@/lib/utils";
 import {
   getAllCorridors,
@@ -80,7 +87,7 @@ import {
   rejectBudgetEntriesNotToPay,
 } from "@/services/dailyBudgetApprovalService";
 import {
-  exportStructuredLongListPdf,
+  exportStructuredLongListPdfWithLogo,
   printStructuredLongListHtml,
   type StructuredLongListPdfOptions,
 } from "@/lib/longListPdf";
@@ -124,6 +131,9 @@ export interface DailyBudgetEntry {
 }
 
 export const BUDGET_CATEGORIES = [
+  // Direct & Cost of Sales + Operating Activities (24 company chart-of-accounts items)
+  ...STANDARD_EXPENSE_CATEGORIES.map((c) => c.label),
+  // Fleet & Corridor Operations (legacy / corridor template compatibility)
   "Fuel & Lubricants",
   "Workshop & Repairs",
   "Tyres & Tubes",
@@ -144,6 +154,42 @@ export const BUDGET_CATEGORIES = [
   "Statutory Levies (SDL & WCF Remittances)",
   "Overhead & Admin",
   "Contingency / Other",
+];
+
+const BUDGET_CATEGORY_GROUPS: Array<{ label: string; items: string[] }> = [
+  {
+    label: EXPENSE_CATEGORY_GROUP_LABELS.direct_cost_of_sales,
+    items: STANDARD_EXPENSE_CATEGORIES.filter((c) => c.group === "direct_cost_of_sales").map((c) => c.label),
+  },
+  {
+    label: EXPENSE_CATEGORY_GROUP_LABELS.operating_activities,
+    items: STANDARD_EXPENSE_CATEGORIES.filter((c) => c.group === "operating_activities").map((c) => c.label),
+  },
+  {
+    label: EXPENSE_CATEGORY_GROUP_LABELS.fleet_corridor,
+    items: [
+      "Fuel & Lubricants",
+      "Workshop & Repairs",
+      "Tyres & Tubes",
+      "Driver & Turnboy Posho",
+      "Tolls & Weighbridges",
+      "Border Clearance & Transit",
+      "COMESA & Regional Road Permits",
+      "Customs Bonds & Clearing Fees",
+      "Port Demurrage & Yard Parking",
+      "Emergency Roadside Field Rescue",
+      "Casual Stevedoring & Offloading (Kibarua)",
+      "Escort & Convoy Security",
+      "AdBlue / DEF & Lubricants",
+      "Withholding Tax (WHT) Remittances",
+      "Depot, Workshop & Yard Rent",
+      "GPS Telematics & Airtime Subscriptions",
+      "Transit Insurance & Regulatory Compliance",
+      "Statutory Levies (SDL & WCF Remittances)",
+      "Overhead & Admin",
+      "Contingency / Other",
+    ],
+  },
 ];
 
 export function mapCorridorCategoryToBudget(cat?: string, title?: string): string {
@@ -1506,6 +1552,7 @@ export function DailyBudgetLedger({
       fileName: `Daily_Budget_${date}.pdf`,
       orientation: "landscape",
       organisationName: organisation?.name || "LOGISTIXWARE LOGISTICS",
+      logoUrl: resolveCompanyLogoUrl(organisation),
       title: "DAILY BUDGET & MANAGEMENT PAYMENT APPROVAL LEDGER (TSH & USD)",
       subtitle:
         approvalFilter === "all"
@@ -1624,7 +1671,7 @@ export function DailyBudgetLedger({
     }
     setExportingPdf(true);
     try {
-      const { fileName, pageCount } = exportStructuredLongListPdf(buildBudgetPdfConfig());
+      const { fileName, pageCount } = await exportStructuredLongListPdfWithLogo(buildBudgetPdfConfig());
       toast.success(`Downloaded ${fileName} (${filteredEntries.length} lines across ${pageCount} page${pageCount === 1 ? "" : "s"})`);
     } catch (err) {
       console.error("Daily budget PDF export failed:", err);
@@ -1960,12 +2007,19 @@ export function DailyBudgetLedger({
             <SelectTrigger className="h-8 text-xs w-44 bg-background">
               <SelectValue placeholder="All Categories" />
             </SelectTrigger>
-            <SelectContent>
+            <SelectContent className="max-h-80">
               <SelectItem value="all">All Categories ({entries.length})</SelectItem>
-              {BUDGET_CATEGORIES.map((cat) => (
-                <SelectItem key={cat} value={cat}>
-                  {cat}
-                </SelectItem>
+              {BUDGET_CATEGORY_GROUPS.map((grp) => (
+                <SelectGroup key={grp.label}>
+                  <SelectLabel className="text-[10px] uppercase tracking-wider text-muted-foreground">
+                    {grp.label}
+                  </SelectLabel>
+                  {grp.items.map((cat) => (
+                    <SelectItem key={cat} value={cat}>
+                      {cat}
+                    </SelectItem>
+                  ))}
+                </SelectGroup>
               ))}
             </SelectContent>
           </Select>
@@ -2581,11 +2635,17 @@ export function DailyBudgetLedger({
               <div className="space-y-1.5">
                 <Label className="text-xs font-bold">EXPENSES FOR</Label>
                 <Input
-                  placeholder="e.g. Truck T 482 DXK, Office, Dar–Lubumbashi Trip"
+                  placeholder="e.g. Truck T 482 DXK, Office & Yard Rent, SDL, NSSF..."
                   value={formData.expenses_for}
                   onChange={(e) => setFormData({ ...formData, expenses_for: e.target.value })}
                   className="text-xs"
+                  list="daily-expenses-for-datalist"
                 />
+                <datalist id="daily-expenses-for-datalist">
+                  {STANDARD_EXPENSE_CATEGORIES.map((c) => (
+                    <option key={c.key} value={c.label} />
+                  ))}
+                </datalist>
               </div>
 
               <div className="space-y-1.5">
@@ -2634,11 +2694,18 @@ export function DailyBudgetLedger({
                   <SelectTrigger className="text-xs">
                     <SelectValue placeholder="Select Category" />
                   </SelectTrigger>
-                  <SelectContent>
-                    {BUDGET_CATEGORIES.map((c) => (
-                      <SelectItem key={c} value={c}>
-                        {c}
-                      </SelectItem>
+                  <SelectContent className="max-h-80">
+                    {BUDGET_CATEGORY_GROUPS.map((grp) => (
+                      <SelectGroup key={grp.label}>
+                        <SelectLabel className="text-[10px] uppercase tracking-wider text-muted-foreground">
+                          {grp.label}
+                        </SelectLabel>
+                        {grp.items.map((c) => (
+                          <SelectItem key={c} value={c}>
+                            {c}
+                          </SelectItem>
+                        ))}
+                      </SelectGroup>
                     ))}
                   </SelectContent>
                 </Select>

@@ -7,7 +7,33 @@ export interface ExpenseCodePreset {
 }
 
 export const EXPENSE_CODE_PRESETS: ExpenseCodePreset[] = [
-  { code: "EXP-FUEL", label: "Fuel & Diesel", categoryMatch: "Fuel & Lubricants" },
+  // Direct / Cost of Sales
+  { code: "EXP-AGG", label: "Aggregate purchases & cement", categoryMatch: "Aggregate purchases & cement" },
+  { code: "EXP-FUEL", label: "Fuel", categoryMatch: "Fuel" },
+  { code: "EXP-TRANSIT", label: "Transit & Transport charges", categoryMatch: "Transit & Transport charges" },
+  // Operating Activities
+  { code: "EXP-SAL", label: "Salaries and Wages", categoryMatch: "Salaries and Wages" },
+  { code: "EXP-SDL", label: "SDL", categoryMatch: "SDL" },
+  { code: "EXP-WCF", label: "WCF", categoryMatch: "WCF" },
+  { code: "EXP-NSSF", label: "NSSF", categoryMatch: "NSSF" },
+  { code: "EXP-NHIF", label: "NHIF", categoryMatch: "NHIF" },
+  { code: "EXP-MINERAL", label: "Mineral levy", categoryMatch: "Mineral levy" },
+  { code: "EXP-PARTS", label: "Spare parts", categoryMatch: "Spare parts" },
+  { code: "EXP-MAINT", label: "Labour charge-maintenance", categoryMatch: "Labour charge-maintenance" },
+  { code: "EXP-INS", label: "Insurance & other compliances", categoryMatch: "Insurance & other compliances" },
+  { code: "EXP-LUBE", label: "Oil and lubricants", categoryMatch: "Oil and lubricants" },
+  { code: "EXP-TEL", label: "Telephone and internet", categoryMatch: "Telephone and internet" },
+  { code: "EXP-STAT", label: "Printing and Stationary", categoryMatch: "Printing and Stationary" },
+  { code: "EXP-ELEC", label: "Electricity bills", categoryMatch: "Electricity bills" },
+  { code: "EXP-LOCAL", label: "Local transport", categoryMatch: "Local transport" },
+  { code: "EXP-GPS", label: "Vehicle tracking system", categoryMatch: "Vehicle tracking system" },
+  { code: "EXP-RENT", label: "Office & Yard Rent", categoryMatch: "Office & Yard Rent" },
+  { code: "EXP-STAMP", label: "Stamp duty", categoryMatch: "Stamp duty" },
+  { code: "EXP-PARK", label: "Parking Charges", categoryMatch: "Parking Charges" },
+  { code: "EXP-OFFICE", label: "General Office Expenses", categoryMatch: "General Office Expenses" },
+  { code: "EXP-WATER", label: "Water Bill", categoryMatch: "Water Bill" },
+  { code: "EXP-AUDIT", label: "Auditing fee", categoryMatch: "Auditing fee" },
+  // Fleet & Corridor Operations (legacy / corridor templates)
   { code: "EXP-POSHO", label: "Driver & Turnboy Posho", categoryMatch: "Driver & Turnboy Posho" },
   { code: "EXP-TOLL", label: "Tolls & Weighbridges", categoryMatch: "Tolls & Weighbridges" },
   { code: "EXP-BORDER", label: "Border Clearance & Transit", categoryMatch: "Border Clearance & Transit" },
@@ -19,11 +45,7 @@ export const EXPENSE_CODE_PRESETS: ExpenseCodePreset[] = [
   { code: "EXP-RESCUE", label: "Roadside Field Rescue", categoryMatch: "Emergency Roadside Field Rescue" },
   { code: "EXP-LABOUR", label: "Stevedoring / Kibarua", categoryMatch: "Casual Stevedoring & Offloading (Kibarua)" },
   { code: "EXP-ESCORT", label: "Escort & Convoy Security", categoryMatch: "Escort & Convoy Security" },
-  { code: "EXP-LUBE", label: "AdBlue / DEF & Oil", categoryMatch: "AdBlue / DEF & Lubricants" },
   { code: "EXP-TAX", label: "Withholding Tax / Levies", categoryMatch: "Withholding Tax (WHT) Remittances" },
-  { code: "EXP-RENT", label: "Depot & Yard Rent", categoryMatch: "Depot, Workshop & Yard Rent" },
-  { code: "EXP-GPS", label: "GPS & Airtime", categoryMatch: "GPS Telematics & Airtime Subscriptions" },
-  { code: "EXP-INS", label: "Insurance & Compliance", categoryMatch: "Transit Insurance & Regulatory Compliance" },
   { code: "EXP-ADM", label: "Office & Admin Overhead", categoryMatch: "Overhead & Admin" },
   { code: "EXP-OTHER", label: "Contingency / Other", categoryMatch: "Contingency / Other" },
 ];
@@ -33,18 +55,39 @@ export function suggestExpenseCode(category?: string | null): string {
   if (!cat) return "EXP-OTHER";
   const exact = EXPENSE_CODE_PRESETS.find((p) => p.categoryMatch.toLowerCase() === cat);
   if (exact) return exact.code;
+  if (cat.includes("aggregate") || cat.includes("cement")) return "EXP-AGG";
   if (cat.includes("fuel") || cat.includes("diesel")) return "EXP-FUEL";
   if (cat.includes("posho") || cat.includes("driver")) return "EXP-POSHO";
+  if (cat.includes("salar") || cat.includes("wage") || cat.includes("payroll")) return "EXP-SAL";
+  if (cat === "sdl" || cat.includes("skills development")) return "EXP-SDL";
+  if (cat === "wcf" || cat.includes("workers compensation")) return "EXP-WCF";
+  if (cat === "nssf" || cat.includes("social security")) return "EXP-NSSF";
+  if (cat === "nhif" || cat.includes("health insurance")) return "EXP-NHIF";
+  if (cat.includes("mineral")) return "EXP-MINERAL";
+  if (cat.includes("spare")) return "EXP-PARTS";
+  if (cat.includes("labour charge") || cat.includes("maintenance")) return "EXP-MAINT";
+  if (cat.includes("oil") || cat.includes("lubricant") || cat.includes("adblue")) return "EXP-LUBE";
+  if (cat.includes("telephone") || cat.includes("internet") || cat.includes("airtime")) return "EXP-TEL";
+  if (cat.includes("printing") || cat.includes("stationar")) return "EXP-STAT";
+  if (cat.includes("electricity") || cat.includes("luku") || cat.includes("tanesco")) return "EXP-ELEC";
+  if (cat.includes("local transport")) return "EXP-LOCAL";
+  if (cat.includes("tracking") || cat.includes("gps") || cat.includes("telematics")) return "EXP-GPS";
+  if (cat.includes("stamp")) return "EXP-STAMP";
+  if (cat.includes("water")) return "EXP-WATER";
+  if (cat.includes("audit")) return "EXP-AUDIT";
+  if (cat.includes("general office")) return "EXP-OFFICE";
   if (cat.includes("toll") || cat.includes("weigh")) return "EXP-TOLL";
-  if (cat.includes("border") || cat.includes("transit")) return "EXP-BORDER";
+  if (cat.includes("border")) return "EXP-BORDER";
+  if (cat.includes("transit") || cat.includes("transport charge")) return "EXP-TRANSIT";
   if (cat.includes("permit") || cat.includes("comesa")) return "EXP-PERMIT";
   if (cat.includes("customs") || cat.includes("bond")) return "EXP-CUSTOMS";
-  if (cat.includes("port") || cat.includes("parking") || cat.includes("demurrage")) return "EXP-PORT";
+  if (cat.includes("parking")) return "EXP-PARK";
+  if (cat.includes("port") || cat.includes("demurrage")) return "EXP-PORT";
   if (cat.includes("tyre") || cat.includes("tire")) return "EXP-TYRE";
   if (cat.includes("repair") || cat.includes("workshop")) return "EXP-REP";
   if (cat.includes("rescue")) return "EXP-RESCUE";
   if (cat.includes("rent")) return "EXP-RENT";
-  if (cat.includes("insur")) return "EXP-INS";
+  if (cat.includes("insur") || cat.includes("compliance")) return "EXP-INS";
   if (cat.includes("admin") || cat.includes("overhead")) return "EXP-ADM";
   return "EXP-OTHER";
 }

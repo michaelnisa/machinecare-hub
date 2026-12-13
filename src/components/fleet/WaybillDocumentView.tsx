@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { formatDate } from "@/lib/format";
 import { parseCargoMeta } from "@/lib/fleet-metadata";
+import { resolveCompanyLogoUrl } from "@/components/CompanyBrandLogo";
 
 export interface WaybillDocumentViewProps {
   trip: any;
@@ -102,6 +103,8 @@ export function WaybillDocumentView({
   const containerNumber = String(trip?.container_number || parsedMeta.container_number || "").trim();
   const trailerNumber = String(trip?.trailer_number || parsedMeta.trailer_number || machine?.trailer_plate || "").trim();
 
+  const effectiveLogo = resolveCompanyLogoUrl({ logo_url: companyLogo, name: companyName }, companyName);
+
   const statusLabel =
     trip?.status === "in_progress"
       ? "In Transit"
@@ -119,9 +122,9 @@ export function WaybillDocumentView({
         {/* Carrier Info */}
         <div className="space-y-1.5 max-w-[56%]">
           <div className="flex items-center gap-3">
-            {companyLogo ? (
+            {effectiveLogo ? (
               <img
-                src={companyLogo}
+                src={effectiveLogo}
                 alt={companyName}
                 crossOrigin="anonymous"
                 className="h-14 w-auto max-w-[210px] object-contain shrink-0"
@@ -143,7 +146,7 @@ export function WaybillDocumentView({
             )}
           </div>
 
-          {companyLogo && (
+          {effectiveLogo && (
             <div className="text-xs font-black tracking-tight text-slate-950 uppercase">
               {companyName}
             </div>

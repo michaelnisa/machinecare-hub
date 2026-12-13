@@ -3,7 +3,15 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectLabel,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { supabase } from "@/integrations/supabase/client";
@@ -17,6 +25,12 @@ import {
   type ReceiptLineItem,
   type AccountantReceipt,
 } from "@/services/accountantService";
+import { SearchableVehicleSelect } from "@/components/fleet/SearchableVehicleSelect";
+import { SAFE_MACHINE_COLUMNS, parseMachine, type FleetVehicle } from "@/lib/fleet-metadata";
+import {
+  STANDARD_EXPENSE_CATEGORIES,
+  composeExpenseNotes,
+} from "@/lib/expenseCategories";
 import {
   Wrench,
   Package,
@@ -26,10 +40,8 @@ import {
   Receipt,
   CheckCircle2,
   FileText,
-  DollarSign,
   Truck,
-  CreditCard,
-  Building2,
+  Container,
 } from "lucide-react";
 
 interface CreateReceiptModalProps {
@@ -93,6 +105,7 @@ export function CreateReceiptModal({
   const [category, setCategory] = useState("Spare Parts");
   const [payeeName, setPayeeName] = useState("");
   const [machineId, setMachineId] = useState(defaultMachineId || "");
+  const [trailerId, setTrailerId] = useState("");
   const [workOrderId, setWorkOrderId] = useState(defaultWorkOrderId || "");
   const [amount, setAmount] = useState<number>(0);
   const [currency, setCurrency] = useState("TZS");
@@ -114,10 +127,40 @@ export function CreateReceiptModal({
   const [attachmentPreview, setAttachmentPreview] = useState<string | null>(null);
 
   // Entities for Selection
-  const [machines, setMachines] = useState<Array<{ id: string; name: string; plate_number: string | null }>>([]);
+  const [fleetVehicles, setFleetVehicles] = useState<FleetVehicle[]>([]);
   const [workOrders, setWorkOrders] = useState<Array<{ id: string; title: string; wo_number: number | null; machine_id: string }>>([]);
   const [suppliers, setSuppliers] = useState<Array<{ id: string; name: string }>>([]);
   const [vendors, setVendors] = useState<Array<{ id: string; name: string }>>([]);
+
+  const truckVehicles = useMemo(
+    () => fleetVehicles.filter((v) => !v.is_trailer && v.category !== "Trailer"),
+    [fleetVehicles]
+  );
+
+  const trailerVehicles = useMemo(() => {
+    const standalone = fleetVehicles.filter((v) => v.is_trailer || v.category === "Trailer");
+    const seen = new Set(
+      standalone.map((t) => String(t.plate_number || t.name || "").trim().toLowerCase()).filter(Boolean)
+    );
+    const extras: FleetVehicle[] = [];
+    for (const v of truckVehicles) {
+      const lp = String(v.linked_trailer_plate || v.trailer_plate || "").trim();
+      if (!lp || seen.has(lp.toLowerCase())) continue;
+      seen.add(lp.toLowerCase());
+      extras.push({
+        ...v,
+        id: `linked-trailer::${lp}`,
+        name: v.linked_trailer_name || `Trailer ${lp}`,
+        plate_number: lp,
+        vehicle_code: `TRL-${lp}`,
+        category: "Trailer",
+        is_trailer: true,
+        has_trailer: true,
+        trailer_plate: lp,
+      });
+    }
+    return [...standalone, ...extras];
+  }, [fleetVehicles, truckVehicles]);
 
   // Load dropdown resources
   useEffect(() => {
@@ -129,13 +172,13 @@ export function CreateReceiptModal({
     }
 
     (async () => {
-      // 1. Machines
+      // 1. Machines (vehicles + trailers)
       const { data: machs } = await supabase
         .from("machines")
-        .select("id, name, plate_number")
+        .select(SAFE_MACHINE_COLUMNS)
         .eq("organisation_id", organisation.id)
         .order("name");
-      if (machs) setMachines(machs);
+      if (machs) setFleetVehicles(machs.map((m: any, idx: number) => parseMachine(m, idx)));
 
       // 2. Work Orders
       const { data: wos } = await supabase
@@ -251,6 +294,24 @@ export function CreateReceiptModal({
 
     setLoading(true);
     try {
+      const selectedTrailer = trailerId
+        ? trailerVehicles.find((t) => t.id === trailerId)
+        : undefined;
+      const trailerLabel = selectedTrailer
+        ? selectedTrailer.plate_number
+          ? `${selectedTrailer.plate_number}${selectedTrailer.name && selectedTrailer.name !== selectedTrailer.plate_number ? ` (${selectedTrailer.name})` : ""}`
+          : selectedTrailer.name
+        : null;
+      const resolvedMachineId =
+        machineId ||
+        (selectedTrailer && !selectedTrailer.id.startsWith("linked-trailer::")
+          ? selectedTrailer.id
+          : null);
+      const composedNotes = composeExpenseNotes({
+        trailerLabel,
+        details: notes,
+      });
+
       const res = await createAccountantReceipt(
         {
           organisation_id: organisation.id,
@@ -258,7 +319,7 @@ export function CreateReceiptModal({
           title: title.trim(),
           category,
           payee_name: payeeName.trim(),
-          machine_id: machineId || null,
+          machine_id: resolvedMachineId,
           work_order_id: workOrderId || null,
           amount,
           currency,
@@ -268,7 +329,7 @@ export function CreateReceiptModal({
           paid_by_name: paidByName.trim() || null,
           received_by_name: receivedByName.trim() || null,
           items: validItems,
-          notes: notes.trim() || null,
+          notes: composedNotes || null,
           status,
         },
         attachmentFile
@@ -346,12 +407,27 @@ export function CreateReceiptModal({
                 <SelectTrigger className="h-8 text-xs mt-1">
                   <SelectValue placeholder="Select category" />
                 </SelectTrigger>
-                <SelectContent>
-                  {CATEGORIES_BY_TYPE[receiptType].map((cat) => (
-                    <SelectItem key={cat} value={cat} className="text-xs">
-                      {cat}
-                    </SelectItem>
-                  ))}
+                <SelectContent className="max-h-72">
+                  <SelectGroup>
+                    <SelectLabel className="text-[10px] uppercase tracking-wider text-muted-foreground">
+                      Operating &amp; Direct Expense Categories
+                    </SelectLabel>
+                    {STANDARD_EXPENSE_CATEGORIES.map((c) => (
+                      <SelectItem key={c.key} value={c.label} className="text-xs">
+                        {c.label}
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
+                  <SelectGroup>
+                    <SelectLabel className="text-[10px] uppercase tracking-wider text-muted-foreground">
+                      Workshop &amp; Service Sub-Categories
+                    </SelectLabel>
+                    {CATEGORIES_BY_TYPE[receiptType].map((cat) => (
+                      <SelectItem key={cat} value={cat} className="text-xs">
+                        {cat}
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
                 </SelectContent>
               </Select>
             </div>
@@ -406,27 +482,38 @@ export function CreateReceiptModal({
             </div>
           </div>
 
-          {/* Vehicle & Work Order Linking */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 p-3 bg-muted/40 rounded-xl border border-border">
+          {/* Vehicle, Trailer & Work Order Linking */}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 p-3 bg-muted/40 rounded-xl border border-border">
             <div>
-              <Label className="text-xs font-medium flex items-center gap-1.5">
-                <Truck className="h-3.5 w-3.5 text-primary" /> Target Machine / Vehicle
+              <Label className="text-xs font-medium flex items-center gap-1.5 mb-1">
+                <Truck className="h-3.5 w-3.5 text-primary" /> Target Vehicle (Searchable)
               </Label>
-              <Select value={machineId} onValueChange={(val) => setMachineId(val === "none" ? "" : val)}>
-                <SelectTrigger className="h-8 text-xs mt-1">
-                  <SelectValue placeholder="Select vehicle / machine (optional)" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="none" className="text-xs text-muted-foreground">
-                    None / General Inventory
-                  </SelectItem>
-                  {machines.map((m) => (
-                    <SelectItem key={m.id} value={m.id} className="text-xs">
-                      {m.plate_number ? `${m.plate_number} — ${m.name}` : m.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <SearchableVehicleSelect
+                vehicles={truckVehicles}
+                value={machineId || "none"}
+                onChange={(val) => setMachineId(!val || val === "none" ? "" : val)}
+                mode="vehicle"
+                allowGeneralOption
+                generalOptionValue="none"
+                generalOptionLabel="None / General Company Expense"
+                placeholder="Search vehicle plate or name..."
+              />
+            </div>
+
+            <div>
+              <Label className="text-xs font-medium flex items-center gap-1.5 mb-1">
+                <Container className="h-3.5 w-3.5 text-primary" /> Trailer (Searchable — Optional)
+              </Label>
+              <SearchableVehicleSelect
+                vehicles={trailerVehicles}
+                value={trailerId || "none"}
+                onChange={(val) => setTrailerId(!val || val === "none" ? "" : val)}
+                mode="trailer"
+                allowGeneralOption
+                generalOptionValue="none"
+                generalOptionLabel="No Trailer Assigned"
+                placeholder="Search trailer plate or name..."
+              />
             </div>
 
             <div>
@@ -434,7 +521,7 @@ export function CreateReceiptModal({
                 <Wrench className="h-3.5 w-3.5 text-primary" /> Linked Work Order (Optional)
               </Label>
               <Select value={workOrderId} onValueChange={(val) => setWorkOrderId(val === "none" ? "" : val)}>
-                <SelectTrigger className="h-8 text-xs mt-1">
+                <SelectTrigger className="h-10 text-xs mt-1">
                   <SelectValue placeholder="Link to work order" />
                 </SelectTrigger>
                 <SelectContent>
@@ -646,14 +733,14 @@ export function CreateReceiptModal({
             </div>
           </div>
 
-          {/* Notes */}
+          {/* Detailed Expense Purpose & Notes */}
           <div>
-            <Label className="text-xs font-medium">Internal Notes & Remarks</Label>
+            <Label className="text-xs font-medium">Detailed Description — What Is This Expense For?</Label>
             <Textarea
-              placeholder="e.g. Approved under PO-2026-081. Emergency roadside purchase."
+              placeholder="Write in full detail what this payment/expense is for, including vehicle/trailer repairs, invoice reference, or authorization remarks..."
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
-              className="text-xs min-h-[60px] mt-1"
+              className="text-xs min-h-[84px] mt-1"
             />
           </div>
 

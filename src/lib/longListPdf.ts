@@ -1,4 +1,5 @@
 import jsPDF from "jspdf";
+import { loadLogoAsDataUrl, resolveCompanyLogoUrl } from "@/components/CompanyBrandLogo";
 
 export interface PdfTableColumn {
   key: string;
@@ -25,6 +26,10 @@ export interface StructuredLongListPdfOptions {
   fileName: string;
   orientation?: "portrait" | "landscape";
   organisationName: string;
+  /** Optional company logo URL (falls back to Logistixware logo when applicable). */
+  logoUrl?: string | null;
+  /** Optional preloaded PNG/JPEG data URL used by native jsPDF vector export. */
+  logoDataUrl?: string | null;
   title: string;
   subtitle?: string;
   metaLines?: Array<{ label: string; value: string }>;
@@ -131,11 +136,29 @@ export function buildStructuredLongListPdf(options: StructuredLongListPdfOptions
       pdf.rect(marginX, y, usableWidth, 1.5, "F");
       y += 4.5;
 
+      // Optional embedded company logo on the left of the letterhead
+      let textLeftX = marginX;
+      let logoBottomY = y;
+      if (options.logoDataUrl && options.logoDataUrl.startsWith("data:image/")) {
+        try {
+          const isJpeg =
+            options.logoDataUrl.startsWith("data:image/jpeg") ||
+            options.logoDataUrl.startsWith("data:image/jpg");
+          const imgFormat = isJpeg ? "JPEG" : "PNG";
+          const logoBoxSize = 15;
+          pdf.addImage(options.logoDataUrl, imgFormat, marginX, y - 2.5, logoBoxSize, logoBoxSize, undefined, "FAST");
+          textLeftX = marginX + logoBoxSize + 3.5;
+          logoBottomY = y - 2.5 + logoBoxSize;
+        } catch {
+          // non-fatal if logo data cannot be parsed by jsPDF
+        }
+      }
+
       // Left title block
       pdf.setFont("helvetica", "bold");
       pdf.setFontSize(13);
       pdf.setTextColor(15, 23, 42);
-      pdf.text(sanitizeCell(options.organisationName).toUpperCase(), marginX, y);
+      pdf.text(sanitizeCell(options.organisationName).toUpperCase(), textLeftX, y);
 
       // Right metadata block
       const meta = options.metaLines || [];
@@ -153,21 +176,21 @@ export function buildStructuredLongListPdf(options: StructuredLongListPdfOptions
       pdf.setFont("helvetica", "bold");
       pdf.setFontSize(10);
       pdf.setTextColor(30, 41, 59);
-      pdf.text(sanitizeCell(options.title), marginX, y);
+      pdf.text(sanitizeCell(options.title), textLeftX, y);
 
       if (options.subtitle) {
         y += 4;
         pdf.setFont("helvetica", "normal");
         pdf.setFontSize(7.8);
         pdf.setTextColor(100, 116, 139);
-        const subLines = pdf.splitTextToSize(sanitizeCell(options.subtitle), usableWidth * 0.72);
-        pdf.text(subLines, marginX, y);
+        const subLines = pdf.splitTextToSize(sanitizeCell(options.subtitle), usableWidth * 0.66);
+        pdf.text(subLines, textLeftX, y);
         y += subLines.length * 3.4;
       } else {
         y += 3.5;
       }
 
-      y = Math.max(y, metaY) + 1.5;
+      y = Math.max(y, metaY, logoBottomY) + 1.5;
       pdf.setDrawColor(15, 23, 42);
       pdf.setLineWidth(0.5);
       pdf.line(marginX, y, pageWidth - marginX, y);
@@ -448,6 +471,24 @@ export function exportStructuredLongListPdf(options: StructuredLongListPdfOption
 }
 
 /**
+ * Async version of exportStructuredLongListPdf that preloads the company logo as a
+ * base64 data URL before rendering the vector PDF so the company logo appears on Page 1.
+ */
+export async function exportStructuredLongListPdfWithLogo(
+  options: StructuredLongListPdfOptions
+): Promise<{ pageCount: number; fileName: string }> {
+  const resolvedLogo =
+    options.logoUrl ||
+    resolveCompanyLogoUrl({ name: options.organisationName }, options.organisationName);
+  const logoDataUrl = options.logoDataUrl || (await loadLogoAsDataUrl(resolvedLogo));
+  return exportStructuredLongListPdf({
+    ...options,
+    logoUrl: resolvedLogo,
+    logoDataUrl,
+  });
+}
+
+/**
  * Prints a long structured table via an isolated hidden iframe so:
  *  - Radix Dialog transforms / overflow containers NEVER clip multi-page prints
  *  - Table headers automatically repeat on every printed page (thead { display: table-header-group })
@@ -524,6 +565,14 @@ export function printStructuredLongListHtml(options: StructuredLongListPdfOption
           .join("")}</div>`
       : "";
 
+  const effectiveLogoUrl =
+    options.logoDataUrl ||
+    options.logoUrl ||
+    resolveCompanyLogoUrl({ name: options.organisationName }, options.organisationName);
+  const logoHtml = effectiveLogoUrl
+    ? `<img src="${escapeHtml(effectiveLogoUrl)}" alt="${escapeHtml(options.organisationName)}" class="org-logo" crossorigin="anonymous" />`
+    : "";
+
   const html = `<!doctype html>
 <html lang="en">
 <head>
@@ -551,6 +600,22 @@ export function printStructuredLongListHtml(options: StructuredLongListPdfOption
       justify-content: space-between;
       align-items: flex-start;
       gap: 16px;
+    }
+    .doc-brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .org-logo {
+      height: 44px;
+      width: auto;
+      max-width: 110px;
+      object-fit: contain;
+      border: 1px solid #e2e8f0;
+      border-radius: 6px;
+      padding: 2px;
+      background: #ffffff;
+      flex-shrink: 0;
     }
     .org-name { font-size: 15px; font-weight: 800; letter-spacing: 0.04em; text-transform: uppercase; }
     .doc-title { font-size: 11.5px; font-weight: 700; color: #334155; margin-top: 2px; }
@@ -629,10 +694,13 @@ export function printStructuredLongListHtml(options: StructuredLongListPdfOption
 </head>
 <body>
   <div class="doc-header">
-    <div>
-      <div class="org-name">${escapeHtml(options.organisationName)}</div>
-      <div class="doc-title">${escapeHtml(options.title)}</div>
-      ${options.subtitle ? `<div class="doc-sub">${escapeHtml(options.subtitle)}</div>` : ""}
+    <div class="doc-brand">
+      ${logoHtml}
+      <div>
+        <div class="org-name">${escapeHtml(options.organisationName)}</div>
+        <div class="doc-title">${escapeHtml(options.title)}</div>
+        ${options.subtitle ? `<div class="doc-sub">${escapeHtml(options.subtitle)}</div>` : ""}
+      </div>
     </div>
     <div class="doc-meta">${metaHtml}</div>
   </div>
@@ -693,14 +761,39 @@ export function printHtmlInIsolatedIframe(html: string): void {
   };
 
   win.addEventListener("afterprint", cleanup, { once: true });
-  setTimeout(() => {
+
+  const triggerPrint = () => {
     try {
       win.focus();
       win.print();
     } catch {
       window.print();
     }
-  }, 180);
+  };
+
+  // Wait for any embedded company logo images to finish loading before opening the print dialog
+  const imgs = Array.from(doc.images || []);
+  const pendingImgs = imgs.filter((img) => !img.complete);
+  if (pendingImgs.length === 0) {
+    setTimeout(triggerPrint, 180);
+  } else {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      setTimeout(triggerPrint, 120);
+    };
+    let remaining = pendingImgs.length;
+    const onDone = () => {
+      remaining -= 1;
+      if (remaining <= 0) finish();
+    };
+    pendingImgs.forEach((img) => {
+      img.addEventListener("load", onDone, { once: true });
+      img.addEventListener("error", onDone, { once: true });
+    });
+    setTimeout(finish, 1800);
+  }
   setTimeout(cleanup, 60000);
 }
 

@@ -40,10 +40,11 @@ import {
   type ManagedBudgetEntry,
 } from "@/services/dailyBudgetApprovalService";
 import {
-  exportStructuredLongListPdf,
+  exportStructuredLongListPdfWithLogo,
   printStructuredLongListHtml,
   type StructuredLongListPdfOptions,
 } from "@/lib/longListPdf";
+import { resolveCompanyLogoUrl } from "@/components/CompanyBrandLogo";
 
 interface BudgetApprovalReviewDialogProps {
   open: boolean;
@@ -51,6 +52,7 @@ interface BudgetApprovalReviewDialogProps {
   batch: DailyBudgetApprovalBatch<ManagedBudgetEntry> | null;
   orgId: string;
   organisationName: string;
+  logoUrl?: string | null;
   canApprove: boolean;
   actor: BudgetApprovalActor;
   onUpdated: () => Promise<void> | void;
@@ -62,6 +64,7 @@ export function BudgetApprovalReviewDialog({
   batch,
   orgId,
   organisationName,
+  logoUrl,
   canApprove,
   actor,
   onUpdated,
@@ -117,6 +120,7 @@ export function BudgetApprovalReviewDialog({
       fileName: `Management_Budget_Payment_Decision_${budgetDate}.pdf`,
       orientation: "landscape",
       organisationName: organisationName || "MachineCare Fleet Operations",
+      logoUrl: logoUrl || resolveCompanyLogoUrl({ id: orgId, name: organisationName }, organisationName),
       title: `MANAGEMENT BUDGET PAYMENT AUTHORIZATION — ${budgetDate}`,
       subtitle: `Submitted by ${batch?.submittedByName || "Accountant"} · Selective Pay / Do Not Pay authorization with rejection reasons.`,
       metaLines: [
@@ -268,8 +272,8 @@ export function BudgetApprovalReviewDialog({
                   type="button"
                   size="sm"
                   variant="outline"
-                  onClick={() => {
-                    const res = exportStructuredLongListPdf(buildPdfSpec());
+                  onClick={async () => {
+                    const res = await exportStructuredLongListPdfWithLogo(buildPdfSpec());
                     toast.success(`Downloaded ${res.fileName} (${res.pageCount} page${res.pageCount === 1 ? "" : "s"})`);
                   }}
                   className="h-8 text-xs gap-1.5 border-primary/40 text-primary hover:bg-primary/10 font-semibold"

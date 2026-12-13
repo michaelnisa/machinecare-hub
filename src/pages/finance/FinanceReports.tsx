@@ -12,6 +12,7 @@ import {
 } from "@/components/ui/select";
 import { formatMoney, formatDate } from "@/lib/format";
 import { FinanceNavHeader } from "./FinanceNavHeader";
+import { CompanyBrandLogo } from "@/components/CompanyBrandLogo";
 import {
   getFinancialOverview,
   type FinancialOverviewMetrics,
@@ -147,17 +148,11 @@ export default function FinanceReports() {
         {/* Statement Header */}
         <div className="border-b border-border pb-6 flex flex-wrap justify-between items-start gap-4">
           <div className="flex items-center gap-3.5">
-            {organisation?.logo_url ? (
-              <img
-                src={organisation.logo_url}
-                alt={organisation?.name || "Company Logo"}
-                className="h-14 w-auto max-w-[160px] object-contain rounded"
-              />
-            ) : (
-              <div className="h-12 w-12 rounded-lg bg-primary/10 border border-primary/20 flex items-center justify-center text-primary font-bold text-xl">
-                {(organisation?.name || "MC").substring(0, 2).toUpperCase()}
-              </div>
-            )}
+            <CompanyBrandLogo
+              logoUrl={organisation?.logo_url}
+              companyName={organisation?.name || "MachineCare Hub"}
+              className="h-14 w-14 rounded-lg border border-slate-200"
+            />
             <div>
               <h2 className="text-2xl font-bold tracking-tight text-foreground">
                 {organisation?.name || "MachineCare Hub"}
