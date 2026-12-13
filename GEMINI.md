@@ -4,10 +4,10 @@ description: Mandatory freeze & independence rule for the Logistixware account (
 
 # Logistixware Account Freeze & Independence Policy (MANDATORY)
 
-The **Logistixware** account (`organisation_id = df6b0c4b-e56b-4694-838a-0381eb480043`) is **CLOSED, FROZEN, and INDEPENDENT** as of `2026-12-09`.
+The **Logistixware** account (`organisation_id = df6b0c4b-e56b-4694-838a-0381eb480043`) is **CLOSED, FROZEN, and INDEPENDENT** (re-frozen `2026-12-13`).
 
 - **Frozen independent branch:** `logistixware-prod`
-- **Frozen release tag:** `logistixware-release-2026-12-09`
+- **Frozen release tag:** `logistixware-release-2026-12-13` (prior baseline: `logistixware-release-2026-12-09`)
 - **Runtime freeze guard:** `src/lib/logistixwareFreeze.ts` (`isLogistixwareFrozenAccount`, `shouldApplyLogisticsFleetChange`)
 - **Database freeze flag:** `public.organisations.is_frozen = true` for `df6b0c4b-e56b-4694-838a-0381eb480043`
 
