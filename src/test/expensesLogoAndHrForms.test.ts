@@ -1,13 +1,20 @@
 import { describe, it, expect } from "vitest";
 import {
   STANDARD_EXPENSE_CATEGORIES,
+  STANDARD_EXPENSE_CODES,
+  normalizeExpensesCode,
   composeExpenseNotes,
   parseExpenseNotes,
   formatExpenseCategoryLabel,
   getReceiptTypeForExpenseCategory,
   getKpiBucketForExpenseCategory,
 } from "@/lib/expenseCategories";
-import { EXPENSE_CODE_PRESETS, suggestExpenseCode } from "@/lib/dailyBudgetUtils";
+import {
+  EXPENSE_CODE_PRESETS,
+  suggestExpenseCode,
+  parseBudgetImportGrid,
+  buildDailyBudgetPeriodSummary,
+} from "@/lib/dailyBudgetUtils";
 import { BUDGET_CATEGORIES } from "@/components/finance/DailyBudgetLedger";
 import {
   LOGISTIXWARE_DEFAULT_LOGO,
@@ -74,6 +81,40 @@ describe("24 Standard Expense Categories for Record Expenses & Budgets", () => {
     expect(getKpiBucketForExpenseCategory("parking_charges")).toBe("trip");
     expect(getKpiBucketForExpenseCategory("salaries_and_wages")).toBe("other");
     expect(suggestExpenseCode("Auditing fee 2024")).toBe("EXP-AUDIT");
+  });
+
+  it("exposes all 24 items directly in Expenses Code and preserves clean labels across budgets & Excel imports", () => {
+    expect(STANDARD_EXPENSE_CODES.length).toBe(24);
+    for (const label of EXPECTED_24_CATEGORIES) {
+      expect(STANDARD_EXPENSE_CODES).toContain(label);
+      expect(normalizeExpensesCode(label)).toBe(label);
+      expect(normalizeExpensesCode(label.toLowerCase())).toBe(label);
+    }
+    expect(normalizeExpensesCode("Auditing fee 2024")).toBe("Auditing fee");
+    expect(normalizeExpensesCode("exp-fuel")).toBe("EXP-FUEL");
+
+    const parsed = parseBudgetImportGrid(
+      [
+        ["DESCRIPTION", "EXPENSES FOR", "EXPENSES CODE", "REQUESTED BY", "AMOUNT (TSH)", "DATE"],
+        ["Monthly office rent", "HQ Shamo Tower", "Office & Yard Rent", "Finance", "3500000", "2026-12-13"],
+        ["Staff payroll statutory", "All Staff", "SDL", "HR", "420000", "2026-12-13"],
+        ["Cement & aggregate order", "Site A", "Aggregate purchases & cement", "Ops", "1800000", "2026-12-13"],
+      ],
+      "2026-12-13"
+    );
+    expect(parsed.items.length).toBe(3);
+    expect(parsed.items[0].expenses_code).toBe("Office & Yard Rent");
+    expect(parsed.items[1].expenses_code).toBe("SDL");
+    expect(parsed.items[2].expenses_code).toBe("Aggregate purchases & cement");
+
+    const summary = buildDailyBudgetPeriodSummary(
+      parsed.items.map((it, i) => ({ id: `r-${i}`, ...it })),
+      { period: "monthly", monthValue: "2026-12" }
+    );
+    const codeLabels = summary.byExpenseCode.map((b) => b.label);
+    expect(codeLabels).toContain("Office & Yard Rent");
+    expect(codeLabels).toContain("SDL");
+    expect(codeLabels).toContain("Aggregate purchases & cement");
   });
 });
 

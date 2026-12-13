@@ -26,6 +26,7 @@ import {
   type AccountantReceipt,
 } from "@/services/accountantService";
 import { SearchableVehicleSelect } from "@/components/fleet/SearchableVehicleSelect";
+import { ExpensesCodeSelect } from "@/components/finance/ExpensesCodeSelect";
 import { SAFE_MACHINE_COLUMNS, parseMachine, type FleetVehicle } from "@/lib/fleet-metadata";
 import {
   STANDARD_EXPENSE_CATEGORIES,
@@ -207,10 +208,14 @@ export function CreateReceiptModal({
     })();
   }, [open, organisation?.id, profile?.full_name]);
 
-  // Sync category options on type change
+  // Sync default Expenses Code on type change
   useEffect(() => {
-    const defaultCat = CATEGORIES_BY_TYPE[receiptType][0] || "Spare Parts";
-    setCategory(defaultCat);
+    const defaultByType: Record<ReceiptType, string> = {
+      spare_part: "Spare parts",
+      maintenance_service: "Labour charge-maintenance",
+      other_service: "General Office Expenses",
+    };
+    setCategory(defaultByType[receiptType] || "Spare parts");
   }, [receiptType]);
 
   // Line item handlers
@@ -402,34 +407,17 @@ export function CreateReceiptModal({
               />
             </div>
             <div>
-              <Label className="text-xs font-medium">Category</Label>
-              <Select value={category} onValueChange={setCategory}>
-                <SelectTrigger className="h-8 text-xs mt-1">
-                  <SelectValue placeholder="Select category" />
-                </SelectTrigger>
-                <SelectContent className="max-h-72">
-                  <SelectGroup>
-                    <SelectLabel className="text-[10px] uppercase tracking-wider text-muted-foreground">
-                      Operating &amp; Direct Expense Categories
-                    </SelectLabel>
-                    {STANDARD_EXPENSE_CATEGORIES.map((c) => (
-                      <SelectItem key={c.key} value={c.label} className="text-xs">
-                        {c.label}
-                      </SelectItem>
-                    ))}
-                  </SelectGroup>
-                  <SelectGroup>
-                    <SelectLabel className="text-[10px] uppercase tracking-wider text-muted-foreground">
-                      Workshop &amp; Service Sub-Categories
-                    </SelectLabel>
-                    {CATEGORIES_BY_TYPE[receiptType].map((cat) => (
-                      <SelectItem key={cat} value={cat} className="text-xs">
-                        {cat}
-                      </SelectItem>
-                    ))}
-                  </SelectGroup>
-                </SelectContent>
-              </Select>
+              <Label className="text-xs font-medium">Expenses Code *</Label>
+              <div className="mt-1">
+                <ExpensesCodeSelect
+                  value={category}
+                  onChange={(val) => setCategory(val)}
+                  valueField="label"
+                  allowCustomValue
+                  placeholder="Search & select Expenses Code..."
+                  triggerClassName="h-8 text-xs"
+                />
+              </div>
             </div>
           </div>
 

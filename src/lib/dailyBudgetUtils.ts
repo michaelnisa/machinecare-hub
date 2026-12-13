@@ -1,4 +1,8 @@
 import { createRichXlsxWorkbook } from "@/lib/spreadsheetParser";
+import {
+  STANDARD_EXPENSE_CATEGORIES,
+  normalizeExpensesCode,
+} from "@/lib/expenseCategories";
 
 export interface ExpenseCodePreset {
   code: string;
@@ -635,12 +639,23 @@ export function buildDailyBudgetPeriodSummary(
       wb.balanceUsd = Number((wb.balanceUsd + s.balanceUsd).toFixed(2));
     }
 
-    const code = String(row.expenses_code || "").trim().toUpperCase() || suggestExpenseCode(row.category);
-    if (!codeMap.has(code)) {
-      const preset = EXPENSE_CODE_PRESETS.find((p) => p.code === code);
-      codeMap.set(code, {
-        key: code,
-        label: preset ? `${code} — ${preset.label}` : code,
+    const normalizedCode =
+      normalizeExpensesCode(row.expenses_code) || suggestExpenseCode(row.category);
+    const codeKey = normalizedCode.toLowerCase();
+    if (!codeMap.has(codeKey)) {
+      const stdMatch = STANDARD_EXPENSE_CATEGORIES.find(
+        (c) => c.label.toLowerCase() === codeKey
+      );
+      const preset = !stdMatch
+        ? EXPENSE_CODE_PRESETS.find((p) => p.code.toLowerCase() === codeKey)
+        : undefined;
+      codeMap.set(codeKey, {
+        key: normalizedCode,
+        label: stdMatch
+          ? stdMatch.label
+          : preset
+          ? `${preset.code} — ${preset.label}`
+          : normalizedCode,
         count: 0,
         amountTzs: 0,
         paidTzs: 0,
@@ -650,7 +665,7 @@ export function buildDailyBudgetPeriodSummary(
         balanceUsd: 0,
       });
     }
-    const cb = codeMap.get(code)!;
+    const cb = codeMap.get(codeKey)!;
     cb.count += 1;
     cb.amountTzs += s.amountTzs;
     cb.paidTzs += s.paidTzs;
@@ -991,9 +1006,15 @@ export function parseBudgetMoneyValue(raw: unknown): number {
  * Infers a budget category from an expense code or description when the Excel sheet omits Category.
  */
 export function inferBudgetCategory(code?: string | null, description?: string | null): string {
-  const normalizedCode = String(code || "").trim().toUpperCase();
-  if (normalizedCode) {
-    const preset = EXPENSE_CODE_PRESETS.find((p) => p.code === normalizedCode);
+  const cleanCode = normalizeExpensesCode(code);
+  if (cleanCode) {
+    const std = STANDARD_EXPENSE_CATEGORIES.find(
+      (c) => c.label.toLowerCase() === cleanCode.toLowerCase()
+    );
+    if (std) return std.label;
+    const preset = EXPENSE_CODE_PRESETS.find(
+      (p) => p.code.toUpperCase() === cleanCode.toUpperCase()
+    );
     if (preset) return preset.categoryMatch;
   }
   const d = String(description || "").toLowerCase();
@@ -1203,7 +1224,7 @@ export function parseBudgetImportGrid(
       continue;
     }
 
-    const rawCode = getCell(colCode).toUpperCase();
+    const rawCode = normalizeExpensesCode(getCell(colCode));
     const rawCat = getCell(colCat);
     const category = rawCat || inferBudgetCategory(rawCode, rawDesc);
     const expenses_code = rawCode || suggestExpenseCode(category);

@@ -258,7 +258,7 @@ export default function AccountantReceiptPrint() {
             <div className="text-[10px] font-bold uppercase text-slate-400 tracking-wider mb-1">Payee / Beneficiary</div>
             <div className="font-bold text-sm text-slate-900">{receipt.payee_name}</div>
             <div className="text-[11px] text-slate-600 mt-1">
-              Category: <strong>{formatExpenseCategoryLabel(receipt.category)}</strong>
+              Expenses Code: <strong>{formatExpenseCategoryLabel(receipt.category)}</strong>
             </div>
             {receipt.received_by_name && (
               <div className="text-[11px] text-slate-600">

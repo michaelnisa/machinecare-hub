@@ -56,9 +56,11 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { resolveCompanyLogoUrl } from "@/components/CompanyBrandLogo";
+import { ExpensesCodeSelect } from "@/components/finance/ExpensesCodeSelect";
 import {
   STANDARD_EXPENSE_CATEGORIES,
   EXPENSE_CATEGORY_GROUP_LABELS,
+  normalizeExpensesCode,
 } from "@/lib/expenseCategories";
 import { cn } from "@/lib/utils";
 import {
@@ -366,9 +368,9 @@ export function DailyBudgetLedger({
   const [formData, setFormData] = useState({
     description: "",
     expenses_for: "",
-    expenses_code: suggestExpenseCode(BUDGET_CATEGORIES[0]),
+    expenses_code: "Fuel",
     requested_by: "",
-    category: BUDGET_CATEGORIES[0],
+    category: "Fuel",
     truck_no: "",
     trip_id: "",
     amount_usd: "",
@@ -627,7 +629,11 @@ export function DailyBudgetLedger({
     const storageKey = `mc_daily_budget_${orgId || "default"}_${date}`;
 
     const resolvedExpensesFor = formData.expenses_for.trim();
-    const resolvedExpensesCode = formData.expenses_code.trim().toUpperCase() || suggestExpenseCode(formData.category);
+    const resolvedExpensesCode =
+      normalizeExpensesCode(formData.expenses_code) ||
+      (STANDARD_EXPENSE_CATEGORIES.some((c) => c.label === formData.category)
+        ? formData.category
+        : suggestExpenseCode(formData.category));
     const resolvedRequestedBy = formData.requested_by.trim() || profile?.full_name || "--";
     const nowIso = new Date().toISOString();
 
@@ -1053,9 +1059,9 @@ export function DailyBudgetLedger({
     setFormData({
       description: "",
       expenses_for: "",
-      expenses_code: suggestExpenseCode(BUDGET_CATEGORIES[0]),
+      expenses_code: "Fuel",
       requested_by: profile?.full_name || "",
-      category: BUDGET_CATEGORIES[0],
+      category: "Fuel",
       truck_no: "",
       trip_id: "",
       amount_usd: "",
@@ -1182,7 +1188,10 @@ export function DailyBudgetLedger({
         String(e.received_by || "").toLowerCase().includes(q) ||
         String(e.rejection_reason || "").toLowerCase().includes(q);
       const matchCategory =
-        categoryFilter === "all" || e.category === categoryFilter;
+        categoryFilter === "all" ||
+        String(e.category || "").toLowerCase() === categoryFilter.toLowerCase() ||
+        String(e.expenses_code || "").toLowerCase() === categoryFilter.toLowerCase() ||
+        normalizeExpensesCode(e.expenses_code).toLowerCase() === categoryFilter.toLowerCase();
       const matchApproval =
         approvalFilter === "all" ||
         normalizeBudgetApprovalStatus(e.approval_status) === approvalFilter;
@@ -2003,26 +2012,18 @@ export function DailyBudgetLedger({
             />
           </div>
 
-          <Select value={categoryFilter} onValueChange={setCategoryFilter}>
-            <SelectTrigger className="h-8 text-xs w-44 bg-background">
-              <SelectValue placeholder="All Categories" />
-            </SelectTrigger>
-            <SelectContent className="max-h-80">
-              <SelectItem value="all">All Categories ({entries.length})</SelectItem>
-              {BUDGET_CATEGORY_GROUPS.map((grp) => (
-                <SelectGroup key={grp.label}>
-                  <SelectLabel className="text-[10px] uppercase tracking-wider text-muted-foreground">
-                    {grp.label}
-                  </SelectLabel>
-                  {grp.items.map((cat) => (
-                    <SelectItem key={cat} value={cat}>
-                      {cat}
-                    </SelectItem>
-                  ))}
-                </SelectGroup>
-              ))}
-            </SelectContent>
-          </Select>
+          <div className="w-56">
+            <ExpensesCodeSelect
+              value={categoryFilter}
+              onChange={(val) => setCategoryFilter(val || "all")}
+              valueField="label"
+              allowAllOption
+              allOptionValue="all"
+              allOptionLabel={`All Expenses Codes (${entries.length})`}
+              placeholder="Filter Expenses Code..."
+              triggerClassName="h-8 text-xs"
+            />
+          </div>
 
           <Select value={approvalFilter} onValueChange={setApprovalFilter}>
             <SelectTrigger className="h-8 text-xs w-48 bg-background">
@@ -2205,8 +2206,8 @@ export function DailyBudgetLedger({
 
                       {/* 3. EXPENSES CODE */}
                       <td className="py-2.5 px-3">
-                        <Badge variant="outline" className="text-[10px] font-mono font-bold bg-muted/40">
-                          {row.expenses_code || suggestExpenseCode(row.category)}
+                        <Badge variant="outline" className="text-[10px] font-semibold bg-muted/40 whitespace-nowrap">
+                          {normalizeExpensesCode(row.expenses_code) || suggestExpenseCode(row.category)}
                         </Badge>
                       </td>
 
@@ -2635,35 +2636,29 @@ export function DailyBudgetLedger({
               <div className="space-y-1.5">
                 <Label className="text-xs font-bold">EXPENSES FOR</Label>
                 <Input
-                  placeholder="e.g. Truck T 482 DXK, Office & Yard Rent, SDL, NSSF..."
+                  placeholder="e.g. Truck T 482 DXK, Office, Dar–Lubumbashi Trip"
                   value={formData.expenses_for}
                   onChange={(e) => setFormData({ ...formData, expenses_for: e.target.value })}
                   className="text-xs"
-                  list="daily-expenses-for-datalist"
                 />
-                <datalist id="daily-expenses-for-datalist">
-                  {STANDARD_EXPENSE_CATEGORIES.map((c) => (
-                    <option key={c.key} value={c.label} />
-                  ))}
-                </datalist>
               </div>
 
               <div className="space-y-1.5">
                 <Label className="text-xs font-bold">EXPENSES CODE *</Label>
-                <Input
-                  placeholder="e.g. EXP-FUEL, EXP-POSHO, EXP-BORDER"
+                <ExpensesCodeSelect
                   value={formData.expenses_code}
-                  onChange={(e) => setFormData({ ...formData, expenses_code: e.target.value.toUpperCase() })}
-                  className="text-xs font-mono uppercase"
-                  list="daily-expense-codes-datalist"
+                  onChange={(val, def) =>
+                    setFormData((prev) => ({
+                      ...prev,
+                      expenses_code: val,
+                      category: def ? def.label : prev.category,
+                    }))
+                  }
+                  valueField="label"
+                  allowCustomValue
+                  placeholder="Choose Expenses Code..."
+                  triggerClassName="h-9 text-xs"
                 />
-                <datalist id="daily-expense-codes-datalist">
-                  {EXPENSE_CODE_PRESETS.map((p) => (
-                    <option key={p.code} value={p.code}>
-                      {p.code} — {p.label}
-                    </option>
-                  ))}
-                </datalist>
               </div>
 
               <div className="space-y-1.5">
@@ -2687,7 +2682,9 @@ export function DailyBudgetLedger({
                     setFormData((prev) => ({
                       ...prev,
                       category: val,
-                      expenses_code: suggestExpenseCode(val),
+                      expenses_code: STANDARD_EXPENSE_CATEGORIES.some((c) => c.label === val)
+                        ? val
+                        : prev.expenses_code || suggestExpenseCode(val),
                     }))
                   }
                 >
