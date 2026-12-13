@@ -28,7 +28,7 @@ import { DEFAULT_USD_TO_TZS_RATE } from "@/services/crossBorderCorridors";
 import { DEFAULT_PAYMENT_ACCOUNTS, type PaymentAccountSettings } from "@/components/TripReceiptDialog";
 import { parseCargoMeta, extractCleanCargo } from "@/lib/fleet-metadata";
 import { useAuth } from "@/contexts/AuthContext";
-import { isLogistixwareAccount } from "@/services/customerService";
+import { isLogistixwareAccount, resolveCompanyContactDetails } from "@/services/customerService";
 import { parsePaymentTerms, formatTermAmount } from "@/lib/payment-terms";
 import html2canvas from "html2canvas";
 import jsPDF from "jspdf";
@@ -275,9 +275,11 @@ export default function TripReceiptPrint() {
     ? (trip.client_order_no.toUpperCase().startsWith("INV-") ? trip.client_order_no.toUpperCase() : `INV-${trip.client_order_no.toUpperCase()}`)
     : `INV-${trip.id.slice(0, 8).toUpperCase()}`;
 
-  const companyName = org?.name || authOrg?.name || "Company Freight Operations";
-  const companyPhone = org?.phone || authOrg?.phone || "";
-  const companyAddress = org?.address || authOrg?.address || "";
+  const companyName = org?.name || authOrg?.name || "LOGISTIXWARE TANZANIA LIMITED";
+  const companyContact = resolveCompanyContactDetails(org || authOrg);
+  const companyPhone = companyContact.phone;
+  const companyAddress = companyContact.address;
+  const companyEmail = companyContact.email;
   const companyLogo = trip?.custom_logo_url || org?.logo_url || authOrg?.logo_url;
   const orgTin = (org as any)?.tin_number || (authOrg as any)?.tin_number;
   const orgVrn = (org as any)?.vrn_number || (authOrg as any)?.vrn_number;
@@ -350,6 +352,7 @@ export default function TripReceiptPrint() {
               companyName={companyName}
               companyPhone={companyPhone}
               companyAddress={companyAddress}
+              companyEmail={companyEmail}
               companyTin={companyTin}
               companyLogo={companyLogo}
               waybillRef={waybillRef}
@@ -396,14 +399,24 @@ export default function TripReceiptPrint() {
                     <div className="text-xs font-bold text-slate-900">{companyName}</div>
                   )}
                   <div className="text-[11px] text-slate-600 leading-tight pt-0.5">
-                    <div className="flex items-center gap-1 font-medium">
-                      <MapPin className="h-3 w-3 text-slate-400 shrink-0" />
-                      <span className="line-clamp-1">{companyAddress}</span>
+                    <div className="flex items-start gap-1 font-medium">
+                      <MapPin className="h-3 w-3 text-slate-400 shrink-0 mt-0.5" />
+                      <span>{companyAddress}</span>
                     </div>
-                    <div className="flex items-center gap-3 mt-0.5 text-[10px] text-slate-500">
+                    <div className="flex items-center flex-wrap gap-2 mt-0.5 text-[10px] text-slate-500">
                       <span>Tel: <strong className="text-slate-700">{companyPhone}</strong></span>
-                      <span>·</span>
-                      <span className="font-mono">{companyTin}</span>
+                      {companyEmail && (
+                        <>
+                          <span>·</span>
+                          <span>Email: <strong className="text-slate-700">{companyEmail}</strong></span>
+                        </>
+                      )}
+                      {companyTin && (
+                        <>
+                          <span>·</span>
+                          <span className="font-mono">{companyTin}</span>
+                        </>
+                      )}
                     </div>
                   </div>
                 </div>

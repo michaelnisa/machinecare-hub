@@ -31,6 +31,8 @@ export interface CorridorExpenseItem {
 
 export interface CorridorDriverPosho {
   tzs: number;
+  /** Optional alternate TZS Posho tiers the dispatcher can pick from (e.g. [450000, 300000]) */
+  tzsOptions?: number[];
   usd?: number;
   label: string;
 }
@@ -784,6 +786,169 @@ export const CROSS_BORDER_CORRIDORS: CrossBorderCorridor[] = [
       },
     ],
   },
+
+  // 11. KYELA → RWANDA
+  {
+    id: "kyela_rwanda",
+    name: "Kyela → Rwanda",
+    country: "Rwanda",
+    countryCode: "RW",
+    flag: "🇷🇼",
+    borderPost: "Kyela → Mbeya → Rusumo → Rwanda",
+    routeWaypoints: ["Kyela", "Mbeya", "Rusumo", "Kigali, Rwanda"],
+    defaultOrigin: "Kyela",
+    defaultDestination: "Rwanda",
+    estimatedRoundtripHours: 168, // 7 Days
+    description: "Transit route from Kyela to Rwanda via Rusumo OSBP.",
+    driverPosho: {
+      tzs: 800000,
+      usd: 0,
+      label: "TZS 800,000",
+    },
+    expenses: [
+      {
+        id: "kyela_rw_driver_posho",
+        title: "Driver Posho (Kyela → Rwanda)",
+        category: "other",
+        defaultAmountUsd: convertTzsToUsd(800000),
+        defaultAmountTzs: 800000,
+        localCurrency: "TZS",
+        defaultAmountLocal: 800000,
+        countryStage: "Driver Posho",
+        isRequired: true,
+        notes: "Standard Driver Posho allowance for Kyela to Rwanda (TZS 800,000).",
+      },
+      {
+        id: "kyela_rw_rusumo",
+        title: "Rusumo OSBP Border & Rwanda Road Toll",
+        category: "receipt",
+        defaultAmountUsd: 145,
+        defaultAmountTzs: convertUsdToTzs(145),
+        localCurrency: "RWF",
+        defaultAmountLocal: 195750,
+        countryStage: "Rwanda",
+        isRequired: false,
+        notes: "Rusumo One-Stop Border Post customs clearance and Rwanda heavy truck road toll.",
+      },
+    ],
+  },
+
+  // 12. IFAKARA → RWANDA
+  {
+    id: "ifakara_rwanda",
+    name: "Ifakara → Rwanda",
+    country: "Rwanda",
+    countryCode: "RW",
+    flag: "🇷🇼",
+    borderPost: "Ifakara → Morogoro → Rusumo → Rwanda",
+    routeWaypoints: ["Ifakara", "Morogoro", "Rusumo", "Kigali, Rwanda"],
+    defaultOrigin: "Ifakara",
+    defaultDestination: "Rwanda",
+    estimatedRoundtripHours: 168, // 7 Days
+    description: "Transit route from Ifakara to Rwanda via Rusumo OSBP.",
+    driverPosho: {
+      tzs: 800000,
+      usd: 0,
+      label: "TZS 800,000",
+    },
+    expenses: [
+      {
+        id: "ifakara_rw_driver_posho",
+        title: "Driver Posho (Ifakara → Rwanda)",
+        category: "other",
+        defaultAmountUsd: convertTzsToUsd(800000),
+        defaultAmountTzs: 800000,
+        localCurrency: "TZS",
+        defaultAmountLocal: 800000,
+        countryStage: "Driver Posho",
+        isRequired: true,
+        notes: "Standard Driver Posho allowance for Ifakara to Rwanda (TZS 800,000).",
+      },
+      {
+        id: "ifakara_rw_rusumo",
+        title: "Rusumo OSBP Border & Rwanda Road Toll",
+        category: "receipt",
+        defaultAmountUsd: 145,
+        defaultAmountTzs: convertUsdToTzs(145),
+        localCurrency: "RWF",
+        defaultAmountLocal: 195750,
+        countryStage: "Rwanda",
+        isRequired: false,
+        notes: "Rusumo One-Stop Border Post customs clearance and Rwanda heavy truck road toll.",
+      },
+    ],
+  },
+
+  // 13. DAR ES SALAAM → ESWATINI → UGANDA
+  {
+    id: "dar_eswatini_uganda",
+    name: "Dar es Salaam → Eswatini → Uganda",
+    country: "Eswatini & Uganda",
+    countryCode: "SZ-UG",
+    flag: "🇸🇿",
+    borderPost: "Tunduma → Kazungula → Martins Drift → Oshoek → Mtukula → Uganda",
+    routeWaypoints: ["Dar es Salaam", "Tunduma", "Kazungula", "Oshoek (Eswatini)", "Mtukula", "Kampala, Uganda"],
+    defaultOrigin: "Dar es Salaam",
+    defaultDestination: "Eswatini → Uganda",
+    estimatedRoundtripHours: 432, // 18 Days
+    description: "Multi-leg regional corridor from Dar es Salaam to Eswatini and onward to Uganda.",
+    driverPosho: {
+      tzs: 450000,
+      tzsOptions: [450000, 300000],
+      usd: 500,
+      label: "TZS 450,000 / 300,000 + $500 USD",
+    },
+    expenses: [
+      {
+        id: "dar_sz_ug_driver_posho_tzs",
+        title: "Driver Posho — Local Leg (TZS 450,000)",
+        category: "other",
+        defaultAmountUsd: convertTzsToUsd(450000),
+        defaultAmountTzs: 450000,
+        localCurrency: "TZS",
+        defaultAmountLocal: 450000,
+        countryStage: "Driver Posho",
+        isRequired: true,
+        notes: "Selectable Local Leg Driver Posho for Dar es Salaam → Eswatini → Uganda (TZS 450,000 or TZS 300,000).",
+      },
+      {
+        id: "dar_sz_ug_driver_posho_usd",
+        title: "Driver Posho — Cross-Border Allowance ($500 USD)",
+        category: "other",
+        defaultAmountUsd: 500,
+        defaultAmountTzs: convertUsdToTzs(500),
+        localCurrency: "USD",
+        defaultAmountLocal: 500,
+        countryStage: "Driver Posho",
+        isRequired: true,
+        notes: "Cross-border USD Driver Posho allowance for Dar es Salaam → Eswatini → Uganda ($500 USD).",
+      },
+      {
+        id: "dar_sz_ug_oshoek_border",
+        title: "Tunduma, Kazungula & Oshoek Eswatini Border Tolls",
+        category: "toll",
+        defaultAmountUsd: 220,
+        defaultAmountTzs: convertUsdToTzs(220),
+        localCurrency: "ZAR",
+        defaultAmountLocal: 4070,
+        countryStage: "Eswatini",
+        isRequired: false,
+        notes: "Southern corridor border permits, Kazungula Bridge, and Oshoek clearance.",
+      },
+      {
+        id: "dar_sz_ug_mtukula_border",
+        title: "Mtukula OSBP Border & Uganda Transit Fees",
+        category: "receipt",
+        defaultAmountUsd: 180,
+        defaultAmountTzs: convertUsdToTzs(180),
+        localCurrency: "USD",
+        defaultAmountLocal: 180,
+        countryStage: "Uganda",
+        isRequired: false,
+        notes: "Mtukula border customs, URA transit processing, and Uganda road fees.",
+      },
+    ],
+  },
 ];
 
 const CUSTOM_CORRIDORS_KEY = "mc_custom_cross_border_corridors";
@@ -867,9 +1032,12 @@ export function isPoshoCorridorExpense(item: Pick<CorridorExpenseItem, "id" | "t
  */
 export function buildCorridorPoshoExpenses(
   corridor: CrossBorderCorridor,
-  exchangeRate = DEFAULT_USD_TO_TZS_RATE
+  exchangeRate = DEFAULT_USD_TO_TZS_RATE,
+  poshoTzsOverride?: number
 ): CorridorExpenseItem[] {
   const safeRate = exchangeRate > 0 ? exchangeRate : DEFAULT_USD_TO_TZS_RATE;
+  const hasTzsOverride =
+    typeof poshoTzsOverride === "number" && Number.isFinite(poshoTzsOverride) && poshoTzsOverride > 0;
   const explicitPosho = (corridor.expenses || []).filter((e) => isPoshoCorridorExpense(e));
 
   if (explicitPosho.length > 0) {
@@ -887,9 +1055,15 @@ export function buildCorridorPoshoExpenses(
           isRequired: true,
         };
       }
-      const tzs = Math.round(Number(e.defaultAmountLocal ?? e.defaultAmountTzs) || 0);
+      const tzs = hasTzsOverride
+        ? Math.round(poshoTzsOverride!)
+        : Math.round(Number(e.defaultAmountLocal ?? e.defaultAmountTzs) || 0);
+      const updatedTitle = hasTzsOverride
+        ? e.title.replace(/TZS\s*[\d,]+/i, `TZS ${tzs.toLocaleString()}`)
+        : e.title;
       return {
         ...e,
+        title: updatedTitle,
         countryStage: "Driver Posho",
         localCurrency: "TZS",
         defaultAmountLocal: tzs,
@@ -902,19 +1076,19 @@ export function buildCorridorPoshoExpenses(
 
   const synthesized: CorridorExpenseItem[] = [];
   if (corridor.driverPosho) {
-    if (corridor.driverPosho.tzs > 0) {
-      const tzs = Math.round(corridor.driverPosho.tzs);
+    const tzsVal = hasTzsOverride ? Math.round(poshoTzsOverride!) : Math.round(corridor.driverPosho.tzs || 0);
+    if (tzsVal > 0) {
       synthesized.push({
         id: `${corridor.id}_driver_posho_tzs`,
         title: `Driver Posho (${corridor.name})`,
         category: "other",
-        defaultAmountTzs: tzs,
-        defaultAmountUsd: convertTzsToUsd(tzs, safeRate),
+        defaultAmountTzs: tzsVal,
+        defaultAmountUsd: convertTzsToUsd(tzsVal, safeRate),
         localCurrency: "TZS",
-        defaultAmountLocal: tzs,
+        defaultAmountLocal: tzsVal,
         countryStage: "Driver Posho",
         isRequired: true,
-        notes: `Automatic Route Driver Posho for ${corridor.name} (${corridor.driverPosho.label}).`,
+        notes: `Automatic Route Driver Posho for ${corridor.name} (TZS ${tzsVal.toLocaleString()}).`,
       });
     }
     if ((corridor.driverPosho.usd || 0) > 0) {

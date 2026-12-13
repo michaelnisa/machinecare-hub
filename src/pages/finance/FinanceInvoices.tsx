@@ -64,7 +64,11 @@ import {
 import { toast } from "sonner";
 import { CustomerSelect } from "@/components/fleet/CustomerSelect";
 import { PaymentTermsInput } from "@/components/fleet/PaymentTermsInput";
-import { isLogistixwareAccount } from "@/services/customerService";
+import {
+  isLogistixwareAccount,
+  resolveCompanyContactDetails,
+  getRegisteredCustomers,
+} from "@/services/customerService";
 import {
   parsePaymentTerms,
   formatPaymentScheduleSummary,
@@ -962,7 +966,11 @@ export default function FinanceInvoices() {
                 <Label htmlFor="clientName" className="text-xs font-medium">Customer / Client Name *</Label>
                 <CustomerSelect
                   value={clientName}
-                  onChange={(name) => setClientName(name)}
+                  onChange={(name, meta) => {
+                    setClientName(name);
+                    if (meta?.email) setClientEmail(meta.email);
+                    if (meta?.phone) setClientPhone(meta.phone);
+                  }}
                   organisation={organisation}
                   placeholder="Select registered customer or enter client name..."
                 />
@@ -1391,6 +1399,7 @@ export default function FinanceInvoices() {
       {/* Printable Invoice Modal */}
       {printInvoice && (() => {
         const isLogistix = isLogistixwareAccount(organisation);
+        const companyContact = resolveCompanyContactDetails(organisation);
         const isConsolidated =
           printInvoice.notes?.includes("[CONSOLIDATED_TRIPS:") ||
           (printInvoice.items && printInvoice.items.length > 1);
@@ -1459,18 +1468,18 @@ export default function FinanceInvoices() {
                           </div>
                         )}
                         <div className="text-[11px] text-slate-500 leading-snug space-y-0.5">
-                          <div className="flex items-center gap-1.5 font-medium text-slate-600">
-                            <MapPin className="h-3 w-3 text-slate-400 shrink-0" />
-                            <span>{organisation?.address || "Kurasini Industrial Area, Port Access Corridor · Dar es Salaam, Tanzania"}</span>
+                          <div className="flex items-start gap-1.5 font-medium text-slate-600">
+                            <MapPin className="h-3 w-3 text-slate-400 shrink-0 mt-0.5" />
+                            <span>{companyContact.address}</span>
                           </div>
                           <div className="flex items-center gap-2.5 text-[10px] text-slate-500 pt-0.5 flex-wrap">
-                            {organisation?.phone && (
-                              <span>Tel: <strong className="text-slate-700">{organisation.phone}</strong></span>
+                            {companyContact.phone && (
+                              <span>Tel: <strong className="text-slate-700">{companyContact.phone}</strong></span>
                             )}
-                            {organisation?.email && (
+                            {companyContact.email && (
                               <>
-                                {organisation?.phone && <span>·</span>}
-                                <span>Email: <strong className="text-slate-700">{organisation.email}</strong></span>
+                                {companyContact.phone && <span>·</span>}
+                                <span>Email: <strong className="text-slate-700">{companyContact.email}</strong></span>
                               </>
                             )}
                             {(organisation as any)?.tin_number && (
@@ -1541,19 +1550,62 @@ export default function FinanceInvoices() {
                     <span className="font-bold uppercase tracking-wider text-slate-400 text-[10px] block">
                       Billed To / Consignee
                     </span>
-                    <p className="text-base font-bold text-slate-950">{printInvoice.client_name}</p>
-                    {printInvoice.client_email && (
-                      <p className="text-slate-600 flex items-center gap-1.5">
-                        <Mail className="h-3 w-3 text-slate-400 shrink-0" />
-                        {printInvoice.client_email}
-                      </p>
-                    )}
-                    {printInvoice.client_phone && (
-                      <p className="text-slate-600 flex items-center gap-1.5">
-                        <Phone className="h-3 w-3 text-slate-400 shrink-0" />
-                        {printInvoice.client_phone}
-                      </p>
-                    )}
+                    {(() => {
+                      const matchedCust = getRegisteredCustomers(organisation).find(
+                        (c) =>
+                          c.name.trim().toLowerCase() ===
+                          String(printInvoice.client_name || "").trim().toLowerCase()
+                      );
+                      const displayEmail = printInvoice.client_email || matchedCust?.email;
+                      const displayPhone = printInvoice.client_phone || matchedCust?.phone;
+                      const cityCountry = [matchedCust?.city, matchedCust?.country]
+                        .filter(Boolean)
+                        .join(", ");
+                      return (
+                        <>
+                          <p className="text-base font-bold text-slate-950">{printInvoice.client_name}</p>
+                          {matchedCust?.address && (
+                            <p className="text-[11px] text-slate-600 flex items-start gap-1.5">
+                              <MapPin className="h-3 w-3 text-slate-400 shrink-0 mt-0.5" />
+                              <span>
+                                {matchedCust.address}
+                                {cityCountry ? ` · ${cityCountry}` : ""}
+                              </span>
+                            </p>
+                          )}
+                          {!matchedCust?.address && cityCountry && (
+                            <p className="text-[11px] text-slate-600 flex items-center gap-1.5">
+                              <MapPin className="h-3 w-3 text-slate-400 shrink-0" />
+                              <span>{cityCountry}</span>
+                            </p>
+                          )}
+                          {matchedCust?.contactDetails && (
+                            <p className="text-[11px] text-slate-600">
+                              Attn: <strong className="text-slate-700">{matchedCust.contactDetails}</strong>
+                            </p>
+                          )}
+                          {(matchedCust?.tin || matchedCust?.vrn) && (
+                            <p className="text-[10.5px] font-mono text-slate-600">
+                              {matchedCust?.tin ? `TIN: ${matchedCust.tin}` : ""}
+                              {matchedCust?.tin && matchedCust?.vrn ? " · " : ""}
+                              {matchedCust?.vrn ? `VRN: ${matchedCust.vrn}` : ""}
+                            </p>
+                          )}
+                          {displayEmail && (
+                            <p className="text-slate-600 flex items-center gap-1.5">
+                              <Mail className="h-3 w-3 text-slate-400 shrink-0" />
+                              {displayEmail}
+                            </p>
+                          )}
+                          {displayPhone && (
+                            <p className="text-slate-600 flex items-center gap-1.5">
+                              <Phone className="h-3 w-3 text-slate-400 shrink-0" />
+                              {displayPhone}
+                            </p>
+                          )}
+                        </>
+                      );
+                    })()}
                     <div className="text-[10px] text-slate-500 pt-1 border-t border-slate-200/60 mt-2">
                       Commercial Account · Payment Terms: <strong className="text-slate-700">{printPlan.rawTerms}</strong>
                     </div>

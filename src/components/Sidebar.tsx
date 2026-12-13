@@ -87,7 +87,7 @@ type NavGroup = { id: string; label: string; items: NavItem[] };
 export function Sidebar() {
   const { user, profile, organisation, signOut } = useAuth();
   const { isFleet, isGarage, isMixed } = useIndustry();
-  const { role, isManager, isOwner, isHr, isAccountant, departmentScope } = useUserRole();
+  const { role, isManager, isOwner, isHr, isAccountant, departmentScope, canApproveFuel } = useUserRole();
   const navigate = useNavigate();
   const { t } = useI18n();
 
@@ -378,6 +378,7 @@ export function Sidebar() {
           { to: "/fleet/live-map", label: "Live GPS Fleet", icon: MapPin },
           { to: "/live", label: "Live TV", icon: Tv },
           { to: "/fleet/trips", label: "Trips", icon: Route },
+          { to: "/fleet/customers", label: "Customers", icon: Building2 },
           ...(isLogistix ? [{ to: "/fleet/customer-order-requests", label: "Customer Order Request", icon: ClipboardList }] : []),
           { to: "/fleet/approvals", label: "Approvals", icon: ShieldCheck },
           { to: "/fleet/documents", label: "Documents", icon: FileText },
@@ -468,6 +469,7 @@ export function Sidebar() {
           { to: "/fleet/live-map", label: "Live Telematics & GPS", icon: MapPin },
           { to: "/live", label: "Live TV", icon: Tv },
           { to: "/fleet/trips", label: "Trips & Dispatch", icon: Route },
+          { to: "/fleet/customers", label: "Customers", icon: Building2 },
           ...(isLogistix ? [{ to: "/fleet/customer-order-requests", label: "Customer Order Request", icon: ClipboardList }] : []),
           { to: "/fuel", label: "Fuel & Bowser Logs", icon: Fuel },
           { to: "/fleet/inspections", label: "Pre-Trip Inspections", icon: CheckCircle2 },
@@ -480,7 +482,9 @@ export function Sidebar() {
         label: "Fuel Requisition",
         items: [
           { to: "/fleet/fuel-requisition", label: "Fuel Requisitions", icon: Fuel },
-          { to: "/fleet/fuel-requisition?tab=approvals", label: "Fuel Approvals", icon: ShieldCheck },
+          ...(canApproveFuel
+            ? [{ to: "/fleet/fuel-requisition?tab=approvals", label: "Fuel Approvals", icon: ShieldCheck }]
+            : []),
           { to: "/fleet/fuel-requisition?tab=issue", label: "Authorized Fuel Orders", icon: FileText },
           { to: "/fleet/fuel-requisition?tab=pending-allocation", label: "Pending Trip Allocation", icon: Route },
           { to: "/fleet/fuel-accounts", label: "Truck & Trip Fuel Accounts", icon: BarChart3 },
@@ -566,7 +570,7 @@ export function Sidebar() {
         ],
       },
     ],
-    [isAdmin, isLogistix, hrNavGroup],
+    [isAdmin, isLogistix, hrNavGroup, canApproveFuel],
   );
 
   // Workshop/Garage nav — a fully separate product experience from
@@ -795,7 +799,9 @@ export function Sidebar() {
         label: "Fuel Requisition",
         items: [
           { to: "/fleet/fuel-requisition", label: "Fuel Requisitions", icon: Fuel },
-          { to: "/fleet/fuel-requisition?tab=approvals", label: "Fuel Approvals", icon: ShieldCheck },
+          ...(canApproveFuel
+            ? [{ to: "/fleet/fuel-requisition?tab=approvals", label: "Fuel Approvals", icon: ShieldCheck }]
+            : []),
           { to: "/fleet/fuel-requisition?tab=issue", label: "Authorized Fuel Orders", icon: FileText },
           { to: "/fleet/fuel-requisition?tab=pending-allocation", label: "Pending Trip Allocation", icon: Route },
           { to: "/fleet/fuel-accounts", label: "Truck & Trip Fuel Accounts", icon: BarChart3 },
@@ -821,7 +827,7 @@ export function Sidebar() {
         ],
       },
     ],
-    [t, isEnterpriseOrg],
+    [t, isEnterpriseOrg, canApproveFuel],
   );
 
   const fleetManagerRoleGroups: NavGroup[] = useMemo(
@@ -843,6 +849,7 @@ export function Sidebar() {
           { to: "/fleet/drivers", label: "Drivers & Roster", icon: Contact },
           { to: "/fleet/live-map", label: "Live Telematics & GPS", icon: MapPin },
           { to: "/fleet/trips", label: "Trips & Dispatch", icon: Route },
+          { to: "/fleet/customers", label: "Customers", icon: Building2 },
           ...(isLogistix ? [{ to: "/fleet/customer-order-requests", label: "Customer Order Request", icon: ClipboardList }] : []),
           { to: "/fuel", label: "Fuel & Bowser Logs", icon: Fuel },
           { to: "/fleet/inspections", label: "Pre-Trip Inspections", icon: CheckCircle2 },
@@ -856,7 +863,6 @@ export function Sidebar() {
               label: "Fuel Requisition",
               items: [
                 { to: "/fleet/fuel-requisition", label: "Fuel Requisitions", icon: Fuel },
-                { to: "/fleet/fuel-requisition?tab=approvals", label: "Fuel Approvals", icon: ShieldCheck },
                 { to: "/fleet/fuel-requisition?tab=issue", label: "Authorized Fuel Orders", icon: FileText },
                 { to: "/fleet/fuel-requisition?tab=pending-allocation", label: "Pending Trip Allocation", icon: Route },
                 { to: "/fleet/fuel-accounts", label: "Truck & Trip Fuel Accounts", icon: BarChart3 },
@@ -1118,6 +1124,7 @@ export function Sidebar() {
           { to: "/fleet/drivers", label: "Drivers & Roster", icon: Contact },
           { to: "/fleet/live-map", label: "Live Telematics & GPS", icon: MapPin },
           { to: "/fleet/trips", label: "Trips & Dispatch", icon: Route },
+          { to: "/fleet/customers", label: "Customers", icon: Building2 },
           ...(isLogistix ? [{ to: "/fleet/customer-order-requests", label: "Customer Order Request", icon: ClipboardList }] : []),
           ...(isEnterpriseOrg
             ? [{ to: "/fleet/fuel-requisition", label: "Fuel Requisition", icon: Fuel }]

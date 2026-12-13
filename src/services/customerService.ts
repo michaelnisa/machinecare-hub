@@ -466,6 +466,53 @@ export function deleteCustomFuelStation(name: string): void {
   }
 }
 
+export const LOGISTIXWARE_COMPANY_INFO = {
+  name: "LOGISTIXWARE TANZANIA LIMITED",
+  address:
+    "P.O BOX 72675 DAR ES SALAAM, TANZANIA, MBEZI BEACH, SHAMO TOWER GF, LEFT WING PLOT 246/247 BLOCK D",
+  email: "info@logistixware.co.tz",
+  phone: "+255769882024",
+} as const;
+
+/**
+ * Resolves official company contact details (Address, Email, Phone) for invoices, waybills,
+ * fuel orders, customer order requests, settlement vouchers, and HR printouts.
+ * For Logistixware, guarantees the real Shamo Tower / Mbezi Beach address, info@logistixware.co.tz,
+ * and +255769882024 even if cached organisation metadata still holds legacy placeholders.
+ */
+export function resolveCompanyContactDetails(
+  org?: {
+    id?: string | null;
+    name?: string | null;
+    address?: string | null;
+    email?: string | null;
+    phone?: string | null;
+  } | null
+): { address: string; email: string; phone: string } {
+  const rawAddr = String(org?.address || "").trim();
+  const isPlaceholderAddr =
+    !rawAddr ||
+    rawAddr.toLowerCase().includes("kurasini industrial area") ||
+    rawAddr.toLowerCase() === "dar es salaam, tanzania";
+  const rawPhone = String(org?.phone || "").trim();
+  const isPlaceholderPhone = !rawPhone || rawPhone === "+255 784 000 000";
+  const rawEmail = String(org?.email || "").trim();
+
+  if (!org || isLogistixwareAccount(org)) {
+    return {
+      address: isPlaceholderAddr ? LOGISTIXWARE_COMPANY_INFO.address : rawAddr,
+      email: rawEmail || LOGISTIXWARE_COMPANY_INFO.email,
+      phone: isPlaceholderPhone ? LOGISTIXWARE_COMPANY_INFO.phone : rawPhone,
+    };
+  }
+
+  return {
+    address: rawAddr || LOGISTIXWARE_COMPANY_INFO.address,
+    email: rawEmail || LOGISTIXWARE_COMPANY_INFO.email,
+    phone: rawPhone || LOGISTIXWARE_COMPANY_INFO.phone,
+  };
+}
+
 export interface RegisteredCustomer {
   id: string;
   name: string;
@@ -474,10 +521,18 @@ export interface RegisteredCustomer {
   defaultCargo: string;
   defaultPaymentTerms: string;
   isFuelCarrier?: boolean;
+  address?: string;
+  contactDetails?: string;
+  tin?: string;
+  vrn?: string;
   phone?: string;
   email?: string;
+  country?: string;
+  city?: string;
   notes?: string;
   isCustom?: boolean;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export const LOGISTIXWARE_CUSTOMERS: RegisteredCustomer[] = [
@@ -566,21 +621,40 @@ export function getCustomCustomers(): RegisteredCustomer[] {
 }
 
 /**
- * Saves or updates a custom customer.
+ * Saves or updates a customer (supports both newly created custom customers and editing/enriching
+ * existing registered customer profiles with TIN, VRN, Address, Contact Details, Phone, Email, Country, City).
  */
 export function saveCustomCustomer(
   input: Omit<RegisteredCustomer, "id"> & { id?: string }
 ): RegisteredCustomer {
   const customList = getCustomCustomers();
   const id = input.id || `cust_custom_${Date.now()}`;
+  const nowIso = new Date().toISOString();
+  const cleanName = input.name.trim();
+  const existingIdx = customList.findIndex(
+    (c) => c.id === id || c.name.trim().toLowerCase() === cleanName.toLowerCase()
+  );
+  const existing = existingIdx >= 0 ? customList[existingIdx] : undefined;
+
   const newCustomer: RegisteredCustomer = {
+    ...existing,
     ...input,
-    id,
+    id: existing?.id || id,
+    name: cleanName,
     isCustom: true,
-    shortName: input.shortName?.trim() || input.name.trim(),
+    shortName: input.shortName?.trim() || cleanName,
+    address: input.address?.trim() || undefined,
+    contactDetails: input.contactDetails?.trim() || undefined,
+    tin: input.tin?.trim() || undefined,
+    vrn: input.vrn?.trim() || undefined,
+    phone: input.phone?.trim() || undefined,
+    email: input.email?.trim() || undefined,
+    country: input.country?.trim() || undefined,
+    city: input.city?.trim() || undefined,
+    createdAt: existing?.createdAt || input.createdAt || nowIso,
+    updatedAt: nowIso,
   };
 
-  const existingIdx = customList.findIndex((c) => c.id === id);
   if (existingIdx >= 0) {
     customList[existingIdx] = newCustomer;
   } else {
@@ -631,7 +705,9 @@ export function getRegisteredCustomers(
 ): RegisteredCustomer[] {
   const custom = getCustomCustomers();
   const includeLogistixPresets = !org || isLogistixwareAccount(org);
-  const sourceList = includeLogistixPresets ? [...LOGISTIXWARE_CUSTOMERS, ...custom] : custom;
+  // Put custom/edited entries FIRST so edited profile details (TIN, VRN, address, phone, email, city, country)
+  // override static preset defaults with the same name or ID!
+  const sourceList = includeLogistixPresets ? [...custom, ...LOGISTIXWARE_CUSTOMERS] : custom;
   const seen = new Set<string>();
   const combined: RegisteredCustomer[] = [];
   for (const item of sourceList) {

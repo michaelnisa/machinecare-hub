@@ -179,6 +179,9 @@ describe("Automatic Corridor Driver Posho Expense Generation", () => {
       dar_malawi_blantyre: { tzs: 800000, usd: 0, rows: 1 },
       zambia_rwanda_rusumo: { tzs: 1000000, usd: 0, rows: 1 },
       zambia_dar_es_salaam: { tzs: 450000, usd: 0, rows: 1 },
+      kyela_rwanda: { tzs: 800000, usd: 0, rows: 1 },
+      ifakara_rwanda: { tzs: 800000, usd: 0, rows: 1 },
+      dar_eswatini_uganda: { tzs: 450000, usd: 500, rows: 2 },
     };
 
     expect(CROSS_BORDER_CORRIDORS.length).toBe(Object.keys(expectedPosho).length);

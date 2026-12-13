@@ -39,7 +39,11 @@ export function CustomerSelect({
   useEffect(() => {
     const handleUpdate = () => setCustomerListVersion((v) => v + 1);
     window.addEventListener("mc_customers_updated", handleUpdate);
-    return () => window.removeEventListener("mc_customers_updated", handleUpdate);
+    window.addEventListener("mc_org_data_synced", handleUpdate);
+    return () => {
+      window.removeEventListener("mc_customers_updated", handleUpdate);
+      window.removeEventListener("mc_org_data_synced", handleUpdate);
+    };
   }, []);
 
   const customers = getRegisteredCustomers(organisation);
@@ -117,7 +121,10 @@ export function CustomerSelect({
                   {c.name}
                 </span>
                 <span className="text-[10px] text-muted-foreground">
-                  {c.industryCategory}
+                  {[c.city, c.country, c.tin ? `TIN: ${c.tin}` : "", c.industryCategory]
+                    .filter(Boolean)
+                    .slice(0, 3)
+                    .join(" · ")}
                 </span>
               </div>
             </SelectItem>

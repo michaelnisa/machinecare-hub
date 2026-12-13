@@ -25,6 +25,7 @@ export interface WaybillDocumentViewProps {
   companyName: string;
   companyPhone: string;
   companyAddress: string;
+  companyEmail?: string;
   companyTin?: string;
   companyLogo?: string | null;
   waybillRef: string;
@@ -88,6 +89,7 @@ export function WaybillDocumentView({
   companyName,
   companyPhone,
   companyAddress,
+  companyEmail,
   companyTin = "TIN: 142-990-811 / VRN: 40-029188",
   companyLogo,
   waybillRef,
@@ -148,16 +150,28 @@ export function WaybillDocumentView({
           )}
 
           <div className="text-[11px] text-slate-600 leading-tight space-y-0.5 pt-0.5">
-            <div className="flex items-center gap-1.5 font-medium text-slate-700">
-              <MapPin className="h-3 w-3 text-slate-500 shrink-0" />
-              <span className="line-clamp-1">{companyAddress}</span>
+            <div className="flex items-start gap-1.5 font-medium text-slate-700">
+              <MapPin className="h-3 w-3 text-slate-500 shrink-0 mt-0.5" />
+              <span>{companyAddress}</span>
             </div>
-            <div className="flex items-center gap-3 text-[10px] text-slate-500 flex-wrap">
+            <div className="flex items-center gap-2 text-[10px] text-slate-500 flex-wrap">
               <span>
                 Tel: <strong className="text-slate-800">{companyPhone}</strong>
               </span>
-              <span>·</span>
-              <span className="font-mono font-medium text-slate-700">{companyTin}</span>
+              {companyEmail && (
+                <>
+                  <span>·</span>
+                  <span>
+                    Email: <strong className="text-slate-800">{companyEmail}</strong>
+                  </span>
+                </>
+              )}
+              {companyTin && (
+                <>
+                  <span>·</span>
+                  <span className="font-mono font-medium text-slate-700">{companyTin}</span>
+                </>
+              )}
               <span>·</span>
               <span className="font-medium text-slate-700">
                 LATRA / SADC Permit: <strong className="font-mono text-slate-950">TZ-DAR-8849</strong>

@@ -44,7 +44,7 @@ import jsPDF from "jspdf";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { PaymentTermsInput } from "@/components/fleet/PaymentTermsInput";
-import { isLogistixwareAccount } from "@/services/customerService";
+import { isLogistixwareAccount, resolveCompanyContactDetails } from "@/services/customerService";
 import { pushOrgSharedStoreKey } from "@/services/orgCloudSyncService";
 import { printDomElementCleanly } from "@/lib/longListPdf";
 import {
@@ -131,6 +131,7 @@ export function TripReceiptDialog({
   const [companyName, setCompanyName] = useState<string>("");
   const [companyPhone, setCompanyPhone] = useState<string>("");
   const [companyAddress, setCompanyAddress] = useState<string>("");
+  const [companyEmail, setCompanyEmail] = useState<string>("");
   const [companyTin, setCompanyTin] = useState<string>("");
 
   // Payment accounts (org-scoped + cloud-synced via org_shared_store)
@@ -163,10 +164,12 @@ export function TripReceiptDialog({
     if (parsedMeta.include_statutory_tolls != null) setIncludeStatutoryTolls(Boolean(parsedMeta.include_statutory_tolls));
     if (parsedMeta.custom_logo_url || trip.custom_logo_url) setCustomLogoUrl(parsedMeta.custom_logo_url || trip.custom_logo_url);
 
-    // Company branding (real organisation metadata only, no fabricated phone/TIN/address)
-    setCompanyName(org?.name || "Company Freight Operations");
-    setCompanyPhone(org?.phone || "");
-    setCompanyAddress(org?.address || "");
+    // Company branding (resolved with official Logistixware address/email/phone fallback)
+    const contact = resolveCompanyContactDetails(org);
+    setCompanyName(org?.name || "LOGISTIXWARE TANZANIA LIMITED");
+    setCompanyPhone(contact.phone);
+    setCompanyAddress(contact.address);
+    setCompanyEmail(contact.email);
     const orgTin = (org as any)?.tin_number;
     const orgVrn = (org as any)?.vrn_number;
     setCompanyTin(
@@ -597,6 +600,7 @@ export function TripReceiptDialog({
                 companyName={companyName}
                 companyPhone={companyPhone}
                 companyAddress={companyAddress}
+                companyEmail={companyEmail}
                 companyTin={companyTin}
                 companyLogo={customLogoUrl}
                 waybillRef={waybillRef}
@@ -644,14 +648,24 @@ export function TripReceiptDialog({
                       <div className="text-xs font-bold text-slate-900">{companyName}</div>
                     )}
                     <div className="text-[11px] text-slate-600 leading-tight pt-0.5">
-                      <div className="flex items-center gap-1 font-medium">
-                        <MapPin className="h-3 w-3 text-slate-400 shrink-0" />
-                        <span className="line-clamp-1">{companyAddress}</span>
+                      <div className="flex items-start gap-1 font-medium">
+                        <MapPin className="h-3 w-3 text-slate-400 shrink-0 mt-0.5" />
+                        <span>{companyAddress}</span>
                       </div>
-                      <div className="flex items-center gap-3 mt-0.5 text-[10px] text-slate-500">
+                      <div className="flex items-center flex-wrap gap-2 mt-0.5 text-[10px] text-slate-500">
                         <span>Tel: <strong className="text-slate-700">{companyPhone}</strong></span>
-                        <span>·</span>
-                        <span className="font-mono">{companyTin}</span>
+                        {companyEmail && (
+                          <>
+                            <span>·</span>
+                            <span>Email: <strong className="text-slate-700">{companyEmail}</strong></span>
+                          </>
+                        )}
+                        {companyTin && (
+                          <>
+                            <span>·</span>
+                            <span className="font-mono">{companyTin}</span>
+                          </>
+                        )}
                       </div>
                     </div>
                   </div>
