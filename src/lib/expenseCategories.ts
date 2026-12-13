@@ -398,6 +398,43 @@ export function findExpenseCategory(raw?: string | null): ExpenseCategoryDefinit
   return CATEGORY_BY_KEY.get(s) || CATEGORY_BY_LABEL.get(s);
 }
 
+/**
+ * All 24 canonical Expenses Code names from the Chart of Accounts.
+ */
+export const STANDARD_EXPENSE_CODES: readonly string[] = STANDARD_EXPENSE_CATEGORIES.map(
+  (c) => c.label
+);
+
+/**
+ * Normalizes a chosen or imported Expenses Code:
+ * - If it matches one of the 24 standard Expenses Codes (case-insensitive or alias like "Auditing fee 2024"),
+ *   returns its exact clean label (e.g. "Salaries and Wages", "SDL", "Office & Yard Rent", "Fuel").
+ * - If it is a legacy short code like "EXP-FUEL" or "exp-border", preserves uppercase ("EXP-FUEL").
+ * - Otherwise preserves the trimmed text as entered.
+ */
+export function normalizeExpensesCode(raw?: string | null): string {
+  const trimmed = String(raw || "").trim();
+  if (!trimmed) return "";
+
+  const lower = trimmed.toLowerCase();
+  // Exact match against any of the 24 standard Expenses Codes or their aliases
+  for (const item of STANDARD_EXPENSE_CATEGORIES) {
+    if (item.label.toLowerCase() === lower || item.key.toLowerCase() === lower) {
+      return item.label;
+    }
+    if (item.aliases?.some((a) => a.toLowerCase() === lower)) {
+      return item.label;
+    }
+  }
+
+  // Legacy EXP-* style codes remain uppercase
+  if (/^exp-[a-z0-9_-]+$/i.test(trimmed)) {
+    return trimmed.toUpperCase();
+  }
+
+  return trimmed;
+}
+
 export function formatExpenseCategoryLabel(raw?: string | null): string {
   if (!raw) return "General";
   const found = findExpenseCategory(raw);

@@ -47,6 +47,7 @@ import { getOrganisationFuelLedger } from "@/services/financeService";
 import { convertToTzs } from "@/services/crossBorderCorridors";
 import { getFuelPaymentModeMeta, parseFuelOrderMetaFromNotes } from "@/services/fuelRequisitionService";
 import { SearchableVehicleSelect } from "@/components/fleet/SearchableVehicleSelect";
+import { ExpensesCodeSelect } from "@/components/finance/ExpensesCodeSelect";
 import {
   SAFE_MACHINE_COLUMNS,
   parseMachine,
@@ -496,7 +497,7 @@ export default function FinanceExpenses() {
       metaLines: [
         { label: "Export Date", value: todaySlug },
         { label: "Records", value: String(filteredExpenses.length) },
-        { label: "Category", value: categoryFilter === "all" ? "All Categories" : formatExpenseCategoryLabel(categoryFilter) },
+        { label: "Expenses Code", value: categoryFilter === "all" ? "All Expenses Codes" : formatExpenseCategoryLabel(categoryFilter) },
       ],
       kpis: [
         { label: "Total Expenses", value: formatMoney(totalFilteredTzs), sublabel: `${filteredExpenses.length} entries`, tone: "rose" },
@@ -509,7 +510,7 @@ export default function FinanceExpenses() {
         { key: "date", label: "Date", weight: 0.9 },
         { key: "voucher", label: "Voucher #", weight: 1.15 },
         { key: "description", label: "Expense & Details", weight: 2.6, bold: true },
-        { key: "category", label: "Category", weight: 1.35 },
+        { key: "category", label: "Expenses Code", weight: 1.35 },
         { key: "asset", label: "Vehicle / Trailer", weight: 1.35 },
         { key: "payee", label: "Payee / Station", weight: 1.25 },
         { key: "method", label: "Method", weight: 0.85 },
@@ -576,7 +577,7 @@ export default function FinanceExpenses() {
       "Voucher #",
       "Title",
       "Details",
-      "Category",
+      "Expenses Code",
       "Vehicle",
       "Trailer",
       "Payee",
@@ -712,35 +713,17 @@ export default function FinanceExpenses() {
             />
           </div>
 
-          <Select value={categoryFilter} onValueChange={setCategoryFilter}>
-            <SelectTrigger className="w-[220px]">
-              <Filter className="h-4 w-4 mr-2 text-muted-foreground shrink-0" />
-              <SelectValue placeholder="Category" />
-            </SelectTrigger>
-            <SelectContent className="max-h-80">
-              <SelectItem value="all">All Categories</SelectItem>
-              <SelectGroup>
-                <SelectLabel className="text-[10px] uppercase tracking-wider text-muted-foreground">
-                  Quick Groups
-                </SelectLabel>
-                <SelectItem value="bucket_fuel">All Fuel Spend</SelectItem>
-                <SelectItem value="bucket_maintenance">All Repairs, Parts &amp; Lubricants</SelectItem>
-                <SelectItem value="bucket_trip">All Trip, Transit &amp; Parking</SelectItem>
-              </SelectGroup>
-              {categoryGroups.map((grp) => (
-                <SelectGroup key={grp.group}>
-                  <SelectLabel className="text-[10px] uppercase tracking-wider text-muted-foreground">
-                    {grp.label}
-                  </SelectLabel>
-                  {grp.items.map((cat) => (
-                    <SelectItem key={cat.key} value={cat.key}>
-                      {cat.label}
-                    </SelectItem>
-                  ))}
-                </SelectGroup>
-              ))}
-            </SelectContent>
-          </Select>
+          <div className="w-[240px]">
+            <ExpensesCodeSelect
+              value={categoryFilter}
+              onChange={(val) => setCategoryFilter(val || "all")}
+              valueField="key"
+              allowAllOption
+              allOptionValue="all"
+              allOptionLabel="All Expenses Codes"
+              placeholder="Filter Expenses Code..."
+            />
+          </div>
 
           <div className="w-[240px]">
             <SearchableVehicleSelect
@@ -896,29 +879,15 @@ export default function FinanceExpenses() {
               </div>
 
               <div>
-                <Label htmlFor="category" className="text-xs font-medium">Expense Category *</Label>
-                <Select
-                  value={formData.category}
-                  onValueChange={(val) => setFormData({ ...formData, category: val })}
-                >
-                  <SelectTrigger id="category">
-                    <SelectValue placeholder="Choose expense category..." />
-                  </SelectTrigger>
-                  <SelectContent className="max-h-80">
-                    {categoryGroups.map((grp) => (
-                      <SelectGroup key={grp.group}>
-                        <SelectLabel className="text-[10px] uppercase tracking-wider text-muted-foreground">
-                          {grp.label}
-                        </SelectLabel>
-                        {grp.items.map((cat) => (
-                          <SelectItem key={cat.key} value={cat.key}>
-                            {cat.label}
-                          </SelectItem>
-                        ))}
-                      </SelectGroup>
-                    ))}
-                  </SelectContent>
-                </Select>
+                <Label htmlFor="category" className="text-xs font-medium">Expenses Code *</Label>
+                <div className="mt-1">
+                  <ExpensesCodeSelect
+                    value={formData.category}
+                    onChange={(val) => setFormData({ ...formData, category: val })}
+                    valueField="key"
+                    placeholder="Search & select Expenses Code..."
+                  />
+                </div>
               </div>
             </div>
 
