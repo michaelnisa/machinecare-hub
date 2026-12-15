@@ -21,6 +21,7 @@ export interface PaginationState<T> {
   startIndex: number;
   endIndex: number;
   pageItems: T[];
+  pagedItems: T[];
 }
 
 /**
@@ -39,7 +40,7 @@ export function computePaginationSlice<T>(
   endIndex: number;
   pageItems: T[];
 } {
-  const totalItems = items.length;
+  const totalItems = Array.isArray(items) ? items.length : 0;
   if (totalItems === 0) {
     return {
       safePage: 1,
@@ -119,6 +120,7 @@ export function usePagination<T>(
     startIndex: computed.startIndex,
     endIndex: computed.endIndex,
     pageItems: computed.pageItems,
+    pagedItems: computed.pageItems,
   };
 }
 
@@ -144,10 +146,10 @@ interface DataPaginationBarProps {
   totalPages: number;
   pageSize: number;
   totalItems: number;
-  startIndex: number;
-  endIndex: number;
+  startIndex?: number;
+  endIndex?: number;
   onPageChange: (page: number) => void;
-  onPageSizeChange: (pageSize: number) => void;
+  onPageSizeChange?: (pageSize: number) => void;
   itemLabel?: string;
   pageSizeOptions?: readonly number[];
   className?: string;
@@ -170,9 +172,15 @@ export function DataPaginationBar({
 }: DataPaginationBarProps) {
   const [jumpInput, setJumpInput] = useState("");
 
-  if (totalItems === 0) return null;
+  if (!totalItems || totalItems <= 0) return null;
 
-  const visiblePages = buildVisiblePages(page, totalPages);
+  const safePageSize = pageSize && pageSize > 0 ? pageSize : totalItems;
+  const safeStartIndex =
+    typeof startIndex === "number" ? startIndex : Math.min(totalItems, (Math.max(1, page) - 1) * safePageSize + 1);
+  const safeEndIndex =
+    typeof endIndex === "number" ? endIndex : Math.min(totalItems, safeStartIndex + safePageSize - 1);
+  const safeOptions = Array.isArray(pageSizeOptions) ? pageSizeOptions : DEFAULT_PAGE_SIZE_OPTIONS;
+  const visiblePages = buildVisiblePages(page || 1, totalPages || 1);
 
   const handleJumpSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -196,7 +204,7 @@ export function DataPaginationBar({
         <span>
           Showing{" "}
           <strong className="font-mono text-foreground">
-            {startIndex.toLocaleString()}–{endIndex.toLocaleString()}
+            {safeStartIndex.toLocaleString()}–{safeEndIndex.toLocaleString()}
           </strong>{" "}
           of{" "}
           <strong className="font-mono text-foreground">
@@ -205,21 +213,23 @@ export function DataPaginationBar({
           {itemLabel}
         </span>
 
-        <label className="inline-flex items-center gap-1.5">
-          <span className="text-[11px]">Per page:</span>
-          <select
-            aria-label="Rows per page"
-            value={pageSize}
-            onChange={(e) => onPageSizeChange(Number(e.target.value))}
-            className="h-7 rounded-md border border-input bg-background px-2 text-xs font-semibold text-foreground"
-          >
-            {pageSizeOptions.map((opt) => (
-              <option key={opt} value={opt}>
-                {opt === 0 ? `All (${totalItems})` : opt}
-              </option>
-            ))}
-          </select>
-        </label>
+        {onPageSizeChange && (
+          <label className="inline-flex items-center gap-1.5">
+            <span className="text-[11px]">Per page:</span>
+            <select
+              aria-label="Rows per page"
+              value={pageSize}
+              onChange={(e) => onPageSizeChange(Number(e.target.value))}
+              className="h-7 rounded-md border border-input bg-background px-2 text-xs font-semibold text-foreground"
+            >
+              {safeOptions.map((opt) => (
+                <option key={opt} value={opt}>
+                  {opt === 0 ? `All (${totalItems})` : opt}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
       </div>
 
       {/* Right: Page navigation + jump-to-page for long lists */}
