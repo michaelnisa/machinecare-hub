@@ -3,7 +3,7 @@
  *
  * The Logistixware account (organisation_id = df6b0c4b-e56b-4694-838a-0381eb480043)
  * is officially CLOSED and FROZEN as an independent account (re-frozen 2026-12-13;
- * frozen branch: `logistixware-prod`, tag: `logistixware-release-2026-12-15`).
+ * frozen branch: `logistixware-prod`, tag: `logistixware-release-2026-12-15-r2`).
  *
  * All future Logistics & Fleet changes on `main` MUST NOT affect Logistixware
  * unless the account owner explicitly instructs us to opt Logistixware into a
@@ -13,7 +13,7 @@
 export const LOGISTIXWARE_ORG_ID = "df6b0c4b-e56b-4694-838a-0381eb480043" as const;
 export const LOGISTIXWARE_FROZEN_AT = "2026-12-15" as const;
 export const LOGISTIXWARE_FROZEN_BRANCH = "logistixware-prod" as const;
-export const LOGISTIXWARE_FROZEN_RELEASE = "logistixware-release-2026-12-15" as const;
+export const LOGISTIXWARE_FROZEN_RELEASE = "logistixware-release-2026-12-15-r2" as const;
 
 /**
  * Explicit opt-in allowlist for future Logistics & Fleet features on `main`.
