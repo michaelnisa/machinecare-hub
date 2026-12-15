@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   Dialog,
   DialogContent,
@@ -18,97 +18,113 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import {
-  CrossBorderCorridor,
-  CorridorExpenseItem,
+  type CrossBorderCorridor,
+  type CorridorExpenseItem,
   saveCustomCorridor,
   convertUsdToTzs,
   convertTzsToUsd,
-  daysAndHoursToHours,
+  getActiveUsdToTzsRate,
+  isPoshoCorridorExpense,
+  resolveCorridorExpenseAmounts,
+  REGIONAL_CURRENCIES,
 } from "@/services/crossBorderCorridors";
-import { Plus, Trash2, DollarSign, Clock, Wallet } from "lucide-react";
+import { Plus, Trash2, Wallet, Save, DollarSign } from "lucide-react";
 import { toast } from "sonner";
 
 interface Props {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onCorridorCreated?: (corridor: CrossBorderCorridor) => void;
+  editingCorridor?: CrossBorderCorridor | null;
 }
 
-const TRANSIT_COUNTRIES = [
-  "Tanzania",
-  "Zambia",
-  "Zimbabwe",
-  "Botswana",
-  "South Africa",
-  "DRC",
-  "Kenya",
-  "Uganda",
-  "Rwanda",
-  "Burundi",
-  "Malawi",
-  "Mozambique",
-  "Namibia",
-];
+const FEE_CURRENCIES = ["TZS", "USD", "KES", "UGX", "RWF", "ZMW", "MWK", "BWP", "ZAR", "CDF"] as const;
 
 export function CreateCrossBorderRouteModal({
   open,
   onOpenChange,
   onCorridorCreated,
+  editingCorridor = null,
 }: Props) {
+  const isEditing = Boolean(editingCorridor);
+
   const [name, setName] = useState("");
-  const [country, setCountry] = useState("Tanzania ➔ Zambia");
-  const [borderPost, setBorderPost] = useState("Tunduma / Nakonde Border Post");
-  const [defaultOrigin, setDefaultOrigin] = useState("Dar es Salaam Port");
-  const [defaultDestination, setDefaultDestination] = useState("Lusaka / Kitwe");
-  const [estDays, setEstDays] = useState<number | string>(7);
-  const [estHours, setEstHours] = useState<number | string>(0);
+  const [country, setCountry] = useState("");
+  const [borderPost, setBorderPost] = useState("");
+  const [defaultOrigin, setDefaultOrigin] = useState("Dar es Salaam");
+  const [defaultDestination, setDefaultDestination] = useState("");
+  const [estDays, setEstDays] = useState<string>("7");
   const [poshoTzs, setPoshoTzs] = useState<string>("");
   const [poshoUsd, setPoshoUsd] = useState<string>("");
+  const [freightAmount, setFreightAmount] = useState<string>("");
+  const [freightCurrency, setFreightCurrency] = useState<"USD" | "TZS">("USD");
   const [description, setDescription] = useState("");
-
-  const [expenses, setExpenses] = useState<CorridorExpenseItem[]>([
-    {
-      id: "exp_1",
-      title: "Tanzania Heavy Vehicle Highway Transit Toll",
-      category: "toll",
-      defaultAmountUsd: 30,
-      defaultAmountTzs: 78000,
-      localCurrency: "TZS",
-      defaultAmountLocal: 78000,
-      isRequired: true,
-      countryStage: "Tanzania",
-      notes: "Heavy commercial highway road maintenance",
-    },
-    {
-      id: "exp_2",
-      title: "Zambia Road User Transit Toll (RDA)",
-      category: "toll",
-      defaultAmountUsd: 50,
-      defaultAmountTzs: 130000,
-      localCurrency: "ZMW",
-      defaultAmountLocal: 1375,
-      isRequired: true,
-      countryStage: "Zambia",
-      notes: "Road Development Agency heavy vehicle transit access",
-    },
-  ]);
-
+  const [expenses, setExpenses] = useState<CorridorExpenseItem[]>([]);
   const [saving, setSaving] = useState(false);
 
+  const resetForm = () => {
+    setName("");
+    setCountry("");
+    setBorderPost("");
+    setDefaultOrigin("Dar es Salaam");
+    setDefaultDestination("");
+    setEstDays("7");
+    setPoshoTzs("");
+    setPoshoUsd("");
+    setFreightAmount("");
+    setFreightCurrency("USD");
+    setDescription("");
+    setExpenses([]);
+  };
+
+  useEffect(() => {
+    if (!open) return;
+    if (editingCorridor) {
+      setName(editingCorridor.name || "");
+      setCountry(editingCorridor.country || "");
+      setBorderPost(editingCorridor.borderPost || "");
+      setDefaultOrigin(editingCorridor.defaultOrigin || "Dar es Salaam");
+      setDefaultDestination(editingCorridor.defaultDestination || "");
+      const days = Math.max(1, Math.round(Number(editingCorridor.estimatedRoundtripHours || 168) / 24));
+      setEstDays(String(days));
+
+      const existingPoshoTzs = editingCorridor.driverPosho?.tzs || 0;
+      const existingPoshoUsd = editingCorridor.driverPosho?.usd || 0;
+      setPoshoTzs(existingPoshoTzs > 0 ? String(existingPoshoTzs) : "");
+      setPoshoUsd(existingPoshoUsd > 0 ? String(existingPoshoUsd) : "");
+
+      setFreightAmount(
+        editingCorridor.defaultFreightAmount && editingCorridor.defaultFreightAmount > 0
+          ? String(editingCorridor.defaultFreightAmount)
+          : ""
+      );
+      setFreightCurrency(editingCorridor.defaultFreightCurrency === "TZS" ? "TZS" : "USD");
+      setDescription(editingCorridor.description || "");
+
+      const nonPoshoExpenses = (editingCorridor.expenses || [])
+        .filter((e) => !isPoshoCorridorExpense(e))
+        .map((e) => ({ ...e }));
+      setExpenses(nonPoshoExpenses);
+    } else {
+      resetForm();
+    }
+  }, [open, editingCorridor]);
+
   const handleAddExpense = () => {
-    const newId = `exp_custom_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
+    const rate = getActiveUsdToTzsRate();
+    const newId = `exp_custom_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     setExpenses((prev) => [
       ...prev,
       {
         id: newId,
-        title: "Cross-Border Transit Fee / Toll",
+        title: "",
         category: "toll",
-        defaultAmountUsd: 25,
-        defaultAmountTzs: 65000,
+        defaultAmountUsd: 50,
+        defaultAmountTzs: convertUsdToTzs(50, rate),
         localCurrency: "USD",
-        defaultAmountLocal: 25,
-        isRequired: true,
-        countryStage: "Tanzania",
+        defaultAmountLocal: 50,
+        isRequired: false,
+        countryStage: defaultDestination.trim() || "Border / Road",
         notes: "",
       },
     ]);
@@ -118,50 +134,70 @@ export function CreateCrossBorderRouteModal({
     setExpenses((prev) => prev.filter((e) => e.id !== id));
   };
 
-  const handleExpenseChange = (id: string, field: keyof CorridorExpenseItem, value: any) => {
+  const handleExpenseAmountOrCurrencyChange = (
+    id: string,
+    nextAmountLocal: number,
+    nextCurrency?: string
+  ) => {
     setExpenses((prev) =>
       prev.map((e) => {
         if (e.id !== id) return e;
-        const updated = { ...e, [field]: value };
-        if (field === "defaultAmountUsd") {
-          const usdNum = Number(value) || 0;
-          updated.defaultAmountTzs = convertUsdToTzs(usdNum);
-        }
-        return updated;
+        const curr = (nextCurrency || e.localCurrency || "USD").toUpperCase();
+        const resolved = resolveCorridorExpenseAmounts({
+          localCurrency: curr,
+          defaultAmountLocal: nextAmountLocal,
+          defaultAmountTzs: curr === "TZS" ? nextAmountLocal : e.defaultAmountTzs,
+          defaultAmountUsd: curr === "USD" ? nextAmountLocal : e.defaultAmountUsd,
+        });
+        return {
+          ...e,
+          localCurrency: curr,
+          defaultAmountLocal: nextAmountLocal,
+          defaultAmountUsd: resolved.amountUsd,
+          defaultAmountTzs: resolved.amountTzs,
+        };
       })
     );
   };
 
-  const resetForm = () => {
-    setName("");
-    setCountry("Tanzania ➔ Zambia");
-    setBorderPost("Tunduma / Nakonde Border Post");
-    setDefaultOrigin("Dar es Salaam Port");
-    setDefaultDestination("Lusaka / Kitwe");
-    setEstDays(7);
-    setEstHours(0);
-    setPoshoTzs("");
-    setPoshoUsd("");
-    setDescription("");
-  };
-
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
-    const cleanName = name.trim();
+    const cleanOrigin = defaultOrigin.trim() || "Dar es Salaam";
+    const cleanDest = defaultDestination.trim();
+    const cleanName =
+      name.trim() || (cleanDest ? `${cleanOrigin} → ${cleanDest}` : "");
+
     if (!cleanName) {
-      toast.error("Please enter a route / corridor name");
+      toast.error("Please enter a route name or destination");
       return;
     }
 
     setSaving(true);
     try {
-      const totalHours = daysAndHoursToHours(estDays, estHours) || 168;
-      const corridorId = `corridor_custom_${Date.now()}`;
+      const activeTzsRate = getActiveUsdToTzsRate();
+      const daysNum = Math.max(1, Math.round(Number(estDays) || 1));
+      const totalHours = daysNum * 24;
+      const corridorId = editingCorridor?.id || `corridor_custom_${Date.now()}`;
+
       const cleanPoshoTzs = Math.max(0, Math.round(Number(poshoTzs) || 0));
       const cleanPoshoUsd = Math.max(0, Number(poshoUsd) || 0);
+      const cleanFreight = Math.max(0, Number(freightAmount) || 0);
+
+      // Preserve alternate Posho tiers if editing a multi-tier corridor and base matches
+      const preservedTzsOptions =
+        editingCorridor?.driverPosho?.tzsOptions &&
+        editingCorridor.driverPosho.tzsOptions.includes(cleanPoshoTzs)
+          ? editingCorridor.driverPosho.tzsOptions
+          : undefined;
 
       const poshoParts: string[] = [];
-      if (cleanPoshoTzs > 0) poshoParts.push(`TZS ${cleanPoshoTzs.toLocaleString()}`);
+      if (cleanPoshoTzs > 0) {
+        poshoParts.push(
+          preservedTzsOptions && preservedTzsOptions.length > 1
+            ? `TZS ${preservedTzsOptions.map((n) => n.toLocaleString()).join(" or ")}`
+            : `TZS ${cleanPoshoTzs.toLocaleString()}`
+        );
+      }
       if (cleanPoshoUsd > 0) poshoParts.push(`$${cleanPoshoUsd.toLocaleString()} USD`);
       const poshoLabel = poshoParts.join(" + ");
 
@@ -171,7 +207,7 @@ export function CreateCrossBorderRouteModal({
           id: `${corridorId}_driver_posho_tzs`,
           title: `Driver Posho (${cleanName})`,
           category: "other",
-          defaultAmountUsd: convertTzsToUsd(cleanPoshoTzs),
+          defaultAmountUsd: convertTzsToUsd(cleanPoshoTzs, activeTzsRate),
           defaultAmountTzs: cleanPoshoTzs,
           localCurrency: "TZS",
           defaultAmountLocal: cleanPoshoTzs,
@@ -186,7 +222,7 @@ export function CreateCrossBorderRouteModal({
           title: `Driver Posho — Cross-Border Allowance ($${cleanPoshoUsd.toLocaleString()} USD)`,
           category: "other",
           defaultAmountUsd: cleanPoshoUsd,
-          defaultAmountTzs: convertUsdToTzs(cleanPoshoUsd),
+          defaultAmountTzs: convertUsdToTzs(cleanPoshoUsd, activeTzsRate),
           localCurrency: "USD",
           defaultAmountLocal: cleanPoshoUsd,
           countryStage: "Driver Posho",
@@ -195,48 +231,64 @@ export function CreateCrossBorderRouteModal({
         });
       }
 
-      const newCorridor: CrossBorderCorridor = {
+      const cleanedExtraExpenses: CorridorExpenseItem[] = expenses
+        .filter((exp) => exp.title.trim() || (Number(exp.defaultAmountLocal) || 0) > 0)
+        .map((exp, index) => {
+          const resolved = resolveCorridorExpenseAmounts(exp);
+          return {
+            ...exp,
+            id: exp.id || `${corridorId}_exp_${index + 1}`,
+            title: exp.title.trim() || `Border / Road Fee ${index + 1}`,
+            localCurrency: resolved.localCurrency,
+            defaultAmountLocal: resolved.localAmount,
+            defaultAmountUsd: resolved.amountUsd,
+            defaultAmountTzs: resolved.amountTzs,
+            isRequired: false,
+          };
+        });
+
+      const savedCorridor: CrossBorderCorridor = {
         id: corridorId,
         name: cleanName,
-        country: country.trim() || "Regional Cross-Border",
-        countryCode: "CUSTOM-TRANSIT",
-        flag: "🌍",
-        borderPost: borderPost.trim() || "Cross-Border Post",
-        defaultOrigin: defaultOrigin.trim() || "Dar es Salaam Port",
-        defaultDestination: defaultDestination.trim() || "Destination",
+        country: country.trim() || cleanDest || editingCorridor?.country || "Cross-Border Transit",
+        countryCode: editingCorridor?.countryCode || "TRANSIT",
+        flag: editingCorridor?.flag || "🌍",
+        borderPost: borderPost.trim() || cleanDest || "Direct Corridor",
+        routeWaypoints: editingCorridor?.routeWaypoints,
+        defaultOrigin: cleanOrigin,
+        defaultDestination: cleanDest || cleanName,
         estimatedRoundtripHours: totalHours,
         description:
           description.trim() ||
-          `Custom statutory heavy commercial cross-border route via ${borderPost}.`,
+          `Transit corridor from ${cleanOrigin} to ${cleanDest || cleanName}${
+            borderPost.trim() ? ` via ${borderPost.trim()}` : ""
+          }.`,
         driverPosho:
           cleanPoshoTzs > 0 || cleanPoshoUsd > 0
             ? {
                 tzs: cleanPoshoTzs,
+                tzsOptions: preservedTzsOptions,
                 usd: cleanPoshoUsd,
                 label: poshoLabel,
               }
             : undefined,
-        expenses: [
-          ...autoPoshoExpenses,
-          ...expenses.map((exp, index) => ({
-            ...exp,
-            id: `${corridorId}_exp_${index + 1}`,
-            title: exp.title.trim() || `Transit Fee ${index + 1}`,
-            defaultAmountUsd: Number(exp.defaultAmountUsd) || 0,
-            defaultAmountTzs:
-              Number(exp.defaultAmountTzs) ||
-              convertUsdToTzs(Number(exp.defaultAmountUsd) || 0),
-          })),
-        ],
+        defaultFreightAmount: cleanFreight > 0 ? cleanFreight : undefined,
+        defaultFreightCurrency: cleanFreight > 0 ? freightCurrency : undefined,
+        isCustom: editingCorridor ? editingCorridor.isCustom : true,
+        expenses: [...autoPoshoExpenses, ...cleanedExtraExpenses],
       };
 
-      saveCustomCorridor(newCorridor);
-      toast.success(`Cross-border route "${newCorridor.name}" created successfully`);
-      onCorridorCreated?.(newCorridor);
+      saveCustomCorridor(savedCorridor);
+      toast.success(
+        isEditing
+          ? `Route "${savedCorridor.name}" updated & synced with Trips`
+          : `Route "${savedCorridor.name}" created & ready for Trips`
+      );
+      onCorridorCreated?.(savedCorridor);
       resetForm();
       onOpenChange(false);
     } catch (err: any) {
-      toast.error(err.message || "Failed to create cross-border route");
+      toast.error(err.message || "Failed to save route");
     } finally {
       setSaving(false);
     }
@@ -253,84 +305,107 @@ export function CreateCrossBorderRouteModal({
       <DialogContent className="sm:max-w-2xl max-h-[92vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle className="text-base font-bold text-foreground">
-            Create Cross-Border Route & Fee Corridor
+            {isEditing ? `Edit Route & Rates — ${editingCorridor?.name}` : "Create New Route & Posho Rate"}
           </DialogTitle>
           <DialogDescription className="text-xs text-muted-foreground">
-            Configure a custom international or transit route with its designated border posts and automated statutory road user fees.
+            Set Origin, Destination, Checkpoints, Turnaround Days, Driver Posho, and optional Freight Price. Every route syncs straight into Trip creation.
           </DialogDescription>
         </DialogHeader>
 
-        <form onSubmit={handleSave} className="space-y-4 py-2">
-          {/* Route Name */}
-          <div className="space-y-1.5">
-            <Label className="text-xs font-semibold">
-              Route / Corridor Name <span className="text-destructive">*</span>
-            </Label>
-            <Input
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="e.g. Dar es Salaam to Lubumbashi via Tunduma & Kasumbalesa (DRC)"
-              className="h-9 text-xs sm:text-sm font-semibold"
-              autoFocus
-              required
-            />
-          </div>
-
-          {/* Transit Countries & Border Post */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div className="space-y-1.5">
-              <Label className="text-xs font-medium">Transit Countries / Stages</Label>
-              <Input
-                value={country}
-                onChange={(e) => setCountry(e.target.value)}
-                placeholder="e.g. Tanzania ➔ Zambia ➔ DRC"
-                className="h-9 text-xs"
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <Label className="text-xs font-medium">Designated Border Posts</Label>
-              <Input
-                value={borderPost}
-                onChange={(e) => setBorderPost(e.target.value)}
-                placeholder="e.g. Tunduma/Nakonde ➔ Kasumbalesa"
-                className="h-9 text-xs"
-              />
-            </div>
-          </div>
-
+        <form onSubmit={handleSave} className="space-y-4 py-1 text-xs">
           {/* Origin & Destination */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div className="space-y-1.5">
-              <Label className="text-xs font-medium">Default Origin Loading Point</Label>
+            <div className="space-y-1">
+              <Label className="text-xs font-semibold">
+                Origin *
+              </Label>
               <Input
                 value={defaultOrigin}
                 onChange={(e) => setDefaultOrigin(e.target.value)}
-                placeholder="e.g. Dar es Salaam Port / Kurasini Depot"
+                placeholder="e.g. Dar es Salaam / Kyela / Ifakara"
+                className="h-9 text-xs"
+                required
+              />
+            </div>
+
+            <div className="space-y-1">
+              <Label className="text-xs font-semibold">
+                Destination *
+              </Label>
+              <Input
+                value={defaultDestination}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setDefaultDestination(val);
+                  if (!isEditing && (!name.trim() || name.includes("→"))) {
+                    setName(val.trim() ? `${defaultOrigin.trim() || "Dar es Salaam"} → ${val.trim()}` : "");
+                  }
+                }}
+                placeholder="e.g. Kigali, Rwanda / Lubumbashi, Congo"
+                className="h-9 text-xs"
+                autoFocus={!isEditing}
+                required
+              />
+            </div>
+          </div>
+
+          {/* Route Display Name & Checkpoints */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="space-y-1 sm:col-span-2">
+              <Label className="text-xs font-semibold">Route Name *</Label>
+              <Input
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="e.g. Dar es Salaam → Kigali (Rwanda)"
+                className="h-9 text-xs font-semibold"
+                required
+              />
+            </div>
+
+            <div className="space-y-1">
+              <Label className="text-xs font-semibold">Turnaround (Days)</Label>
+              <Input
+                type="number"
+                min={1}
+                value={estDays}
+                onChange={(e) => setEstDays(e.target.value)}
+                placeholder="7"
+                className="h-9 text-xs font-mono font-bold"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="space-y-1">
+              <Label className="text-xs font-medium">Border Posts / Waypoints</Label>
+              <Input
+                value={borderPost}
+                onChange={(e) => setBorderPost(e.target.value)}
+                placeholder="e.g. Rusumo → Kigali  or  Tunduma → Kasumbalesa"
                 className="h-9 text-xs"
               />
             </div>
 
-            <div className="space-y-1.5">
-              <Label className="text-xs font-medium">Default Destination Offload Point</Label>
+            <div className="space-y-1">
+              <Label className="text-xs font-medium">Destination Country / Region</Label>
               <Input
-                value={defaultDestination}
-                onChange={(e) => setDefaultDestination(e.target.value)}
-                placeholder="e.g. Lubumbashi Mining Terminal"
+                value={country}
+                onChange={(e) => setCountry(e.target.value)}
+                placeholder="e.g. Rwanda / DR Congo / Uganda / Zambia"
                 className="h-9 text-xs"
               />
             </div>
           </div>
 
-          {/* Automatic Driver Posho Allowance */}
-          <div className="space-y-2 rounded-lg border border-emerald-500/30 p-3 bg-emerald-500/5">
-            <div className="flex items-center justify-between gap-2">
+          {/* Automatic Driver Posho */}
+          <div className="space-y-2 rounded-xl border border-emerald-500/30 p-3.5 bg-emerald-500/[0.05]">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <Label className="text-xs font-bold text-emerald-700 dark:text-emerald-400 flex items-center gap-1.5">
                 <Wallet className="h-3.5 w-3.5" />
-                Route Driver Posho (Auto-Onboarded to Every Trip on This Route)
+                Driver Posho (Auto-Added to Every Trip on This Route)
               </Label>
               {(Number(poshoTzs) > 0 || Number(poshoUsd) > 0) && (
-                <span className="text-[10.5px] font-bold font-mono px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
+                <span className="text-[11px] font-bold font-mono px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
                   {[
                     Number(poshoTzs) > 0 ? `TZS ${Math.round(Number(poshoTzs)).toLocaleString()}` : "",
                     Number(poshoUsd) > 0 ? `$${Number(poshoUsd).toLocaleString()} USD` : "",
@@ -340,85 +415,78 @@ export function CreateCrossBorderRouteModal({
                 </span>
               )}
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-0.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1">
-                <span className="text-[11px] text-muted-foreground font-medium">
-                  Driver Posho (TZS)
-                </span>
+                <span className="text-[11px] text-muted-foreground font-medium">Driver Posho (TZS)</span>
                 <Input
                   type="number"
                   min={0}
-                  step="1000"
+                  step="any"
                   value={poshoTzs}
                   onChange={(e) => setPoshoTzs(e.target.value)}
                   placeholder="e.g. 800000"
-                  className="h-8 text-xs font-mono font-bold bg-background"
+                  className="h-9 text-xs font-mono font-bold bg-background"
                 />
               </div>
               <div className="space-y-1">
-                <span className="text-[11px] text-muted-foreground font-medium">
-                  Cross-Border Posho (USD $ — Optional)
-                </span>
+                <span className="text-[11px] text-muted-foreground font-medium">Driver Posho (USD — Optional)</span>
                 <Input
                   type="number"
                   min={0}
-                  step="10"
+                  step="any"
                   value={poshoUsd}
                   onChange={(e) => setPoshoUsd(e.target.value)}
-                  placeholder="e.g. 500"
-                  className="h-8 text-xs font-mono font-bold bg-background"
+                  placeholder="e.g. 500 (leave blank if TZS only)"
+                  className="h-9 text-xs font-mono font-bold bg-background"
                 />
               </div>
             </div>
-            <p className="text-[10px] text-muted-foreground">
-              Any Driver Posho entered here is automatically added as a Driver Posho expense line whenever a trip is created using this route.
-            </p>
           </div>
 
-          {/* Estimated Turnaround Time */}
-          <div className="space-y-1.5 rounded-lg border border-border p-3 bg-muted/20">
-            <Label className="text-xs font-semibold flex items-center gap-1.5">
-              <Clock className="h-3.5 w-3.5 text-primary" />
-              Estimated Turnaround Duration (Roundtrip)
+          {/* Optional Default Client Freight Rate */}
+          <div className="space-y-2 rounded-xl border border-primary/25 p-3.5 bg-primary/[0.03]">
+            <Label className="text-xs font-bold text-foreground flex items-center gap-1.5">
+              <DollarSign className="h-3.5 w-3.5 text-primary" />
+              Default Client Freight Rate (Optional — Auto-fills Freight Price in Trip)
             </Label>
-            <div className="grid grid-cols-2 gap-3 pt-1">
-              <div className="space-y-1">
-                <span className="text-[11px] text-muted-foreground font-medium">Days:</span>
-                <Input
-                  type="number"
-                  min={0}
-                  value={estDays}
-                  onChange={(e) => setEstDays(e.target.value)}
-                  className="h-8 text-xs font-mono font-bold"
-                />
-              </div>
-              <div className="space-y-1">
-                <span className="text-[11px] text-muted-foreground font-medium">Hours:</span>
-                <Input
-                  type="number"
-                  min={0}
-                  max={23}
-                  value={estHours}
-                  onChange={(e) => setEstHours(e.target.value)}
-                  className="h-8 text-xs font-mono font-bold"
-                />
+            <div className="flex items-center gap-2">
+              <Input
+                type="number"
+                min={0}
+                step="any"
+                value={freightAmount}
+                onChange={(e) => setFreightAmount(e.target.value)}
+                placeholder={freightCurrency === "USD" ? "e.g. 3200 (optional)" : "e.g. 8500000 (optional)"}
+                className="h-9 text-xs font-mono font-bold bg-background flex-1"
+              />
+              <div className="inline-flex rounded-lg border border-border bg-background p-0.5">
+                {(["USD", "TZS"] as const).map((cur) => (
+                  <button
+                    key={cur}
+                    type="button"
+                    onClick={() => setFreightCurrency(cur)}
+                    className={`px-3 py-1.5 rounded-md text-xs font-bold transition-colors ${
+                      freightCurrency === cur
+                        ? "bg-primary text-primary-foreground"
+                        : "text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    {cur}
+                  </button>
+                ))}
               </div>
             </div>
-            <p className="text-[10px] text-muted-foreground pt-1">
-              Used to forecast vehicle return and driver safari allowance reconciliation.
-            </p>
           </div>
 
-          {/* Statutory Expenses & Transit Fees */}
-          <div className="space-y-2 pt-2 border-t border-border">
-            <div className="flex items-center justify-between">
+          {/* Optional Border / Road Fees */}
+          <div className="space-y-2 rounded-xl border border-border p-3.5 bg-muted/15">
+            <div className="flex items-center justify-between gap-2">
               <div>
-                <Label className="text-xs font-bold text-foreground flex items-center gap-1.5">
-                  <DollarSign className="h-4 w-4 text-emerald-600" />
-                  Statutory Transit Expenses & Road User Fees ({expenses.length})
+                <Label className="text-xs font-bold text-foreground">
+                  Optional Border &amp; Road Fees ({expenses.length})
                 </Label>
-                <p className="text-[10.5px] text-muted-foreground">
-                  These fees will automatically populate when this route is selected for a trip.
+                <p className="text-[11px] text-muted-foreground">
+                  Reference tolls or border clearance charges you can tick onto a trip whenever needed.
                 </p>
               </div>
               <Button
@@ -426,125 +494,103 @@ export function CreateCrossBorderRouteModal({
                 size="sm"
                 variant="outline"
                 onClick={handleAddExpense}
-                className="h-7 text-xs gap-1 border-primary/30 text-primary hover:bg-primary/10"
+                className="h-7 text-xs gap-1 font-semibold"
               >
-                <Plus className="h-3 w-3" />
-                Add Fee
+                <Plus className="h-3 w-3" /> Add Fee
               </Button>
             </div>
 
-            <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
-              {expenses.map((exp, idx) => (
-                <div
-                  key={exp.id}
-                  className="rounded-lg border border-border p-2.5 bg-card space-y-2 text-xs"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-bold text-primary text-[11px]">
-                      Fee #{idx + 1}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => handleRemoveExpense(exp.id)}
-                      className="text-muted-foreground hover:text-destructive p-1 rounded transition-colors"
-                      title="Remove Fee"
+            {expenses.length > 0 && (
+              <div className="space-y-2 pt-1">
+                {expenses.map((exp) => (
+                  <div
+                    key={exp.id}
+                    className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center rounded-lg border border-border bg-background p-2"
+                  >
+                    <Input
+                      value={exp.title}
+                      onChange={(e) =>
+                        setExpenses((prev) =>
+                          prev.map((item) => (item.id === exp.id ? { ...item, title: e.target.value } : item))
+                        )
+                      }
+                      placeholder="Fee name (e.g. Rusumo Border Clearance / Road Toll)"
+                      className="h-8 text-xs sm:col-span-5"
+                    />
+                    <Input
+                      value={exp.countryStage || ""}
+                      onChange={(e) =>
+                        setExpenses((prev) =>
+                          prev.map((item) =>
+                            item.id === exp.id ? { ...item, countryStage: e.target.value } : item
+                          )
+                        )
+                      }
+                      placeholder="Country / Stage"
+                      className="h-8 text-xs sm:col-span-2"
+                    />
+                    <Select
+                      value={(exp.localCurrency || "USD").toUpperCase()}
+                      onValueChange={(cur) =>
+                        handleExpenseAmountOrCurrencyChange(
+                          exp.id,
+                          Number(exp.defaultAmountLocal ?? exp.defaultAmountUsd) || 0,
+                          cur
+                        )
+                      }
                     >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                    <div className="sm:col-span-2 space-y-1">
-                      <Label className="text-[10.5px] text-muted-foreground">Fee Description</Label>
-                      <Input
-                        value={exp.title}
-                        onChange={(e) => handleExpenseChange(exp.id, "title", e.target.value)}
-                        placeholder="e.g. Weighbridge Clearance / Carbon Tax"
-                        className="h-8 text-xs font-semibold"
-                      />
-                    </div>
-
-                    <div className="space-y-1">
-                      <Label className="text-[10.5px] text-muted-foreground">Transit Country Stage</Label>
-                      <Select
-                        value={exp.countryStage || "Tanzania"}
-                        onValueChange={(val) => handleExpenseChange(exp.id, "countryStage", val)}
+                      <SelectTrigger className="h-8 text-xs font-mono sm:col-span-2">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {FEE_CURRENCIES.map((c) => (
+                          <SelectItem key={c} value={c} className="text-xs font-mono">
+                            {c} ({REGIONAL_CURRENCIES[c]?.symbol || c})
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    <Input
+                      type="number"
+                      min={0}
+                      step="any"
+                      value={exp.defaultAmountLocal ?? exp.defaultAmountUsd}
+                      onChange={(e) =>
+                        handleExpenseAmountOrCurrencyChange(exp.id, Number(e.target.value) || 0)
+                      }
+                      placeholder="Amount"
+                      className="h-8 text-xs font-mono font-bold sm:col-span-2"
+                    />
+                    <div className="flex justify-end sm:col-span-1">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => handleRemoveExpense(exp.id)}
+                        className="h-8 w-8 p-0 text-muted-foreground hover:text-destructive"
+                        title="Remove fee"
                       >
-                        <SelectTrigger className="h-8 text-xs">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          {TRANSIT_COUNTRIES.map((c) => (
-                            <SelectItem key={c} value={c} className="text-xs">
-                              {c}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
                     </div>
                   </div>
-
-                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 items-center">
-                    <div className="space-y-1">
-                      <Label className="text-[10.5px] text-muted-foreground">Amount (USD $)</Label>
-                      <Input
-                        type="number"
-                        min={0}
-                        step="0.01"
-                        value={exp.defaultAmountUsd}
-                        onChange={(e) => handleExpenseChange(exp.id, "defaultAmountUsd", e.target.value)}
-                        className="h-8 text-xs font-mono font-bold"
-                      />
-                    </div>
-
-                    <div className="space-y-1">
-                      <Label className="text-[10.5px] text-muted-foreground">Est. TZS (≈)</Label>
-                      <div className="h-8 flex items-center px-2 text-xs font-mono font-bold bg-muted/30 rounded border border-input">
-                        {Number(exp.defaultAmountTzs || 0).toLocaleString()} TZS
-                      </div>
-                    </div>
-
-                    <div className="space-y-1 sm:col-span-1 col-span-2">
-                      <Label className="text-[10.5px] text-muted-foreground">Category</Label>
-                      <Select
-                        value={exp.category}
-                        onValueChange={(val) => handleExpenseChange(exp.id, "category", val)}
-                      >
-                        <SelectTrigger className="h-8 text-xs">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="toll" className="text-xs">Road Toll / Bridge Fee</SelectItem>
-                          <SelectItem value="receipt" className="text-xs">Customs / Border Clearance</SelectItem>
-                          <SelectItem value="fuel" className="text-xs">Transit Fuel Refill</SelectItem>
-                          <SelectItem value="parking" className="text-xs">Secure Border Parking</SelectItem>
-                          <SelectItem value="repair" className="text-xs">En-Route Maintenance</SelectItem>
-                          <SelectItem value="other" className="text-xs">Driver Allowance / Per Diem</SelectItem>
-                        </SelectContent>
-                      </Select>
-                    </div>
-                  </div>
-                </div>
-              ))}
-            </div>
+                ))}
+              </div>
+            )}
           </div>
 
-          <DialogFooter className="pt-2 flex flex-col sm:flex-row gap-2">
+          <DialogFooter className="pt-2 gap-2">
             <Button
               type="button"
               variant="outline"
               onClick={() => onOpenChange(false)}
-              className="w-full sm:w-auto h-9 text-xs"
+              className="h-9 text-xs"
             >
               Cancel
             </Button>
-            <Button
-              type="submit"
-              disabled={saving || !name.trim()}
-              className="w-full sm:w-auto h-9 text-xs gap-1.5 font-bold"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              Save Cross-Border Route
+            <Button type="submit" disabled={saving} className="h-9 text-xs gap-1.5 font-bold">
+              {isEditing ? <Save className="h-3.5 w-3.5" /> : <Plus className="h-3.5 w-3.5" />}
+              {isEditing ? "Save Route Changes" : "Create Route"}
             </Button>
           </DialogFooter>
         </form>

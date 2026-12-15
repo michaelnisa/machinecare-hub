@@ -954,6 +954,23 @@ export async function syncHrDataFromCloud(orgId: string): Promise<boolean> {
       }
     }
 
+    const probationCleanKey = `mc_hr_probation_clean_v1_${orgId}`;
+    const probationAlreadyCleaned = localStorage.getItem(probationCleanKey) === "1";
+    if (!probationAlreadyCleaned) {
+      grouped.probation = [];
+      localStorage.setItem(`mc_hr_probations_${orgId}`, JSON.stringify([]));
+      localStorage.setItem(probationCleanKey, "1");
+      try {
+        await (supabase as any)
+          .from("hr_records")
+          .delete()
+          .eq("organisation_id", orgId)
+          .eq("entity_type", "probation");
+      } catch {
+        // ignore network errors during one-time probation reset
+      }
+    }
+
     const storageMap: { type: HrEntityType; key: string; localGetter: () => any[] }[] = [
       { type: "employee", key: `mc_hr_employees_${orgId}`, localGetter: () => getHrEmployees(orgId) },
       { type: "leave_balance", key: `mc_hr_leaves_${orgId}`, localGetter: () => getLeaveBalances(orgId) },
@@ -1382,42 +1399,60 @@ export function saveLeaveApplication(orgId: string, app: LeaveApplication): void
   }
 }
 
+const PROBATION_CLEAN_RESET_PREFIX = "mc_hr_probation_clean_v1_";
+
+function ensureProbationCleanStart(orgId: string): void {
+  if (typeof window === "undefined") return;
+  const safeOrg = orgId || "default";
+  const flagKey = `${PROBATION_CLEAN_RESET_PREFIX}${safeOrg}`;
+  if (localStorage.getItem(flagKey) === "1") return;
+  localStorage.setItem(`mc_hr_probations_${safeOrg}`, JSON.stringify([]));
+  localStorage.setItem(flagKey, "1");
+  if (isUuidOrg(orgId)) {
+    (supabase as any)
+      .from("hr_records")
+      .delete()
+      .eq("organisation_id", orgId)
+      .eq("entity_type", "probation")
+      .then(() => {})
+      .catch(() => {});
+  }
+}
+
 export function getProbationEvaluations(orgId: string): ProbationEvaluation[] {
-  const isLogistix = isLogistixwareOrg(orgId);
-  if (typeof window === "undefined") return isLogistix ? [] : DEFAULT_PROBATION_EVALUATIONS;
+  if (typeof window === "undefined") return [];
+  ensureProbationCleanStart(orgId);
   const key = `mc_hr_probations_${orgId || "default"}`;
   try {
     const raw = localStorage.getItem(key);
     if (raw) {
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed)) {
-        if (isLogistix) {
-          const cleaned = parsed.filter(
-            (p: any) =>
-              !MOCK_PROBATION_IDS.has(p.id) &&
-              !(p.id === "prb-001" && p.employee_name === "Kelvin M. Mwita")
-          );
-          if (cleaned.length !== parsed.length) {
-            localStorage.setItem(key, JSON.stringify(cleaned));
-          }
-          return cleaned;
+        const cleaned = parsed.filter(
+          (p: any) =>
+            p &&
+            !MOCK_PROBATION_IDS.has(p.id) &&
+            !(p.id === "prb-001" && p.employee_name === "Kelvin M. Mwita")
+        );
+        if (cleaned.length !== parsed.length) {
+          localStorage.setItem(key, JSON.stringify(cleaned));
         }
-        return parsed;
+        return cleaned;
       }
     }
   } catch {
     // ignore malformed storage entries
   }
 
-  if (isLogistix) {
-    localStorage.setItem(key, JSON.stringify([]));
-    return [];
-  }
-  localStorage.setItem(key, JSON.stringify(DEFAULT_PROBATION_EVALUATIONS));
-  return DEFAULT_PROBATION_EVALUATIONS;
+  localStorage.setItem(key, JSON.stringify([]));
+  return [];
 }
 
 export function saveProbationEvaluation(orgId: string, evalRecord: ProbationEvaluation): void {
+  const safeOrg = orgId || "default";
+  if (typeof window !== "undefined") {
+    localStorage.setItem(`${PROBATION_CLEAN_RESET_PREFIX}${safeOrg}`, "1");
+  }
   const current = getProbationEvaluations(orgId);
   const idx = current.findIndex((e) => e.id === evalRecord.id);
   let updated: ProbationEvaluation[];
@@ -1427,7 +1462,7 @@ export function saveProbationEvaluation(orgId: string, evalRecord: ProbationEval
   } else {
     updated = [evalRecord, ...current];
   }
-  localStorage.setItem(`mc_hr_probations_${orgId || "default"}`, JSON.stringify(updated));
+  localStorage.setItem(`mc_hr_probations_${safeOrg}`, JSON.stringify(updated));
   upsertHrCloudRecord(orgId, "probation", evalRecord.id, evalRecord);
   notifyHrUpdated();
 
@@ -1440,6 +1475,35 @@ export function saveProbationEvaluation(orgId: string, evalRecord: ProbationEval
       saveHrEmployee(orgId, emp);
     }
   }
+}
+
+export function deleteProbationEvaluation(orgId: string, evalId: string): void {
+  const safeOrg = orgId || "default";
+  if (typeof window !== "undefined") {
+    localStorage.setItem(`${PROBATION_CLEAN_RESET_PREFIX}${safeOrg}`, "1");
+  }
+  const updated = getProbationEvaluations(orgId).filter((e) => e.id !== evalId);
+  localStorage.setItem(`mc_hr_probations_${safeOrg}`, JSON.stringify(updated));
+  deleteHrCloudRecord(orgId, "probation", evalId);
+  notifyHrUpdated();
+}
+
+export function clearAllProbationEvaluations(orgId: string): void {
+  const safeOrg = orgId || "default";
+  if (typeof window !== "undefined") {
+    localStorage.setItem(`${PROBATION_CLEAN_RESET_PREFIX}${safeOrg}`, "1");
+    localStorage.setItem(`mc_hr_probations_${safeOrg}`, JSON.stringify([]));
+  }
+  if (isUuidOrg(orgId)) {
+    (supabase as any)
+      .from("hr_records")
+      .delete()
+      .eq("organisation_id", orgId)
+      .eq("entity_type", "probation")
+      .then(() => {})
+      .catch(() => {});
+  }
+  notifyHrUpdated();
 }
 
 export function getStaffLoans(orgId: string): StaffLoanRecord[] {
@@ -1506,6 +1570,8 @@ export const hrService = {
   saveLeaveApplication,
   getProbationEvaluations,
   saveProbationEvaluation,
+  deleteProbationEvaluation,
+  clearAllProbationEvaluations,
   getStaffLoans,
   saveStaffLoan,
 };

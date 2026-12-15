@@ -15,6 +15,7 @@ import {
   saveLeaveApplication,
   getProbationEvaluations,
   saveProbationEvaluation,
+  deleteProbationEvaluation,
   getStaffLoans,
   saveStaffLoan,
   formatEmploymentType,
@@ -178,6 +179,7 @@ export default function HrDashboard() {
   const [selectedBalanceForLog, setSelectedBalanceForLog] = useState<LeaveBalanceRecord | null>(null);
 
   const [probationModalOpen, setProbationModalOpen] = useState(false);
+  const [editingProbation, setEditingProbation] = useState<ProbationEvaluation | null>(null);
   const [loanModalOpen, setLoanModalOpen] = useState(false);
   const [repayLoanTarget, setRepayLoanTarget] = useState<StaffLoanRecord | null>(null);
   const [repayAmount, setRepayAmount] = useState<number>(0);
@@ -358,18 +360,9 @@ export default function HrDashboard() {
           const rawStatus = String(d.status || "active").toLowerCase().trim();
           const rawContract = String(d.contract_type || "").toLowerCase().trim();
           const joiningDate = d.date_of_joining || new Date().toISOString().slice(0, 10);
-          const daysSinceJoin = d.date_of_joining
-            ? Math.floor((Date.now() - new Date(d.date_of_joining).getTime()) / 86400000)
-            : 999;
-          const isDriverProbation =
-            rawStatus === "probation" ||
-            rawContract.includes("probation") ||
-            (Number.isFinite(daysSinceJoin) && daysSinceJoin >= 0 && daysSinceJoin <= 90);
 
           const mappedStatus: HrEmployee["status"] =
-            rawStatus === "probation" || isDriverProbation
-              ? "probation"
-              : rawStatus === "on_leave"
+            rawStatus === "on_leave"
               ? "on_leave"
               : rawStatus === "suspended"
               ? "suspended"
@@ -377,15 +370,9 @@ export default function HrDashboard() {
               ? "terminated"
               : "active";
 
-          const mappedEmpType: EmploymentType = isDriverProbation
-            ? "probation"
-            : rawContract.includes("3")
+          const mappedEmpType: EmploymentType = rawContract.includes("3")
             ? "three_year_contract"
             : "permanent";
-
-          const probEnd = d.date_of_joining
-            ? new Date(new Date(d.date_of_joining).getTime() + 90 * 86400000).toISOString().slice(0, 10)
-            : undefined;
 
           mappedDrivers.push({
             id: `drv-${d.id}`,
@@ -403,7 +390,6 @@ export default function HrDashboard() {
             nida_number: d.nida_number || undefined,
             residential_address: d.residential_address || d.address || "",
             date_of_joining: joiningDate,
-            probation_end_date: isDriverProbation ? probEnd : undefined,
             base_salary_tzs: Number((d as any).base_salary_tzs || (d as any).monthly_salary_tzs || 0),
             payment_method: "bank",
             status: mappedStatus,
@@ -826,31 +812,104 @@ export default function HrDashboard() {
     toast.success(`Recorded ${days} days ${leaveLogForm.leave_type} leave for ${b.employee_name}`);
   };
 
+  const openNewProbation = () => {
+    setEditingProbation(null);
+    setProbationSearch("");
+    const today = new Date().toISOString().slice(0, 10);
+    const threeMonthsLater = new Date(Date.now() + 90 * 86400000).toISOString().slice(0, 10);
+    setProbationForm({
+      employee_id: "",
+      employee_name: "",
+      job_title: "",
+      department: "Fleet Operations",
+      probation_start_date: today,
+      probation_end_date: threeMonthsLater,
+      key_achievements: "",
+      challenges_encountered: "",
+      job_knowledge_rating: "Satisfactory",
+      quality_of_work_rating: "Satisfactory",
+      attendance_rating: "Satisfactory",
+      teamwork_rating: "Satisfactory",
+      recommendation: "Confirm Appointment (Permanent)",
+      extension_duration_months: 3,
+      supervisor_comments: "",
+      supervisor_name: "",
+      operations_manager_name: "",
+      operations_manager_comments: "",
+      hr_compliance_comments: "",
+      hr_officer_name: "",
+      ceo_decision: "Pending",
+      ceo_comments: "",
+      ceo_name: "",
+    });
+    setProbationModalOpen(true);
+  };
+
+  const openEditProbation = (prb: ProbationEvaluation) => {
+    setEditingProbation(prb);
+    setProbationSearch("");
+    setProbationForm({
+      employee_id: prb.employee_id || "",
+      employee_name: prb.employee_name || "",
+      job_title: prb.job_title || "",
+      department: prb.department || "Fleet Operations",
+      probation_start_date: prb.probation_start_date || "",
+      probation_end_date: prb.probation_end_date || "",
+      key_achievements: prb.section_2_self_assessment?.key_achievements || "",
+      challenges_encountered: prb.section_2_self_assessment?.challenges_encountered || "",
+      job_knowledge_rating: prb.section_3_supervisor_evaluation?.job_knowledge_rating || "Satisfactory",
+      quality_of_work_rating: prb.section_3_supervisor_evaluation?.quality_of_work_rating || "Satisfactory",
+      attendance_rating: prb.section_3_supervisor_evaluation?.attendance_rating || "Satisfactory",
+      teamwork_rating: prb.section_3_supervisor_evaluation?.teamwork_rating || "Satisfactory",
+      recommendation: prb.section_3_supervisor_evaluation?.recommendation || "Confirm Appointment (Permanent)",
+      extension_duration_months: prb.section_3_supervisor_evaluation?.extension_duration_months || 3,
+      supervisor_comments: prb.section_3_supervisor_evaluation?.supervisor_comments || "",
+      supervisor_name: prb.section_3_supervisor_evaluation?.supervisor_name || "",
+      operations_manager_name: prb.operations_manager_review?.manager_name || "",
+      operations_manager_comments: prb.operations_manager_review?.comments || "",
+      hr_compliance_comments: prb.section_4_hr_review?.compliance_comments || "",
+      hr_officer_name: prb.section_4_hr_review?.hr_officer_name || "",
+      ceo_decision: prb.section_5_ceo_approval?.final_decision || "Pending",
+      ceo_comments: prb.section_5_ceo_approval?.ceo_comments || "",
+      ceo_name: prb.section_5_ceo_approval?.ceo_name || "",
+    });
+    setProbationModalOpen(true);
+  };
+
+  const handleDeleteProbation = (prb: ProbationEvaluation) => {
+    if (!window.confirm(`Remove probation record ${prb.evaluation_number} for "${prb.employee_name}"?`)) return;
+    deleteProbationEvaluation(orgId, prb.id);
+    loadData();
+    toast.success(`Probation record ${prb.evaluation_number} removed.`);
+  };
+
   // Submit Probation Evaluation
   const handleSubmitProbation = (e: React.FormEvent) => {
     e.preventDefault();
     if (!probationForm.employee_name.trim()) return toast.error("Employee name is required");
 
     const year = new Date().getFullYear();
-    const evalNum = getNextSequenceCode(
-      `PRB-${year}-`,
-      probations.map((p) => p.evaluation_number),
-      3,
-    );
+    const evalNum = editingProbation?.evaluation_number
+      ? editingProbation.evaluation_number
+      : getNextSequenceCode(
+          `PRB-${year}-`,
+          probations.map((p) => p.evaluation_number),
+          3,
+        );
     const newPrb: ProbationEvaluation = {
-      id: `prb-${Date.now()}`,
+      id: editingProbation?.id || `prb-${Date.now()}`,
       evaluation_number: evalNum,
       employee_id: probationForm.employee_id || `EMP-${Math.floor(100 + Math.random() * 900)}`,
       employee_name: probationForm.employee_name.trim(),
       job_title: probationForm.job_title.trim() || "Staff",
-      department: probationForm.department || "Workshop & Engineering",
+      department: probationForm.department || "Fleet Operations",
       probation_start_date: probationForm.probation_start_date,
       probation_end_date: probationForm.probation_end_date,
       section_2_self_assessment: {
         key_achievements: probationForm.key_achievements.trim(),
         challenges_encountered: probationForm.challenges_encountered.trim(),
-        employee_signature: undefined,
-        date: undefined,
+        employee_signature: editingProbation?.section_2_self_assessment?.employee_signature,
+        date: editingProbation?.section_2_self_assessment?.date,
       },
       section_3_supervisor_evaluation: {
         job_knowledge_rating: probationForm.job_knowledge_rating,
@@ -861,27 +920,27 @@ export default function HrDashboard() {
         extension_duration_months: probationForm.recommendation === "Extend Probation Period" ? Number(probationForm.extension_duration_months) : undefined,
         supervisor_comments: probationForm.supervisor_comments.trim(),
         supervisor_name: probationForm.supervisor_name.trim(),
-        supervisor_signature: undefined,
-        date: undefined,
+        supervisor_signature: editingProbation?.section_3_supervisor_evaluation?.supervisor_signature,
+        date: editingProbation?.section_3_supervisor_evaluation?.date,
       },
       operations_manager_review: {
         manager_name: probationForm.operations_manager_name.trim(),
         comments: probationForm.operations_manager_comments.trim(),
-        signature: undefined,
-        date: undefined,
+        signature: editingProbation?.operations_manager_review?.signature,
+        date: editingProbation?.operations_manager_review?.date,
       },
       section_4_hr_review: {
         hr_officer_name: probationForm.hr_officer_name.trim(),
         compliance_comments: probationForm.hr_compliance_comments.trim(),
-        hr_signature: undefined,
-        date: undefined,
+        hr_signature: editingProbation?.section_4_hr_review?.hr_signature,
+        date: editingProbation?.section_4_hr_review?.date,
       },
       section_5_ceo_approval: {
         ceo_name: probationForm.ceo_name.trim(),
         final_decision: probationForm.ceo_decision,
         ceo_comments: probationForm.ceo_comments.trim(),
-        ceo_signature: undefined,
-        date: undefined,
+        ceo_signature: editingProbation?.section_5_ceo_approval?.ceo_signature,
+        date: editingProbation?.section_5_ceo_approval?.date,
       },
       status:
         probationForm.ceo_decision === "Pending"
@@ -893,13 +952,18 @@ export default function HrDashboard() {
           : probationForm.recommendation === "Terminate Contract"
           ? "contract_terminated"
           : "under_review",
-      created_at: new Date().toISOString(),
+      created_at: editingProbation?.created_at || new Date().toISOString(),
     };
 
     saveProbationEvaluation(orgId, newPrb);
     loadData();
     setProbationModalOpen(false);
-    toast.success(`Probation evaluation ${evalNum} completed and recorded.`);
+    setEditingProbation(null);
+    toast.success(
+      editingProbation
+        ? `Probation evaluation ${evalNum} updated.`
+        : `Probation ${evalNum} started for ${newPrb.employee_name}.`
+    );
   };
 
   // Submit Staff Loan
@@ -1083,26 +1147,14 @@ export default function HrDashboard() {
     return combined;
   }, [employees, driverPersonnel]);
 
-  // Personnel currently on probation (includes BOTH Staff AND Drivers; excludes anyone already confirmed permanent)
-  const probationPersonnel = useMemo(() => {
-    const confirmedNames = new Set(
-      probations
-        .filter((p) => p.status === "confirmed_permanent")
-        .map((p) => String(p.employee_name || "").trim().toLowerCase()),
-    );
-    const confirmedIds = new Set(
-      probations
-        .filter((p) => p.status === "confirmed_permanent")
-        .map((p) => String(p.employee_id || "").trim().toLowerCase()),
-    );
-
-    return allPersonnel.filter((p) => {
-      const nameKey = String(p.full_name || "").trim().toLowerCase();
-      const idKey = String(p.employee_id || "").trim().toLowerCase();
-      if (confirmedNames.has(nameKey) || confirmedIds.has(idKey)) return false;
-      return p.employment_type === "probation" || p.status === "probation";
-    });
-  }, [allPersonnel, probations]);
+  // Count ONLY active probation evaluations explicitly started by HR
+  const activeProbationsCount = useMemo(
+    () =>
+      probations.filter(
+        (p) => p.status !== "confirmed_permanent" && p.status !== "contract_terminated"
+      ).length,
+    [probations]
+  );
 
   // Unified Leave Tracking Matrix covering ALL Staff AND ALL Drivers (preserving any saved balances)
   const combinedLeaveBalances = useMemo(() => {
@@ -1436,10 +1488,10 @@ export default function HrDashboard() {
             </div>
           </div>
           <div className="mt-2 text-2xl font-bold text-foreground">
-            {probationPersonnel.length}
+            {activeProbationsCount}
           </div>
           <p className="text-[11px] text-muted-foreground mt-0.5">
-            Staff &amp; drivers · {probations.length} evaluation{probations.length === 1 ? "" : "s"} logged
+            {probations.length} evaluation{probations.length === 1 ? "" : "s"} recorded by HR
           </p>
         </div>
 
@@ -2376,9 +2428,9 @@ export default function HrDashboard() {
         <TabsContent value="probation" className="space-y-4">
           <div className="flex flex-col sm:flex-row items-center justify-between gap-3 bg-card p-3 rounded-xl border">
             <div>
-              <h3 className="text-sm font-bold text-foreground">Probationary Period Evaluation Forms (Staff &amp; Drivers)</h3>
+              <h3 className="text-sm font-bold text-foreground">Probationary Period Evaluations</h3>
               <p className="text-xs text-muted-foreground">
-                5-Section statutory assessment covering all HR Staff and Fleet Drivers ({allPersonnel.length} total personnel · {probationPersonnel.length} currently under probation)
+                Start a probation record only for staff or drivers placed on probation ({activeProbationsCount} currently active · {probations.length} total recorded)
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -2388,184 +2440,59 @@ export default function HrDashboard() {
                 </Link>
               </Button>
               <Button
-                onClick={() => {
-                  setProbationForm({
-                    employee_id: "",
-                    employee_name: "",
-                    job_title: "",
-                    department: "",
-                    probation_start_date: "",
-                    probation_end_date: "",
-                    key_achievements: "",
-                    challenges_encountered: "",
-                    job_knowledge_rating: "Satisfactory",
-                    quality_of_work_rating: "Satisfactory",
-                    attendance_rating: "Satisfactory",
-                    teamwork_rating: "Satisfactory",
-                    recommendation: "Confirm Appointment (Permanent)",
-                    extension_duration_months: 3,
-                    supervisor_comments: "",
-                    supervisor_name: "",
-                    operations_manager_name: "",
-                    operations_manager_comments: "",
-                    hr_compliance_comments: "",
-                    hr_officer_name: "",
-                    ceo_decision: "Pending",
-                    ceo_comments: "",
-                    ceo_name: "",
-                  });
-                  setProbationModalOpen(true);
-                }}
+                onClick={openNewProbation}
                 className="gap-2 cursor-pointer"
               >
-                <Plus className="h-4 w-4" /> Complete Evaluation Form
+                <Plus className="h-4 w-4" /> Start New Probation
               </Button>
             </div>
           </div>
 
-          {/* Active Probation Roster — All Staff & Drivers */}
-          {allPersonnel.length > 0 && (
-            <div className="rounded-xl border border-amber-500/30 bg-amber-500/[0.04] p-4 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h4 className="text-xs font-bold uppercase tracking-wider text-amber-800 dark:text-amber-300 flex items-center gap-1.5">
-                    <Clock className="h-3.5 w-3.5" />
-                    Staff &amp; Drivers Probation Tracker ({probationPersonnel.length} Under Probation · {allPersonnel.length} Total Eligible)
-                  </h4>
-                  <p className="text-[11px] text-muted-foreground">
-                    Click &quot;Evaluate&quot; next to any staff member or driver to launch their pre-filled 5-section probation form.
-                  </p>
-                </div>
-                <div className="relative w-full sm:w-56">
-                  <Search className="absolute left-2.5 top-2 h-3.5 w-3.5 text-muted-foreground" />
-                  <Input
-                    value={probationSearch}
-                    onChange={(e) => setProbationSearch(e.target.value)}
-                    placeholder="Search staff or driver..."
-                    className="pl-8 h-8 text-xs bg-background"
-                  />
-                </div>
-              </div>
-
-              <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3 max-h-56 overflow-y-auto pr-1">
-                {(probationSearch.trim()
-                  ? allPersonnel.filter((p) => {
-                      const q = probationSearch.trim().toLowerCase();
-                      return (
-                        String(p.full_name || "").toLowerCase().includes(q) ||
-                        String(p.employee_id || "").toLowerCase().includes(q) ||
-                        String(p.designation || "").toLowerCase().includes(q) ||
-                        String(p.department || "").toLowerCase().includes(q)
-                      );
-                    })
-                  : probationPersonnel.length > 0
-                  ? probationPersonnel
-                  : allPersonnel.slice(0, 12)
-                ).map((person) => {
-                  const isUnderProb =
-                    person.employment_type === "probation" || person.status === "probation";
-                  return (
-                    <div
-                      key={person.id}
-                      className="flex items-center justify-between gap-2 rounded-lg border border-border bg-card px-3 py-2 text-xs"
-                    >
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5">
-                          <span className="font-bold text-foreground truncate">{person.full_name}</span>
-                          <Badge
-                            variant="outline"
-                            className={`text-[9px] px-1 py-0 shrink-0 ${
-                              person.is_driver
-                                ? "bg-sky-500/10 text-sky-700 dark:text-sky-300 border-sky-500/30"
-                                : "bg-primary/10 text-primary border-primary/20"
-                            }`}
-                          >
-                            {person.is_driver ? "Driver" : "Staff"}
-                          </Badge>
-                        </div>
-                        <div className="text-[10.5px] text-muted-foreground truncate">
-                          {person.employee_id} · {person.designation}
-                          {isUnderProb ? " · On Probation" : ""}
-                        </div>
-                      </div>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        className="h-7 px-2 text-[11px] shrink-0"
-                        onClick={() => {
-                          setProbationForm({
-                            employee_id: person.employee_id,
-                            employee_name: person.full_name,
-                            job_title: person.designation,
-                            department: person.department || (person.is_driver ? "Fleet Operations" : "Workshop & Engineering"),
-                            probation_start_date: person.date_of_joining || "",
-                            probation_end_date: person.probation_end_date || "",
-                            key_achievements: "",
-                            challenges_encountered: "",
-                            job_knowledge_rating: "Satisfactory",
-                            quality_of_work_rating: "Satisfactory",
-                            attendance_rating: "Satisfactory",
-                            teamwork_rating: "Satisfactory",
-                            recommendation: "Confirm Appointment (Permanent)",
-                            extension_duration_months: 3,
-                            supervisor_comments: "",
-                            supervisor_name: "",
-                            operations_manager_name: "",
-                            operations_manager_comments: "",
-                            hr_compliance_comments: "",
-                            hr_officer_name: "",
-                            ceo_decision: "Pending",
-                            ceo_comments: "",
-                            ceo_name: "",
-                          });
-                          setProbationModalOpen(true);
-                        }}
-                      >
-                        Evaluate
-                      </Button>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-
           {probations.length === 0 ? (
-            <div className="rounded-xl border border-dashed bg-card p-10 text-center space-y-2">
+            <div className="rounded-xl border border-dashed bg-card p-10 text-center space-y-3">
               <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-full bg-muted text-muted-foreground">
                 <Clock className="h-5 w-5" />
               </div>
-              <p className="text-sm font-semibold text-foreground">No probation evaluations recorded</p>
-              <p className="text-xs text-muted-foreground max-w-md mx-auto">
-                Complete a 5-section probation assessment to confirm permanent appointment, extend probation, and generate a printable HR dossier.
-              </p>
+              <div className="space-y-1">
+                <p className="text-sm font-semibold text-foreground">No one is listed on probation</p>
+                <p className="text-xs text-muted-foreground max-w-md mx-auto">
+                  Probation is clean. Click <strong>Start New Probation</strong> whenever HR places a new staff member or driver on probation.
+                </p>
+              </div>
+              <div>
+                <Button size="sm" onClick={openNewProbation} className="gap-1.5">
+                  <Plus className="h-4 w-4" /> Start New Probation
+                </Button>
+              </div>
             </div>
           ) : (
           <div className="grid gap-3 sm:grid-cols-2">
             {probations.map((prb) => (
               <div key={prb.id} className="rounded-xl border bg-card p-4 space-y-3 shadow-sm hover:border-primary/30 hover:shadow-xs transition-all">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2">
                   <span className="font-mono text-xs font-bold text-foreground">{prb.evaluation_number}</span>
-                  <Badge
-                    variant="outline"
-                    className={
-                      prb.status === "confirmed_permanent"
-                        ? "bg-primary/10 text-primary border-primary/20"
+                  <div className="flex items-center gap-1.5">
+                    <Badge
+                      variant="outline"
+                      className={
+                        prb.status === "confirmed_permanent"
+                          ? "bg-primary/10 text-primary border-primary/20"
+                          : prb.status === "probation_extended"
+                          ? "bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/30"
+                          : prb.status === "contract_terminated"
+                          ? "bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-500/30"
+                          : "bg-blue-500/10 text-blue-700 dark:text-blue-300 border-blue-500/30"
+                      }
+                    >
+                      {prb.status === "confirmed_permanent"
+                        ? "Appointment Confirmed (Permanent)"
                         : prb.status === "probation_extended"
-                        ? "bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/30"
+                        ? "Probation Extended"
                         : prb.status === "contract_terminated"
-                        ? "bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-500/30"
-                        : "bg-blue-500/10 text-blue-700 dark:text-blue-300 border-blue-500/30"
-                    }
-                  >
-                    {prb.status === "confirmed_permanent"
-                      ? "Appointment Confirmed (Permanent)"
-                      : prb.status === "probation_extended"
-                      ? "Probation Extended"
-                      : prb.status === "contract_terminated"
-                      ? "Contract Terminated"
-                      : "Under Evaluation"}
-                  </Badge>
+                        ? "Contract Terminated"
+                        : "Under Probation"}
+                    </Badge>
+                  </div>
                 </div>
 
                 <div>
@@ -2594,15 +2521,34 @@ export default function HrDashboard() {
                   )}
                 </div>
 
-                <div className="flex items-center justify-between pt-2 border-t">
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t">
                   <span className="text-[11px] text-muted-foreground">
                     CEO Decision: <strong className="text-foreground">{prb.section_5_ceo_approval.final_decision}</strong>
                   </span>
-                  <Button size="sm" variant="outline" asChild className="gap-1.5 text-xs">
-                    <Link to={`/hr/probation/${prb.id}/print`}>
-                      <Printer className="h-3.5 w-3.5" /> Print 5-Section Form
-                    </Link>
-                  </Button>
+                  <div className="flex items-center gap-1.5">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => openEditProbation(prb)}
+                      className="h-8 px-2.5 text-xs gap-1"
+                    >
+                      <Pencil className="h-3.5 w-3.5" /> Edit
+                    </Button>
+                    <Button size="sm" variant="outline" asChild className="h-8 gap-1.5 text-xs">
+                      <Link to={`/hr/probation/${prb.id}/print`}>
+                        <Printer className="h-3.5 w-3.5" /> Print Form
+                      </Link>
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => handleDeleteProbation(prb)}
+                      className="h-8 w-8 p-0 text-muted-foreground hover:text-destructive"
+                      title="Remove Probation Record"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </Button>
+                  </div>
                 </div>
               </div>
             ))}
@@ -3482,15 +3428,23 @@ export default function HrDashboard() {
       {/* ------------------------------------------------------------- */}
       {/* MODAL 4: PROBATION EVALUATION 5-SECTION FORM                  */}
       {/* ------------------------------------------------------------- */}
-      <Dialog open={probationModalOpen} onOpenChange={setProbationModalOpen}>
+      <Dialog
+        open={probationModalOpen}
+        onOpenChange={(v) => {
+          setProbationModalOpen(v);
+          if (!v) setEditingProbation(null);
+        }}
+      >
         <DialogContent className="sm:max-w-2xl max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
               <Clock className="h-5 w-5 text-amber-600" />
-              Complete Probationary Period Evaluation
+              {editingProbation
+                ? `Edit Probation Evaluation — ${editingProbation.evaluation_number}`
+                : "Start New Probation / Evaluation"}
             </DialogTitle>
             <DialogDescription>
-              Sections 1 to 5 assessment conforming to statutory labor review requirements.
+              Select a registered staff member or driver (or enter a new probationer) and record their 5-section probation assessment.
             </DialogDescription>
           </DialogHeader>
 
@@ -3500,35 +3454,58 @@ export default function HrDashboard() {
               <span className="font-bold text-foreground uppercase">Section 1: Employee Details</span>
               <div className="grid gap-2 sm:grid-cols-2">
                 {allPersonnel.length > 0 && (
-                  <div>
-                    <Label className="text-[11px]">Quick Select Staff or Driver ({allPersonnel.length})</Label>
-                    <Select
-                      value={probationForm.employee_id}
-                      onValueChange={(val) => {
-                        const emp = allPersonnel.find((e) => e.employee_id === val);
-                        if (emp) {
-                          setProbationForm((prev) => ({
-                            ...prev,
-                            employee_id: emp.employee_id,
-                            employee_name: emp.full_name,
-                            job_title: emp.designation,
-                            department: emp.department,
-                            probation_start_date: emp.date_of_joining || prev.probation_start_date,
-                            probation_end_date: emp.probation_end_date || prev.probation_end_date,
-                          }));
-                        }
-                      }}
-                    >
-                      <SelectTrigger className="h-8 text-xs"><SelectValue placeholder="Select staff or driver..." /></SelectTrigger>
-                      <SelectContent>
-                        {allPersonnel.map((e) => (
-                          <SelectItem key={e.id} value={e.employee_id}>
-                            {e.full_name} ({e.employee_id}){e.is_driver ? " · Driver" : " · Staff"}
-                            {e.employment_type === "probation" || e.status === "probation" ? " [Probation]" : ""}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
+                  <div className="sm:col-span-2 space-y-1.5">
+                    <Label className="text-[11px]">Select Registered Staff or Driver (Optional)</Label>
+                    <div className="grid gap-2 sm:grid-cols-2">
+                      <Input
+                        value={probationSearch}
+                        onChange={(e) => setProbationSearch(e.target.value)}
+                        placeholder="Filter staff or driver by name / ID..."
+                        className="h-8 text-xs bg-background"
+                      />
+                      <Select
+                        value={probationForm.employee_id}
+                        onValueChange={(val) => {
+                          const emp = allPersonnel.find((e) => e.employee_id === val);
+                          if (emp) {
+                            const start = emp.date_of_joining || new Date().toISOString().slice(0, 10);
+                            const end =
+                              emp.probation_end_date ||
+                              new Date(new Date(start).getTime() + 90 * 86400000).toISOString().slice(0, 10);
+                            setProbationForm((prev) => ({
+                              ...prev,
+                              employee_id: emp.employee_id,
+                              employee_name: emp.full_name,
+                              job_title: emp.designation,
+                              department: emp.department || "Fleet Operations",
+                              probation_start_date: start,
+                              probation_end_date: end,
+                            }));
+                          }
+                        }}
+                      >
+                        <SelectTrigger className="h-8 text-xs bg-background">
+                          <SelectValue placeholder="Choose staff or driver..." />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {allPersonnel
+                            .filter((e) => {
+                              const q = probationSearch.trim().toLowerCase();
+                              if (!q) return true;
+                              return (
+                                String(e.full_name || "").toLowerCase().includes(q) ||
+                                String(e.employee_id || "").toLowerCase().includes(q) ||
+                                String(e.designation || "").toLowerCase().includes(q)
+                              );
+                            })
+                            .map((e) => (
+                              <SelectItem key={e.id} value={e.employee_id}>
+                                {e.full_name} ({e.employee_id}){e.is_driver ? " · Driver" : " · Staff"}
+                              </SelectItem>
+                            ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
                   </div>
                 )}
                 <div>
@@ -3773,7 +3750,7 @@ export default function HrDashboard() {
 
             <DialogFooter>
               <Button type="button" variant="outline" onClick={() => setProbationModalOpen(false)}>Cancel</Button>
-              <Button type="submit">Submit Official Evaluation</Button>
+              <Button type="submit">{editingProbation ? "Save Probation Changes" : "Start Probation"}</Button>
             </DialogFooter>
           </form>
         </DialogContent>
