@@ -50,6 +50,9 @@ export interface CrossBorderCorridor {
   estimatedRoundtripHours: number;
   description: string;
   driverPosho?: CorridorDriverPosho;
+  defaultFreightAmount?: number;
+  defaultFreightCurrency?: "USD" | "TZS";
+  isCustom?: boolean;
   expenses: CorridorExpenseItem[];
 }
 
@@ -80,29 +83,169 @@ export const DEFAULT_USD_TO_ZMW_RATE = 27.5;
 export const DEFAULT_USD_TO_BWP_RATE = 13.8;
 export const DEFAULT_USD_TO_ZAR_RATE = 18.5;
 
+const EXCHANGE_RATES_KEY = "mc_corridor_exchange_rates";
+
+function getScopedExchangeRatesKey(): string {
+  const orgId = getActiveCloudSyncOrgId();
+  return orgId ? `${EXCHANGE_RATES_KEY}_${orgId}` : EXCHANGE_RATES_KEY;
+}
+
+export function getDefaultExchangeRates(): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const [code, info] of Object.entries(REGIONAL_CURRENCIES)) {
+    if (code !== "USD") {
+      out[code] = info.defaultRateToUsd;
+    }
+  }
+  return out;
+}
+
+/**
+ * Returns org-scoped, persisted regional currency exchange rates (units per 1 USD).
+ */
+export function getSavedExchangeRates(): Record<string, number> {
+  const defaults = getDefaultExchangeRates();
+  if (typeof localStorage === "undefined") return defaults;
+  try {
+    const scopedKey = getScopedExchangeRatesKey();
+    const raw =
+      localStorage.getItem(scopedKey) ??
+      (scopedKey !== EXCHANGE_RATES_KEY ? localStorage.getItem(EXCHANGE_RATES_KEY) : null);
+    if (!raw) return defaults;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return defaults;
+    const merged: Record<string, number> = { ...defaults };
+    for (const [k, v] of Object.entries(parsed)) {
+      const num = Number(v);
+      if (Number.isFinite(num) && num > 0) {
+        merged[k.toUpperCase()] = num;
+      }
+    }
+    return merged;
+  } catch {
+    return defaults;
+  }
+}
+
+export function saveExchangeRates(nextRates: Record<string, number>): Record<string, number> {
+  const defaults = getDefaultExchangeRates();
+  const clean: Record<string, number> = { ...defaults };
+  for (const [k, v] of Object.entries(nextRates || {})) {
+    const code = k.toUpperCase();
+    if (code === "USD") continue;
+    const num = Number(v);
+    if (Number.isFinite(num) && num > 0) {
+      clean[code] = num;
+    }
+  }
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(getScopedExchangeRatesKey(), JSON.stringify(clean));
+    }
+    pushOrgSharedStoreKey(null, "corridor_exchange_rates", clean);
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("mc_exchange_rates_updated", { detail: clean }));
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return clean;
+}
+
+export function getActiveUsdToTzsRate(): number {
+  const rates = getSavedExchangeRates();
+  return rates.TZS && rates.TZS > 0 ? rates.TZS : DEFAULT_USD_TO_TZS_RATE;
+}
+
 export function convertUsdToTzs(usd: number, rate = DEFAULT_USD_TO_TZS_RATE): number {
   return Math.round(usd * rate);
 }
 
 export function convertTzsToUsd(tzs: number, rate = DEFAULT_USD_TO_TZS_RATE): number {
-  return Number((tzs / rate).toFixed(2));
+  const safeRate = rate > 0 ? rate : DEFAULT_USD_TO_TZS_RATE;
+  return Number((tzs / safeRate).toFixed(2));
 }
 
 export function convertToTzs(
   amount: number,
   currencyCode?: string | null,
-  usdToTzsRate = DEFAULT_USD_TO_TZS_RATE
+  usdToTzsRate?: number
 ): number {
   const num = Number(amount) || 0;
   if (num === 0) return 0;
   const code = String(currencyCode || "TZS").trim().toUpperCase();
   if (code === "TZS" || code === "TSH") return Math.round(num);
-  if (code === "USD") return Math.round(num * usdToTzsRate);
-  const cfg = REGIONAL_CURRENCIES[code];
-  if (cfg && cfg.defaultRateToUsd > 0) {
-    return Math.round((num / cfg.defaultRateToUsd) * usdToTzsRate);
+  const savedRates = getSavedExchangeRates();
+  const activeTzsRate =
+    typeof usdToTzsRate === "number" && usdToTzsRate > 0
+      ? usdToTzsRate
+      : savedRates.TZS || DEFAULT_USD_TO_TZS_RATE;
+  if (code === "USD") return Math.round(num * activeTzsRate);
+  const regionalRate = savedRates[code] || REGIONAL_CURRENCIES[code]?.defaultRateToUsd;
+  if (regionalRate && regionalRate > 0) {
+    return Math.round((num / regionalRate) * activeTzsRate);
   }
   return Math.round(num);
+}
+
+/**
+ * Computes exact native, USD, and TZS amounts for a corridor expense item without
+ * round-trip precision drift (e.g. TZS 800,000 always stays exact 800,000 TZS, never 799,994 TZS).
+ */
+export function resolveCorridorExpenseAmounts(
+  item: Pick<
+    CorridorExpenseItem,
+    "localCurrency" | "defaultAmountLocal" | "defaultAmountTzs" | "defaultAmountUsd"
+  >,
+  customRates?: Record<string, number>
+): {
+  localCurrency: string;
+  localAmount: number;
+  amountUsd: number;
+  amountTzs: number;
+} {
+  const rates = customRates || getSavedExchangeRates();
+  const tzsRate = rates.TZS && rates.TZS > 0 ? rates.TZS : DEFAULT_USD_TO_TZS_RATE;
+  const localCurrency = String(item.localCurrency || "USD").trim().toUpperCase();
+
+  if (localCurrency === "TZS" || localCurrency === "TSH") {
+    const exactTzs = Math.round(
+      Number(item.defaultAmountLocal ?? item.defaultAmountTzs) ||
+        Math.round((Number(item.defaultAmountUsd) || 0) * tzsRate)
+    );
+    return {
+      localCurrency: "TZS",
+      localAmount: exactTzs,
+      amountTzs: exactTzs,
+      amountUsd: convertTzsToUsd(exactTzs, tzsRate),
+    };
+  }
+
+  if (localCurrency === "USD") {
+    const exactUsd = Number(item.defaultAmountLocal ?? item.defaultAmountUsd) || 0;
+    return {
+      localCurrency: "USD",
+      localAmount: exactUsd,
+      amountUsd: exactUsd,
+      amountTzs: Math.round(exactUsd * tzsRate),
+    };
+  }
+
+  const localAmount =
+    item.defaultAmountLocal != null
+      ? Number(item.defaultAmountLocal) || 0
+      : Number(item.defaultAmountUsd) || 0;
+  const regRate = rates[localCurrency] || REGIONAL_CURRENCIES[localCurrency]?.defaultRateToUsd;
+  const amountUsd =
+    item.defaultAmountLocal != null && regRate && regRate > 0
+      ? Number((localAmount / regRate).toFixed(2))
+      : Number(item.defaultAmountUsd) || 0;
+  return {
+    localCurrency,
+    localAmount,
+    amountUsd,
+    amountTzs: Math.round(amountUsd * tzsRate),
+  };
 }
 
 export function convertUsdToLocal(
@@ -1010,12 +1153,39 @@ export function deleteCustomCorridor(id: string): void {
   }
 }
 
+export function isBuiltInCorridor(id: string): boolean {
+  return CROSS_BORDER_CORRIDORS.some((c) => c.id === id);
+}
+
 /**
- * Retrieves all corridors (custom user-created + standard presets).
+ * Retrieves all corridors (user-created custom routes + standard presets with any saved edits applied cleanly).
  */
 export function getAllCorridors(): CrossBorderCorridor[] {
   const custom = getCustomCorridors();
-  return [...custom, ...CROSS_BORDER_CORRIDORS];
+  if (custom.length === 0) return CROSS_BORDER_CORRIDORS;
+
+  const builtInIds = new Set(CROSS_BORDER_CORRIDORS.map((c) => c.id));
+  const overridesById = new Map<string, CrossBorderCorridor>();
+  const brandNewCustom: CrossBorderCorridor[] = [];
+
+  for (const item of custom) {
+    if (!item?.id) continue;
+    if (builtInIds.has(item.id)) {
+      overridesById.set(item.id, item);
+    } else {
+      brandNewCustom.push({ ...item, isCustom: true });
+    }
+  }
+
+  const mergedBuiltIns = CROSS_BORDER_CORRIDORS.map((preset) =>
+    overridesById.has(preset.id) ? { ...overridesById.get(preset.id)!, isCustom: false } : preset
+  );
+
+  return [...brandNewCustom, ...mergedBuiltIns];
+}
+
+export function hasCustomCorridorOverride(id: string): boolean {
+  return getCustomCorridors().some((c) => c.id === id);
 }
 
 export function isPoshoCorridorExpense(item: Pick<CorridorExpenseItem, "id" | "title" | "countryStage">): boolean {

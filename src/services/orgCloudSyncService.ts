@@ -106,6 +106,11 @@ function getStandardBindings(orgId: string): StoreBinding[] {
       localKey: `mc_custom_cross_border_corridors_${orgId}`,
       legacyLocalKeys: ["mc_custom_cross_border_corridors", "fleet_custom_corridors_v1"],
     },
+    {
+      storeKey: "corridor_exchange_rates",
+      localKey: `mc_corridor_exchange_rates_${orgId}`,
+      legacyLocalKeys: ["mc_corridor_exchange_rates"],
+    },
     { storeKey: "company_budgets", localKey: `company_budgets_${orgId}` },
     { storeKey: "staff_workers_cache", localKey: `mc_staff_workers_${orgId}` },
     { storeKey: "staff_overtime_cache", localKey: `mc_staff_overtime_${orgId}` },

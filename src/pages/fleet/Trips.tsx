@@ -61,7 +61,10 @@ import {
 } from "@/lib/longListPdf";
 import { CompanyBrandLogo, resolveCompanyLogoUrl } from "@/components/CompanyBrandLogo";
 import { TripExpensesListDialog } from "@/components/TripExpensesListDialog";
-import { CorridorExpenseCatalogDialog } from "@/components/CorridorExpenseCatalogDialog";
+import {
+  CorridorExpenseCatalogDialog,
+  type CorridorSelectionPayload,
+} from "@/components/CorridorExpenseCatalogDialog";
 import { TripReceiptDialog } from "@/components/TripReceiptDialog";
 import { QuickFuelDialog } from "@/components/QuickFuelDialog";
 import { SearchableVehicleSelect } from "@/components/fleet/SearchableVehicleSelect";
@@ -82,6 +85,8 @@ import {
   getAllCorridors,
   buildCorridorPoshoExpenses,
   getCorridorOptionalExpenses,
+  resolveCorridorExpenseAmounts,
+  getActiveUsdToTzsRate,
   DEFAULT_USD_TO_TZS_RATE,
   convertUsdToTzs,
   convertTzsToUsd,
@@ -385,7 +390,10 @@ export default function Trips() {
     }
   }, [editTripParamId, trips]);
   const [catalogOpen, setCatalogOpen] = useState(false);
-  const [corridorForNewTrip, setCorridorForNewTrip] = useState<CrossBorderCorridor | null>(null);
+  const [catalogSelection, setCatalogSelection] = useState<{
+    payload: CorridorSelectionPayload;
+    nonce: number;
+  } | null>(null);
   const [registerCustomerOpen, setRegisterCustomerOpen] = useState(false);
   const [, setCustomerVersion] = useState(0);
 
@@ -751,7 +759,7 @@ export default function Trips() {
             <Button
               onClick={() => {
                 setEditingTrip(null);
-                setCorridorForNewTrip(null);
+                setCatalogSelection(null);
                 setNewOpen(true);
               }}
               className="shadow-sm gap-1.5"
@@ -1572,7 +1580,10 @@ export default function Trips() {
         open={newOpen}
         onOpenChange={(v) => {
           setNewOpen(v);
-          if (!v) setEditingTrip(null);
+          if (!v) {
+            setEditingTrip(null);
+            setCatalogSelection(null);
+          }
         }}
         machines={machines}
         drivers={drivers}
@@ -1580,7 +1591,7 @@ export default function Trips() {
         isFinanceEditor={isFinanceUser}
         onSaved={handleTripSaved}
         onOpenReceipt={openReceiptById}
-        initialCorridor={corridorForNewTrip}
+        catalogSelection={catalogSelection}
         initialVehicleId={preselectVehicleId}
         onOpenCatalog={() => setCatalogOpen(true)}
       />
@@ -1588,9 +1599,15 @@ export default function Trips() {
       <CorridorExpenseCatalogDialog
         open={catalogOpen}
         onOpenChange={setCatalogOpen}
-        onSelectCorridor={(c) => {
-          setCorridorForNewTrip(c);
-          setNewOpen(true);
+        onSelectCorridor={(c, details) => {
+          const payload: CorridorSelectionPayload = details || { corridor: c };
+          setCatalogSelection((prev) => ({
+            payload,
+            nonce: (prev?.nonce || 0) + 1,
+          }));
+          if (!newOpen) {
+            setNewOpen(true);
+          }
         }}
       />
 
@@ -1808,7 +1825,7 @@ export function TripFormDialog({
   isFinanceEditor = false,
   onSaved,
   onOpenReceipt,
-  initialCorridor,
+  catalogSelection,
   initialVehicleId,
   onOpenCatalog,
 }: {
@@ -1820,7 +1837,7 @@ export function TripFormDialog({
   isFinanceEditor?: boolean;
   onSaved: (savedTripId?: string, wasEdit?: boolean) => void;
   onOpenReceipt?: (createdTripId: string) => void;
-  initialCorridor?: CrossBorderCorridor | null;
+  catalogSelection?: { payload: CorridorSelectionPayload; nonce: number } | null;
   initialVehicleId?: string | null;
   onOpenCatalog?: () => void;
 }) {
@@ -1837,13 +1854,22 @@ export function TripFormDialog({
 
   useEffect(() => {
     const handleCorridorUpdate = () => setCorridorsVersion((v) => v + 1);
+    const handleRatesUpdate = () => {
+      if (!isEditing) {
+        setExchangeRate(getActiveUsdToTzsRate());
+      }
+    };
     window.addEventListener("mc_corridors_updated", handleCorridorUpdate);
-    return () => window.removeEventListener("mc_corridors_updated", handleCorridorUpdate);
-  }, []);
+    window.addEventListener("mc_exchange_rates_updated", handleRatesUpdate);
+    return () => {
+      window.removeEventListener("mc_corridors_updated", handleCorridorUpdate);
+      window.removeEventListener("mc_exchange_rates_updated", handleRatesUpdate);
+    };
+  }, [isEditing]);
 
   const allCorridors = getAllCorridors();
   const [currencyMode, setCurrencyMode] = useState<"USD" | "TZS">("USD");
-  const [exchangeRate, setExchangeRate] = useState<number>(DEFAULT_USD_TO_TZS_RATE);
+  const [exchangeRate, setExchangeRate] = useState<number>(() => getActiveUsdToTzsRate());
   const [expenseItems, setExpenseItems] = useState<EditableCorridorExpense[]>([]);
 
   const fleetTrailers = useMemo(
@@ -1949,19 +1975,23 @@ export function TripFormDialog({
           ? String(initialM.current_hours)
           : "",
     });
+    const savedRate = getActiveUsdToTzsRate();
     setCurrencyMode("USD");
-    setExchangeRate(DEFAULT_USD_TO_TZS_RATE);
+    setExchangeRate(savedRate);
+    setCorridorId("custom");
+    setExpenseItems([]);
+  }, [open, editingTrip, initialVehicleId, machines]);
 
-    if (initialCorridor) {
-      applyCorridor(initialCorridor, DEFAULT_USD_TO_TZS_RATE);
-    } else {
-      setCorridorId("custom");
-      setExpenseItems([]);
-    }
-  }, [open, editingTrip, initialCorridor, initialVehicleId, machines]);
-
-  const applyCorridor = (c: CrossBorderCorridor, rateOverride?: number, poshoTzsOverride?: number) => {
+  const applyCorridor = (
+    c: CrossBorderCorridor,
+    rateOverride?: number,
+    poshoTzsOverride?: number,
+    selectedOptionalIds?: string[]
+  ) => {
     const activeRate = rateOverride && rateOverride > 0 ? rateOverride : exchangeRate;
+    if (rateOverride && rateOverride > 0) {
+      setExchangeRate(rateOverride);
+    }
     setCorridorId(c.id);
     const chosenTzs =
       typeof poshoTzsOverride === "number" && poshoTzsOverride > 0
@@ -1979,6 +2009,9 @@ export function TripFormDialog({
       : "";
 
     const estDays = Math.max(1, Math.round(Number(c.estimatedRoundtripHours || 48) / 24));
+    if (c.defaultFreightAmount && c.defaultFreightAmount > 0 && c.defaultFreightCurrency) {
+      setCurrencyMode((prevCur) => (form.client_billing_amount.trim() ? prevCur : c.defaultFreightCurrency!));
+    }
     setForm((prev) => ({
       ...prev,
       origin: c.defaultOrigin,
@@ -1986,47 +2019,97 @@ export function TripFormDialog({
       roundtrip_days_est: String(estDays),
       route_notes: `Via: ${c.borderPost}`,
       purpose: prev.purpose || `Transit Run: ${c.name}`,
+      client_billing_amount:
+        !prev.client_billing_amount.trim() && c.defaultFreightAmount && c.defaultFreightAmount > 0
+          ? String(c.defaultFreightAmount)
+          : prev.client_billing_amount,
       safari_float_notes: activePoshoLabel ? `Route Posho: ${activePoshoLabel}` : prev.safari_float_notes,
     }));
 
-    // Always auto-add ONLY this route's Driver Posho line(s) while preserving any user-added custom expenses!
-    // In Edit mode, also auto-add Posho if no saved Posho expense already exists on this trip.
+    // Always auto-add this route's Driver Posho line(s) + any explicitly ticked optional border fees,
+    // while preserving any manual expenses the user already typed!
     const alreadyHasSavedPosho =
       isEditing &&
       existingDbExpenses.some((ex: any) =>
         String(ex.title || "").toLowerCase().includes("posho")
       );
 
-    if (!alreadyHasSavedPosho) {
-      const poshoRows: EditableCorridorExpense[] = buildCorridorPoshoExpenses(
-        c,
-        activeRate,
-        chosenTzs ?? undefined
-      ).map((e) => {
-        const nativeCur: "USD" | "TZS" = String(e.localCurrency || "TZS").toUpperCase() === "USD" ? "USD" : "TZS";
-        return {
-          id: `posho_${e.id}`,
-          title: e.title,
-          category: e.category,
-          amountUsd: e.defaultAmountUsd,
-          amountTzs: e.defaultAmountTzs,
-          rowCurrency: nativeCur,
-          localCurrency: nativeCur,
-          defaultAmountLocal: e.defaultAmountLocal,
-          countryStage: "Driver Posho",
-          selected: true,
-          isRequired: true,
-          isAutoPosho: true,
-          notes: e.notes,
-        };
-      });
+    const poshoRows: EditableCorridorExpense[] = !alreadyHasSavedPosho
+      ? buildCorridorPoshoExpenses(
+          c,
+          activeRate,
+          chosenTzs ?? undefined
+        ).map((e) => {
+          const nativeCur: "USD" | "TZS" = String(e.localCurrency || "TZS").toUpperCase() === "USD" ? "USD" : "TZS";
+          return {
+            id: `posho_${e.id}`,
+            title: e.title,
+            category: e.category,
+            amountUsd: e.defaultAmountUsd,
+            amountTzs: e.defaultAmountTzs,
+            rowCurrency: nativeCur,
+            localCurrency: nativeCur,
+            defaultAmountLocal: e.defaultAmountLocal,
+            countryStage: "Driver Posho",
+            selected: true,
+            isRequired: true,
+            isAutoPosho: true,
+            notes: e.notes,
+          };
+        })
+      : [];
 
-      setExpenseItems((prev) => {
-        const keptUserExpenses = prev.filter((item) => !item.isAutoPosho && item.countryStage !== "Driver Posho");
-        return [...poshoRows, ...keptUserExpenses];
-      });
-    }
+    const chosenOptionalSet = new Set(selectedOptionalIds || []);
+    const optionalRows: EditableCorridorExpense[] =
+      chosenOptionalSet.size > 0
+        ? getCorridorOptionalExpenses(c)
+            .filter((opt) => chosenOptionalSet.has(opt.id))
+            .map((opt) => {
+              const resolved = resolveCorridorExpenseAmounts(opt, { TZS: activeRate });
+              const rowCur: "USD" | "TZS" =
+                String(opt.localCurrency || "USD").toUpperCase() === "TZS" ? "TZS" : "USD";
+              return {
+                id: `opt_${opt.id}`,
+                title: opt.title,
+                category: opt.category,
+                amountUsd: resolved.amountUsd,
+                amountTzs: resolved.amountTzs,
+                rowCurrency: rowCur,
+                localCurrency: opt.localCurrency || rowCur,
+                defaultAmountLocal: opt.defaultAmountLocal,
+                countryStage: opt.countryStage,
+                selected: true,
+                isRequired: false,
+                isAutoPosho: false,
+                notes: opt.notes,
+              };
+            })
+        : [];
+
+    setExpenseItems((prev) => {
+      const keptUserExpenses = prev.filter(
+        (item) =>
+          !item.isAutoPosho &&
+          item.countryStage !== "Driver Posho" &&
+          !String(item.id || "").startsWith("opt_")
+      );
+      return [...poshoRows, ...optionalRows, ...keptUserExpenses];
+    });
   };
+
+  // Apply corridor selection coming from Cross-Border Corridors & Rates modal IN-PLACE
+  // without resetting already-entered Vehicle, Driver, Trailer, Client, or Order fields!
+  useEffect(() => {
+    if (!open || !catalogSelection?.payload?.corridor) return;
+    const { corridor, exchangeRateTzs, selectedPoshoTzs, selectedOptionalExpenseIds } =
+      catalogSelection.payload;
+    applyCorridor(
+      corridor,
+      exchangeRateTzs,
+      selectedPoshoTzs ?? undefined,
+      selectedOptionalExpenseIds
+    );
+  }, [open, catalogSelection?.nonce]);
 
   const handleSelectPoshoTier = (tierTzs: number) => {
     if (!selectedCorridor) return;
@@ -2728,7 +2811,7 @@ export function TripFormDialog({
                         onClick={onOpenCatalog}
                         className="text-primary hover:underline font-semibold cursor-pointer"
                       >
-                        View Routes
+                        Routes &amp; Rates
                       </button>
                     </>
                   )}
