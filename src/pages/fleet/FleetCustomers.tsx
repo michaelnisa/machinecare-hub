@@ -56,7 +56,12 @@ export default function FleetCustomers() {
   const [viewingCustomer, setViewingCustomer] = useState<RegisteredCustomer | null>(null);
 
   const loadCustomers = () => {
-    setCustomers(getRegisteredCustomers(organisation));
+    try {
+      const list = getRegisteredCustomers(organisation);
+      setCustomers(Array.isArray(list) ? list : []);
+    } catch {
+      setCustomers([]);
+    }
   };
 
   useEffect(() => {
@@ -314,7 +319,7 @@ export default function FleetCustomers() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border">
-                  {pagination.pagedItems.map((c) => (
+                  {(pagination.pageItems ?? []).map((c) => (
                     <tr key={c.id} className="hover:bg-muted/20 align-top transition-colors">
                       <td className="py-3 px-4">
                         <div className="flex items-center gap-1.5">
@@ -411,7 +416,11 @@ export default function FleetCustomers() {
             totalPages={pagination.totalPages}
             totalItems={pagination.totalItems}
             pageSize={pagination.pageSize}
+            startIndex={pagination.startIndex}
+            endIndex={pagination.endIndex}
             onPageChange={pagination.setPage}
+            onPageSizeChange={pagination.setPageSize}
+            itemLabel="customers"
           />
         </div>
       )}
