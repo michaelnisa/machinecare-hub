@@ -211,6 +211,14 @@ export async function listOrgBudgetEntriesForApproval(
   return Array.from(byId.values());
 }
 
+function chunkIds(ids: readonly string[], size = 100): string[][] {
+  const chunks: string[][] = [];
+  for (let i = 0; i < ids.length; i += size) {
+    chunks.push(ids.slice(i, i + size));
+  }
+  return chunks;
+}
+
 /**
  * Accountant sends one or many Daily Budget line items to Management for payment approval.
  */
@@ -233,21 +241,23 @@ export async function submitBudgetEntriesForApproval(
 
   const remoteIds = entries.map((e) => e.id).filter((id) => !isLocalBudgetId(id));
   if (orgId && remoteIds.length > 0) {
-    const { error } = await (supabase as any)
-      .from("finance_daily_budget_entries")
-      .update({
-        approval_status: "pending_approval",
-        submitted_for_approval_at: now,
-        submitted_by: actor.userId ?? null,
-        submitted_by_name: actor.name,
-        rejection_reason: null,
-        updated_at: now,
-      })
-      .eq("organisation_id", orgId)
-      .in("id", remoteIds);
+    for (const idBatch of chunkIds(remoteIds)) {
+      const { error } = await (supabase as any)
+        .from("finance_daily_budget_entries")
+        .update({
+          approval_status: "pending_approval",
+          submitted_for_approval_at: now,
+          submitted_by: actor.userId ?? null,
+          submitted_by_name: actor.name,
+          rejection_reason: null,
+          updated_at: now,
+        })
+        .eq("organisation_id", orgId)
+        .in("id", idBatch);
 
-    if (error) {
-      throw new Error(error.message || "Failed to send budget lines for Management Approval");
+      if (error) {
+        throw new Error(error.message || "Failed to send budget lines for Management Approval");
+      }
     }
   }
 
@@ -280,21 +290,23 @@ export async function approveBudgetEntriesToPay(
 
   const remoteIds = entries.map((e) => e.id).filter((id) => !isLocalBudgetId(id));
   if (orgId && remoteIds.length > 0) {
-    const { error } = await (supabase as any)
-      .from("finance_daily_budget_entries")
-      .update({
-        approval_status: "approved",
-        reviewed_at: now,
-        reviewed_by: actor.userId ?? null,
-        reviewed_by_name: actor.name,
-        rejection_reason: null,
-        updated_at: now,
-      })
-      .eq("organisation_id", orgId)
-      .in("id", remoteIds);
+    for (const idBatch of chunkIds(remoteIds)) {
+      const { error } = await (supabase as any)
+        .from("finance_daily_budget_entries")
+        .update({
+          approval_status: "approved",
+          reviewed_at: now,
+          reviewed_by: actor.userId ?? null,
+          reviewed_by_name: actor.name,
+          rejection_reason: null,
+          updated_at: now,
+        })
+        .eq("organisation_id", orgId)
+        .in("id", idBatch);
 
-    if (error) {
-      throw new Error(error.message || "Failed to approve budget items");
+      if (error) {
+        throw new Error(error.message || "Failed to approve budget items");
+      }
     }
   }
 
@@ -329,21 +341,23 @@ export async function rejectBudgetEntriesNotToPay(
 
   const remoteIds = entries.map((e) => e.id).filter((id) => !isLocalBudgetId(id));
   if (orgId && remoteIds.length > 0) {
-    const { error } = await (supabase as any)
-      .from("finance_daily_budget_entries")
-      .update({
-        approval_status: "rejected",
-        reviewed_at: now,
-        reviewed_by: actor.userId ?? null,
-        reviewed_by_name: actor.name,
-        rejection_reason: cleanReason,
-        updated_at: now,
-      })
-      .eq("organisation_id", orgId)
-      .in("id", remoteIds);
+    for (const idBatch of chunkIds(remoteIds)) {
+      const { error } = await (supabase as any)
+        .from("finance_daily_budget_entries")
+        .update({
+          approval_status: "rejected",
+          reviewed_at: now,
+          reviewed_by: actor.userId ?? null,
+          reviewed_by_name: actor.name,
+          rejection_reason: cleanReason,
+          updated_at: now,
+        })
+        .eq("organisation_id", orgId)
+        .in("id", idBatch);
 
-    if (error) {
-      throw new Error(error.message || "Failed to reject budget items");
+      if (error) {
+        throw new Error(error.message || "Failed to reject budget items");
+      }
     }
   }
 
@@ -352,4 +366,51 @@ export async function rejectBudgetEntriesNotToPay(
   patchLocalStorageBudgetEntries(orgId, updates);
 
   return { rejectedCount: entries.length, reason: cleanReason };
+}
+
+/**
+ * Submits an entire batch of staged Management decisions (both Accepted items and Rejected items
+ * sharing a common rejection reason or optional item-specific overrides) in a single submission.
+ */
+export async function submitBulkBudgetDecisions(
+  orgId: string,
+  params: {
+    toApprove: readonly Pick<DailyBudgetEntryLike, "id" | "budget_date">[];
+    toReject: readonly {
+      entry: Pick<DailyBudgetEntryLike, "id" | "budget_date">;
+      reason?: string | null;
+    }[];
+    sharedRejectReason?: string;
+  },
+  actor: BudgetApprovalActor
+): Promise<{ approvedCount: number; rejectedCount: number }> {
+  const { toApprove, toReject, sharedRejectReason } = params;
+  if (toApprove.length === 0 && toReject.length === 0) {
+    throw new Error("Mark at least one budget item to Accept or Reject before submitting.");
+  }
+
+  // Group rejections by validated reason so items sharing one reason update in a single bulk query
+  const rejectGroups = new Map<string, Pick<DailyBudgetEntryLike, "id" | "budget_date">[]>();
+  for (const item of toReject) {
+    const candidateReason = (item.reason || "").trim() || (sharedRejectReason || "").trim();
+    const validReason = validateBudgetRejectionReason(candidateReason);
+    const bucket = rejectGroups.get(validReason) || [];
+    bucket.push(item.entry);
+    rejectGroups.set(validReason, bucket);
+  }
+
+  let approvedCount = 0;
+  let rejectedCount = 0;
+
+  if (toApprove.length > 0) {
+    const res = await approveBudgetEntriesToPay(orgId, toApprove, actor);
+    approvedCount += res.approvedCount;
+  }
+
+  for (const [reasonText, groupEntries] of rejectGroups.entries()) {
+    const res = await rejectBudgetEntriesNotToPay(orgId, groupEntries, reasonText, actor);
+    rejectedCount += res.rejectedCount;
+  }
+
+  return { approvedCount, rejectedCount };
 }

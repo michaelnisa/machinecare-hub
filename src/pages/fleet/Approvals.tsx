@@ -51,7 +51,10 @@ import {
   QrCode,
 } from "lucide-react";
 import { DataPaginationBar, usePagination } from "@/components/ui/data-pagination";
-import { BudgetApprovalReviewDialog } from "@/components/finance/BudgetApprovalReviewDialog";
+import {
+  BudgetApprovalReviewDialog,
+  type BudgetReviewInitialAction,
+} from "@/components/finance/BudgetApprovalReviewDialog";
 import {
   groupDailyBudgetsForApproval,
   normalizeBudgetApprovalStatus,
@@ -261,6 +264,7 @@ export default function FleetApprovals() {
   const [driverMoneyDisburseNote, setDriverMoneyDisburseNote] = useState("");
   const [driverMoneyBusyId, setDriverMoneyBusyId] = useState<string | null>(null);
   const [selectedBudgetDate, setSelectedBudgetDate] = useState<string | null>(null);
+  const [budgetReviewPreset, setBudgetReviewPreset] = useState<BudgetReviewInitialAction>("none");
   const [vehicles, setVehicles] = useState<any[]>([]);
   const [activeTab, setActiveTab] = useState<string>(() => searchParams.get("tab") || "all");
   const [searchQuery, setSearchQuery] = useState("");
@@ -1716,22 +1720,38 @@ export default function FleetApprovals() {
 
                   <div className="flex flex-wrap items-center gap-2">
                     {hasPending && canApproveBudget && (
-                      <Button
-                        size="sm"
-                        onClick={() => void handleQuickApproveBudgetBatch(batch)}
-                        className="gap-1 text-xs h-8 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold"
-                      >
-                        <Check className="h-3.5 w-3.5" /> Approve All Pending ({batch.summary.pendingCount})
-                      </Button>
+                      <>
+                        <Button
+                          size="sm"
+                          onClick={() => void handleQuickApproveBudgetBatch(batch)}
+                          className="gap-1 text-xs h-8 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold"
+                        >
+                          <Check className="h-3.5 w-3.5" /> Accept All ({batch.summary.pendingCount})
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => {
+                            setBudgetReviewPreset("reject_all");
+                            setSelectedBudgetDate(batch.budgetDate);
+                          }}
+                          className="gap-1 text-xs h-8 border-rose-500/50 text-rose-700 dark:text-rose-300 hover:bg-rose-500/10 font-semibold"
+                        >
+                          <Ban className="h-3.5 w-3.5" /> Reject All ({batch.summary.pendingCount})
+                        </Button>
+                      </>
                     )}
                     <Button
                       size="sm"
                       variant={hasPending ? "default" : "outline"}
-                      onClick={() => setSelectedBudgetDate(batch.budgetDate)}
+                      onClick={() => {
+                        setBudgetReviewPreset("none");
+                        setSelectedBudgetDate(batch.budgetDate);
+                      }}
                       className="gap-1.5 text-xs h-8 font-semibold"
                     >
                       <Eye className="h-3.5 w-3.5" />
-                      {canApproveBudget ? "Review & Decide What to Pay" : "View Budget Decisions"}
+                      {canApproveBudget ? "Review & Bulk Decide" : "View Budget Decisions"}
                     </Button>
                     {isRouteAllowedForScope("/finance/budgeting", departmentScope) && (
                       <Button variant="ghost" size="sm" asChild className="gap-1 text-xs h-8">
@@ -3483,7 +3503,12 @@ export default function FleetApprovals() {
       {/* Management Budget Line-by-Line Payment Review Modal */}
       <BudgetApprovalReviewDialog
         open={!!selectedBudgetBatch}
-        onOpenChange={(v) => !v && setSelectedBudgetDate(null)}
+        onOpenChange={(v) => {
+          if (!v) {
+            setSelectedBudgetDate(null);
+            setBudgetReviewPreset("none");
+          }
+        }}
         batch={selectedBudgetBatch}
         orgId={orgId}
         organisationName={organisation?.name || "MachineCare Fleet Operations"}
@@ -3491,6 +3516,7 @@ export default function FleetApprovals() {
         canApprove={canApproveBudget}
         actor={fuelActor}
         onUpdated={loadData}
+        initialPresetAction={budgetReviewPreset}
       />
     </div>
   );

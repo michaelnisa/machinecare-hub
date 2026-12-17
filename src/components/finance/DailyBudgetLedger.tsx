@@ -76,6 +76,7 @@ import {
   normalizeBudgetApprovalStatus,
   getBudgetApprovalLabel,
   canPayBudgetEntry,
+  groupDailyBudgetsForApproval,
   parseBudgetImportGrid,
   buildBudgetLedgerXlsx,
   buildBudgetImportTemplateXlsx,
@@ -87,7 +88,12 @@ import {
   submitBudgetEntriesForApproval,
   approveBudgetEntriesToPay,
   rejectBudgetEntriesNotToPay,
+  type ManagedBudgetEntry,
 } from "@/services/dailyBudgetApprovalService";
+import {
+  BudgetApprovalReviewDialog,
+  type BudgetReviewInitialAction,
+} from "@/components/finance/BudgetApprovalReviewDialog";
 import {
   exportStructuredLongListPdfWithLogo,
   printStructuredLongListHtml,
@@ -345,6 +351,8 @@ export function DailyBudgetLedger({
   const [approvalBusy, setApprovalBusy] = useState(false);
   const [rejectTargets, setRejectTargets] = useState<DailyBudgetEntry[]>([]);
   const [rejectReason, setRejectReason] = useState("");
+  const [bulkReviewOpen, setBulkReviewOpen] = useState(false);
+  const [bulkReviewPreset, setBulkReviewPreset] = useState<BudgetReviewInitialAction>("none");
   const [submitOnSaveFlag, setSubmitOnSaveFlag] = useState(false);
   const [importSubmitToMgmt, setImportSubmitToMgmt] = useState(false);
 
@@ -1234,6 +1242,20 @@ export function DailyBudgetLedger({
       ),
     [selectedEntries]
   );
+  const allPendingForMgmt = useMemo(
+    () =>
+      entries.filter(
+        (e) => normalizeBudgetApprovalStatus(e.approval_status) === "pending_approval"
+      ),
+    [entries]
+  );
+  const currentBudgetBatchForReview = useMemo(() => {
+    const nonDraft = entries.filter(
+      (e) => normalizeBudgetApprovalStatus(e.approval_status) !== "draft"
+    ) as unknown as ManagedBudgetEntry[];
+    if (nonDraft.length === 0) return null;
+    return groupDailyBudgetsForApproval(nonDraft)[0] || null;
+  }, [entries]);
   const allOnPageSelected =
     pagination.pageItems.length > 0 &&
     pagination.pageItems.every((r) => Boolean(selectedIds[r.id]));
@@ -1966,8 +1988,8 @@ export function DailyBudgetLedger({
               )
             )}
 
-            {/* Management Bulk Accept / Reject Selected Pending Items */}
-            {canApproveBudget && selectedPendingForMgmt.length > 0 && (
+            {/* Management Bulk Accept / Reject Selected OR Whole Budget */}
+            {canApproveBudget && selectedPendingForMgmt.length > 0 ? (
               <>
                 <Button
                   type="button"
@@ -1994,6 +2016,54 @@ export function DailyBudgetLedger({
                   Do Not Pay ({selectedPendingForMgmt.length})
                 </Button>
               </>
+            ) : (
+              canApproveBudget &&
+              currentBudgetBatchForReview && (
+                <>
+                  {allPendingForMgmt.length > 0 && (
+                    <>
+                      <Button
+                        type="button"
+                        size="sm"
+                        disabled={approvalBusy}
+                        onClick={() => void handleManagementApprove(allPendingForMgmt)}
+                        className="h-8 text-xs font-semibold gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white"
+                      >
+                        <CheckCircle className="h-3.5 w-3.5" />
+                        Accept All ({allPendingForMgmt.length})
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={approvalBusy}
+                        onClick={() => {
+                          setRejectTargets(allPendingForMgmt);
+                          setRejectReason("");
+                        }}
+                        className="h-8 text-xs font-semibold gap-1.5 border-rose-500/40 text-rose-700 dark:text-rose-300 hover:bg-rose-500/10"
+                      >
+                        <XCircle className="h-3.5 w-3.5" />
+                        Reject All ({allPendingForMgmt.length})
+                      </Button>
+                    </>
+                  )}
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="default"
+                    disabled={approvalBusy}
+                    onClick={() => {
+                      setBulkReviewPreset("none");
+                      setBulkReviewOpen(true);
+                    }}
+                    className="h-8 text-xs font-semibold gap-1.5"
+                  >
+                    <ShieldCheck className="h-3.5 w-3.5" />
+                    Bulk Decide All ({currentBudgetBatchForReview.entries.length})
+                  </Button>
+                </>
+              )
             )}
           </div>
         </div>
@@ -3471,6 +3541,25 @@ export function DailyBudgetLedger({
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <BudgetApprovalReviewDialog
+        open={bulkReviewOpen && !!currentBudgetBatchForReview}
+        onOpenChange={(v) => {
+          setBulkReviewOpen(v);
+          if (!v) setBulkReviewPreset("none");
+        }}
+        batch={currentBudgetBatchForReview}
+        orgId={orgId || "default"}
+        organisationName={organisation?.name || "MachineCare Fleet"}
+        logoUrl={organisation?.logo_url}
+        canApprove={canApproveBudget}
+        actor={actor}
+        onUpdated={() => {
+          void loadEntries();
+          onEntriesChanged?.();
+        }}
+        initialPresetAction={bulkReviewPreset}
+      />
     </div>
   );
 }
